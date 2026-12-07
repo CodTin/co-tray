@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+
+jobs:
+  quality:
+    name: Format, Lint & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+ & pnpm
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+
+      - name: Build shared workspace packages
+        run: pnpm turbo run build --filter=@co-tray/utils --filter=@co-tray/ui
+
+      - name: Prepare Electrobun devkit
+        run: pnpm --filter @co-tray/desktop prepare:devkit
+
+      - name: Run Vite+ check (Oxfmt, Oxlint & tsrs)
+        run: vp check
+
+      - name: Run TypeScript typechecks
+        run: pnpm turbo run typecheck
+
+  unit-test:
+    name: Unit & Component Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+ & pnpm
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+
+      - name: Prepare Electrobun devkit
+        run: pnpm --filter @co-tray/desktop prepare:devkit
+
+      - name: Run unit tests with coverage
+        run: pnpm turbo run test:coverage
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: |
+            packages/*/coverage
+            apps/*/coverage
+          retention-days: 14
+
+  build-web:
+    name: Build Web App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+ & pnpm
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+
+      - name: Build @co-tray/web
+        run: pnpm turbo run build --filter=@co-tray/web
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: apps/web/dist
+          retention-days: 7
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+ & pnpm
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+
+      - name: Prepare Electrobun devkit
+        run: pnpm --filter @co-tray/desktop prepare:devkit
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @co-tray/e2e exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: pnpm test:e2e
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: apps/e2e/playwright-report
+          retention-days: 14
+
+  build-desktop:
+    name: Build Desktop App (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Vite+ & pnpm
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version-file: ".node-version"
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Prepare Electrobun devkit
+        run: pnpm --filter @co-tray/desktop prepare:devkit
+
+      - name: Build @co-tray/desktop
+        run: pnpm turbo run build --filter=@co-tray/desktop

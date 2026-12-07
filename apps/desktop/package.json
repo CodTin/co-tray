@@ -1,0 +1,35 @@
+{
+  "name": "@co-tray/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build && electrobun build",
+    "build:renderer": "vp build",
+    "check": "vp check",
+    "clean": "rm -rf dist build artifacts .cottontail-tmp",
+    "dev": "vp build && concurrently --kill-others \"vp dev\" \"electrobun dev --watch\"",
+    "dev:renderer": "vp dev",
+    "lint": "vp lint",
+    "prepare:devkit": "electrobun prepare",
+    "test": "vp test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@co-tray/utils": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@co-tray/tsconfig": "workspace:*",
+    "@types/bun": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "concurrently": "catalog:",
+    "electrobun": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

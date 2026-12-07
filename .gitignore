@@ -7,10 +7,20 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies & Build Outputs
 node_modules
+.pnpm-store
 dist
 dist-ssr
+build
+artifacts
+coverage
 *.local
+
+# Monorepo & Desktop Tooling Caches
+.turbo
+.hutch
+.cottontail-tmp
 
 # dotenv environment variable files
 .env
@@ -31,6 +41,3 @@ dist-ssr
 
 # AI agent worktrees
 .claude/worktrees/
-!.vscode/
-!.vscode/settings.json
-!.vscode/extensions.json

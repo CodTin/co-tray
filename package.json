@@ -4,12 +4,25 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ready": "vp check && vp run -r test && vp run -r build",
-    "dev": "vp run website#dev",
-    "prepare": "vp config"
+    "build": "turbo run build",
+    "check": "vp check",
+    "check:fix": "vp check --fix",
+    "clean": "turbo run clean",
+    "dev": "turbo run dev",
+    "dev:desktop": "turbo run dev --filter=@co-tray/desktop",
+    "dev:web": "turbo run dev --filter=@co-tray/web",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
+    "lint": "vp lint",
+    "lint:fix": "vp lint --fix",
+    "prepare": "vp config",
+    "ready": "turbo run build && vp check && turbo run typecheck test",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.2.0",
+    "turbo": "catalog:",
     "vite-plus": "catalog:"
   },
   "devEngines": {
@@ -21,5 +34,6 @@
   },
   "engines": {
     "node": ">=22.18.0"
-  }
+  },
+  "packageManager": "pnpm@12.26.0"
 }

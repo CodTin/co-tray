@@ -1,0 +1,12 @@
+{
+  "extends": "@co-tray/tsconfig/react.json",
+  "compilerOptions": {
+    "types": ["bun", "vite/client"],
+    "paths": {
+      "electrobun": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/bun": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
+    }
+  },
+  "include": ["src", "vite.config.ts", "electrobun.config.ts", "hutch.config.ts"]
+}

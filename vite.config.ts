@@ -9,6 +9,8 @@ const generatedIgnorePatterns = [
   "**/.hutch/**",
   "**/.cottontail-tmp/**",
   "**/coverage/**",
+  "**/playwright-report/**",
+  "**/test-results/**",
 ];
 
 export default defineConfig({

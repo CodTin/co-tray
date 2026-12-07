@@ -1,0 +1,11 @@
+{
+  "extends": "@co-tray/tsconfig/base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["playwright.config.ts", "tests"]
+}

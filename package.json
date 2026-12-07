@@ -18,6 +18,9 @@
     "prepare": "vp config",
     "ready": "turbo run build && vp check && turbo run typecheck test",
     "test": "turbo run test",
+    "test:coverage": "turbo run test:coverage",
+    "test:e2e": "turbo run test:e2e",
+    "test:watch": "turbo run test:watch",
     "typecheck": "turbo run typecheck"
   },
   "devDependencies": {

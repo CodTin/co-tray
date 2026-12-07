@@ -21,4 +21,16 @@ export default defineConfig({
     outDir: "../../dist",
     emptyOutDir: true,
   },
+  test: {
+    environment: "happy-dom",
+    setupFiles: ["./test/setup.ts"],
+    include: ["**/*.test.{ts,tsx}"],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "lcov"],
+      reportsDirectory: "../../coverage",
+      include: ["**/*.{ts,tsx}"],
+      exclude: ["main.tsx", "test/**"],
+    },
+  },
 });

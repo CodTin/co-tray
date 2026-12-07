@@ -1,3 +1,4 @@
+import { Badge, Button, SurfaceCard } from "@co-tray/ui";
 import { createAppSummary, formatCounterLabel } from "@co-tray/utils";
 import { useState } from "react";
 
@@ -26,56 +27,57 @@ export function App() {
   };
 
   return (
-    <main className="page">
-      <section className="card">
-        <span className="badge">{summary.target}</span>
-        <h1>{summary.headline}</h1>
-        <p className="subtitle">
-          Built with Electrobun 2, Bun, React 19, Vite+, TypeScript, and Oxlint + Oxfmt.
+    <main className="grid min-h-screen place-items-center p-6">
+      <SurfaceCard className="max-w-[600px]">
+        <Badge tone="emerald">{summary.target}</Badge>
+        <h1 className="mt-3.5 mb-2 text-[28px] leading-tight font-bold text-slate-50">
+          {summary.headline}
+        </h1>
+        <p className="mb-6 text-[#a9b8dc]">
+          Built with Electrobun 2, Bun, React 19, Tailwind CSS v4, Vite+, TypeScript, and Oxlint +
+          Oxfmt.
         </p>
 
-        <div className="actions">
-          <button
-            className="primary-button"
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
             onClick={() => {
               setCount((current) => current + 1);
             }}
-            type="button"
+            variant="emerald"
           >
             Increment counter
-          </button>
-          <button
-            className="secondary-button"
-            disabled={isLoading}
-            onClick={handleLoadRuntimeInfo}
-            type="button"
-          >
+          </Button>
+          <Button disabled={isLoading} onClick={handleLoadRuntimeInfo} variant="secondary">
             {isLoading ? "Checking host..." : "Query Bun Runtime"}
-          </button>
-          <span className="counter-label">{formatCounterLabel(count)}</span>
+          </Button>
+          <span className="text-sm text-[#cbd5f5]">{formatCounterLabel(count)}</span>
         </div>
 
-        {errorMessage !== null && <p className="error-box">{errorMessage}</p>}
+        {errorMessage !== null && (
+          <p className="mt-4 rounded-[10px] border border-red-400/35 bg-red-500/15 px-3.5 py-3 text-[13px] text-red-200">
+            {errorMessage}
+          </p>
+        )}
 
         {runtimeInfo !== null && (
-          <dl className="runtime-grid">
+          <dl className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-3 rounded-xl border border-[#1e2b4d] bg-surface-850 p-4">
             <div>
-              <dt>App</dt>
-              <dd>{runtimeInfo.appName}</dd>
+              <dt className="text-xs text-slate-400">App</dt>
+              <dd className="mt-1 text-sm font-semibold text-slate-50">{runtimeInfo.appName}</dd>
             </div>
             <div>
-              <dt>Runtime</dt>
-              <dd>{runtimeInfo.runtime}</dd>
+              <dt className="text-xs text-slate-400">Runtime</dt>
+              <dd className="mt-1 text-sm font-semibold text-slate-50">{runtimeInfo.runtime}</dd>
             </div>
             <div>
-              <dt>Platform</dt>
-              <dd>
+              <dt className="text-xs text-slate-400">Platform</dt>
+              <dd className="mt-1 text-sm font-semibold text-slate-50">
                 {runtimeInfo.platform} ({runtimeInfo.arch})
               </dd>
             </div>
           </dl>
         )}
-      </section>
+      </SurfaceCard>
     </main>
   );
 }

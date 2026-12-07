@@ -14,15 +14,19 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@co-tray/tailwind-config": "workspace:*",
+    "@co-tray/ui": "workspace:*",
     "@co-tray/utils": "workspace:*",
     "react": "catalog:",
     "react-dom": "catalog:"
   },
   "devDependencies": {
     "@co-tray/tsconfig": "workspace:*",
+    "@tailwindcss/vite": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "tailwindcss": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"

@@ -24,6 +24,10 @@ export default defineConfig({
     endOfLine: "lf",
     sortImports: true,
     sortPackageJson: true,
+    sortTailwindcss: {
+      stylesheet: "./packages/tailwind-config/styles.css",
+      functions: ["cn"],
+    },
     ignorePatterns: [...generatedIgnorePatterns, "pnpm-lock.yaml"],
   },
   lint: {
@@ -42,7 +46,11 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ["apps/web/src/**/*.{ts,tsx}", "apps/desktop/src/mainview/**/*.{ts,tsx}"],
+        files: [
+          "apps/web/src/**/*.{ts,tsx}",
+          "apps/desktop/src/mainview/**/*.{ts,tsx}",
+          "packages/ui/src/**/*.{ts,tsx}",
+        ],
         rules: {
           "@typescript-eslint/no-misused-promises": [
             "error",

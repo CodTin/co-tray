@@ -1,6 +1,5 @@
+import { cn } from "cn";
 import type { MouseEventHandler, ReactNode } from "react";
-
-import { cn } from "./cn.ts";
 
 export type BadgeProps = {
   readonly tone?: "blue" | "emerald";

@@ -18,6 +18,9 @@
     "test:watch": "vp test watch",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "cn": "catalog:"
+  },
   "devDependencies": {
     "@co-tray/tsconfig": "workspace:*",
     "@testing-library/jest-dom": "catalog:",

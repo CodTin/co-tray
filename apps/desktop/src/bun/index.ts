@@ -5,6 +5,7 @@ import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
 import { accountRequests, desktopClient } from "./accounts.ts";
+import { balanceSourceRequests } from "./balanceSource.ts";
 import { preferenceRequests } from "./preferences.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
@@ -53,6 +54,7 @@ const accounts = accountRequests(path, {
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
+      ...balanceSourceRequests(),
       ...preferenceRequests(path),
       ...accounts,
     },

@@ -587,3 +587,108 @@ it("keeps only the exact verified CU observation across a desktop restart", asyn
     history: [last],
   });
 });
+
+it("breaks same-millisecond ties by observation order without forging timestamps or depending on account list order", async () => {
+  using clock = spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const { collect, requests, evidence, subjects, accounts, open } = fixture();
+  subjects.set("local-B", "external-A");
+
+  evidence.balance = "8.50";
+  await collect(accountId);
+  evidence.balance = "1.20";
+  await collect("local-B");
+
+  // Deduplication on the same millisecond for local-A must not overwrite 8.50 or overtake local-B's 1.20.
+  evidence.balance = "9.99";
+  await collect(accountId);
+
+  for (const ordered of [
+    [accountId, "local-B"],
+    ["local-B", accountId],
+  ]) {
+    expect(requests.getBalanceSummary()).toEqual({
+      balance: "1.20",
+      expiresAt: start + 60_000,
+      included: 1,
+      total: 1,
+      accounts: ordered.map((id) =>
+        id === "local-B"
+          ? {
+              accountId: "local-B",
+              state: "current",
+              last: { observedAt: start, source: "official-cli", balance: "1.20" },
+            }
+          : {
+              accountId,
+              state: "duplicate",
+              last: { observedAt: start, source: "official-cli", balance: "8.50" },
+            },
+      ),
+    });
+    accounts.reverse();
+  }
+
+  expect(requests.getBalanceHistory({ accountId }).last).toEqual({
+    observedAt: start,
+    source: "official-cli",
+    balance: "8.50",
+  });
+  expect(requests.getBalanceHistory({ accountId: "local-B" }).last).toEqual({
+    observedAt: start,
+    source: "official-cli",
+    balance: "1.20",
+  });
+
+  // Identity isolation at the same millisecond: another subject stays independent.
+  accounts.push({ id: "local-C" });
+  subjects.set("local-C", "external-C");
+  evidence.subject = "external-C";
+  evidence.balance = "3.00";
+  await collect("local-C");
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: "4.20",
+    included: 2,
+    total: 2,
+  });
+
+  // After expiry and across restart, the later same-millisecond reading remains the representative stale entry.
+  clock.mockReturnValue(start + 60_000);
+  const restarted = open();
+  for (const ordered of [
+    [accountId, "local-B", "local-C"],
+    ["local-C", "local-B", accountId],
+  ]) {
+    const summary = restarted.requests.getBalanceSummary();
+    expect(summary).toMatchObject({
+      balance: null,
+      expiresAt: null,
+      included: 0,
+      total: 2,
+    });
+    expect(summary.accounts).toEqual(
+      ordered.map((id) => {
+        if (id === accountId) {
+          return {
+            accountId,
+            state: "duplicate",
+            last: { observedAt: start, source: "official-cli", balance: "8.50" },
+          };
+        }
+        if (id === "local-B") {
+          return {
+            accountId: "local-B",
+            state: "stale",
+            last: { observedAt: start, source: "official-cli", balance: "1.20" },
+          };
+        }
+        return {
+          accountId: "local-C",
+          state: "stale",
+          last: { observedAt: start, source: "official-cli", balance: "3.00" },
+        };
+      }),
+    );
+    accounts.reverse();
+  }
+});

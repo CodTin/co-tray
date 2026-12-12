@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { AccountSummary } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
-import { balanceIntervalMs } from "../shared/usage.ts";
+import { balanceDecimalPattern, balanceIntervalMs } from "../shared/usage.ts";
 import type { BalanceHistory, BalanceSummary } from "../shared/usage.ts";
 import { BalanceSource } from "./BalanceSource.tsx";
 import { getElectrobunClient } from "./lib/electrobun.ts";
@@ -73,15 +73,67 @@ function ObservationTime({ at }: { at: number }) {
 
 type UsageProps = { accounts: Array<AccountSummary>; locale: Locale };
 
-function startExpiringLoad<T>(
-  loadValue: () => Promise<T | undefined>,
-  apply: (value: T) => void,
-  onFail: () => void,
-  scheduleMs: (value: T) => number | null,
-  onStart?: () => void,
-) {
+const expiredRetryDelaysMs = [0] as const;
+
+function sumBalance(accounts: BalanceSummary["accounts"]) {
+  let included = 0;
+  let hundredths = 0n;
+  let expiresAt: number | null = null;
+  for (const account of accounts) {
+    if (account.state === "current") {
+      included++;
+      expiresAt = Math.min(expiresAt ?? Infinity, account.last.observedAt + balanceIntervalMs);
+      if (balanceDecimalPattern.test(account.last.balance)) {
+        hundredths += BigInt(account.last.balance.replace(".", ""));
+      }
+    }
+  }
+  const digits = hundredths.toString().padStart(3, "0");
+  const balance = included ? `${digits.slice(0, -2)}.${digits.slice(-2)}` : null;
+  return { balance, expiresAt, included };
+}
+
+function expireSummary(summary: BalanceSummary, now: number): BalanceSummary {
+  const accounts = summary.accounts.map((account) =>
+    account.state === "current" && account.last.observedAt + balanceIntervalMs <= now
+      ? { ...account, state: "stale" as const }
+      : account,
+  );
+  return { ...summary, ...sumBalance(accounts), accounts };
+}
+
+function isSummaryExpired(summary: BalanceSummary, now: number) {
+  return (
+    (summary.expiresAt !== null && summary.expiresAt <= now) ||
+    summary.accounts.some(
+      (account) =>
+        account.state === "current" && account.last.observedAt + balanceIntervalMs <= now,
+    )
+  );
+}
+
+function startExpiringLoad<T>({
+  loadValue,
+  apply,
+  isExpired,
+  onExpiredRetry,
+  onExpiredExhausted,
+  onFail,
+  scheduleMs,
+  onStart,
+}: {
+  loadValue: () => Promise<T | undefined>;
+  apply: (value: T) => void;
+  isExpired: (value: T) => boolean;
+  onExpiredRetry: () => void;
+  onExpiredExhausted: (value: T) => T;
+  onFail: () => void;
+  scheduleMs: (value: T) => number | null;
+  onStart?: () => void;
+}) {
   let active = true;
   let latest = 0;
+  let expiredRetries = 0;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   async function load() {
     const token = ++latest;
@@ -98,6 +150,23 @@ function startExpiringLoad<T>(
         onFail();
         return;
       }
+      if (isExpired(value)) {
+        if (expiredRetries < expiredRetryDelaysMs.length) {
+          const retryDelay = expiredRetryDelaysMs[expiredRetries++];
+          onExpiredRetry();
+          expiry = setTimeout(() => void load(), retryDelay);
+          return;
+        }
+        expiredRetries = 0;
+        const exhausted = onExpiredExhausted(value);
+        apply(exhausted);
+        const delay = scheduleMs(exhausted);
+        if (delay !== null) {
+          expiry = setTimeout(() => void load(), delay);
+        }
+        return;
+      }
+      expiredRetries = 0;
       apply(value);
       const delay = scheduleMs(value);
       if (delay !== null) {
@@ -123,19 +192,22 @@ function Comparison({ accounts, locale }: UsageProps) {
   );
   useEffect(
     () =>
-      startExpiringLoad(
-        async () => (await getElectrobunClient())?.request.getBalanceSummary(),
-        setResult,
-        () => setResult("summaryFailed"),
-        (summary) => {
+      startExpiringLoad({
+        loadValue: async () => (await getElectrobunClient())?.request.getBalanceSummary(),
+        apply: setResult,
+        isExpired: (summary) => isSummaryExpired(summary, Date.now()),
+        onExpiredRetry: () => setResult("summaryLoading"),
+        onExpiredExhausted: (summary) => expireSummary(summary, Date.now()),
+        onFail: () => setResult("summaryFailed"),
+        scheduleMs: (summary) => {
           if (summary.expiresAt === null) {
             return null;
           }
           const remaining = summary.expiresAt - Date.now();
           return remaining > 0 ? remaining : null;
         },
-        () => setResult("summaryLoading"),
-      ),
+        onStart: () => setResult("summaryLoading"),
+      }),
     [accounts],
   );
   if (typeof result === "string") {
@@ -192,22 +264,24 @@ function History({ accountId, locale }: { accountId: string; locale: Locale }) {
   const [result, setResult] = useState<BalanceHistory | "loading" | "failed">("loading");
   useEffect(
     () =>
-      startExpiringLoad(
-        async () => (await getElectrobunClient())?.request.getBalanceHistory({ accountId, before }),
-        (page) => {
-          const expired =
-            page.state === "current" && page.last.observedAt + balanceIntervalMs <= Date.now();
-          setResult(expired ? { ...page, state: "stale" } : page);
-        },
-        () => setResult("failed"),
-        (page) => {
+      startExpiringLoad({
+        loadValue: async () =>
+          (await getElectrobunClient())?.request.getBalanceHistory({ accountId, before }),
+        apply: setResult,
+        isExpired: (page) =>
+          page.state === "current" && page.last.observedAt + balanceIntervalMs <= Date.now(),
+        onExpiredRetry: () => setResult("loading"),
+        onExpiredExhausted: (page) =>
+          page.state === "current" ? { ...page, state: "stale" as const } : page,
+        onFail: () => setResult("failed"),
+        scheduleMs: (page) => {
           if (page.state !== "current") {
             return null;
           }
           const remaining = page.last.observedAt + balanceIntervalMs - Date.now();
           return remaining > 0 ? remaining : null;
         },
-      ),
+      }),
     [accountId, before],
   );
 

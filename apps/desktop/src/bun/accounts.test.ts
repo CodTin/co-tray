@@ -453,6 +453,64 @@ test("recovers locked runtime-ended alerts after restart and avoids confirming c
   expect(app.requests.getAlerts()).toHaveLength(2);
 });
 
+test("clears a reappearing runtime's pending end even when another runtime's alert write fails, and records only the ended one after restart", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const { refreshRuntimes, getAlerts } = app.requests;
+
+  // 1) [A, B]
+  app.host.send = async () => Response.json({ runtimes: [{ name: "one" }, { name: "two" }] });
+  const first = await refreshRuntimes(id);
+  if (first.state !== "complete") {
+    throw new Error("Missing runtimes");
+  }
+  const [runtimeA, runtimeB] = first.runtimes;
+
+  // 2) [] -> both pending confirmation
+  app.host.send = async () => Response.json({ runtimes: [] });
+  const second = await refreshRuntimes(id);
+  expect(second).toMatchObject({
+    state: "complete",
+    runtimes: [
+      { id: runtimeA.id, pendingConfirmation: true },
+      { id: runtimeB.id, pendingConfirmation: true },
+    ],
+  });
+
+  // 3) [B] while SQLite and directory are completely unwritable -> triggers Alert storage unavailable
+  app.host.send = async () => Response.json({ runtimes: [{ name: "two" }] });
+  chmodSync(app.path, 0o444);
+  chmodSync(dirname(app.path), 0o555);
+  let caught: unknown;
+  try {
+    await refreshRuntimes(id);
+  } catch (error) {
+    caught = error;
+  } finally {
+    chmodSync(dirname(app.path), 0o755);
+    chmodSync(app.path, 0o644);
+  }
+  expect(caught).toBeInstanceOf(Error);
+  expect(caught instanceof Error ? caught.message : caught).toBe("Alert storage unavailable");
+
+  // 4) [] after storage recovers -> A ends once, B is only pending confirmation, restart has only A.
+  app.host.send = async () => Response.json({ runtimes: [] });
+  const fourth = await refreshRuntimes(id);
+  expect(fourth).toMatchObject({
+    state: "complete",
+    runtimes: [{ id: runtimeB.id, pendingConfirmation: true }],
+  });
+  expect(app.ended.map(({ runtimeId }) => runtimeId)).toEqual([runtimeA.id, runtimeA.id]);
+  expect(getAlerts().map(({ runtimeId }) => runtimeId)).toEqual([runtimeA.id]);
+  expect(
+    createAlerts(app.path)
+      .requests.getAlerts()
+      .map(({ runtimeId }) => runtimeId),
+  ).toEqual([runtimeA.id]);
+});
+
 test("a cached list, interruption or incomplete read cannot confirm a pending end", async () => {
   using app = fixture();
   await fetch(await app.start());

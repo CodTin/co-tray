@@ -102,27 +102,33 @@ export function runtimeTracker(accountId: string, runtimeEnded?: RuntimeEndHandl
     const now = Date.parse(result.observedAt);
     const seen = new Set(result.runtimes.map(({ id }) => id));
     const consecutive = previousComplete && result.state === "complete";
-    const confirmed: Array<string> = [];
-    let alertsPending = false;
-    if (result.state === "complete" && consecutive) {
-      for (const [id, entry] of active) {
-        if (!seen.has(id) && entry.runtime.pendingConfirmation) {
-          const delivery = runtimeEnded?.({
-            accountId: result.accountId,
-            runtimeId: id,
-            lifecycleId: entry.lifecycleId,
-            confirmedAt: result.observedAt,
-          });
-          confirmed.push(id);
-          alertsPending ||= delivery === "pending";
-        }
-      }
-    }
-    // Commit tracker state only after confirmed ends are reliably recorded locally.
+    // Advance sequence and streak before persistence so successful sightings are never lost or replayed.
     lastSequence = result.sequence;
     previousComplete = result.state === "complete";
-    for (const id of confirmed) {
-      active.delete(id);
+
+    let alertsPending = false;
+    let failed = false;
+    let failure: unknown;
+    if (consecutive) {
+      for (const [id, entry] of active) {
+        if (!seen.has(id) && entry.runtime.pendingConfirmation) {
+          try {
+            const delivery = runtimeEnded?.({
+              accountId: result.accountId,
+              runtimeId: id,
+              lifecycleId: entry.lifecycleId,
+              confirmedAt: result.observedAt,
+            });
+            active.delete(id);
+            alertsPending ||= delivery === "pending";
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              failure = error;
+            }
+          }
+        }
+      }
     }
     if (result.state === "complete") {
       for (const [id, entry] of active) {
@@ -138,6 +144,9 @@ export function runtimeTracker(accountId: string, runtimeEnded?: RuntimeEndHandl
       };
       const runtime = { ...sighting, observedMs: Math.max(0, now - firstSeen) };
       active.set(sighting.id, { firstSeen, lifecycleId, lastSeenAt: result.observedAt, runtime });
+    }
+    if (failed) {
+      throw failure;
     }
     const runtimes = Array.from(active.values(), ({ runtime, lastSeenAt }) =>
       seen.has(runtime.id) ? runtime : { ...runtime, lastSeenAt },

@@ -462,3 +462,156 @@ it("ignores late out-of-order balance history responses after switching accounts
   expect(screen.queryByText("9.99 CU")).not.toBeInTheDocument();
   unmount();
 });
+
+it.each([
+  ["en", "Usage", "Combined balance", "Current balance"],
+  ["zh-CN", "用量", "汇总余额", "当前余额"],
+] as const)(
+  "rejects an already-expired summary and detail arriving after expiry in %s and re-queries the latest 4.88 CU",
+  async (language, page, summaryTitle, currentLabel) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = Date.UTC(2026, 0, 1);
+    vi.setSystemTime(start + 59_999);
+    const initial = { ...last, observedAt: start, balance: "1.20" };
+    const newer = { ...last, observedAt: start + 60_000, balance: "4.88" };
+    const summary: BalanceSummary = {
+      balance: "1.20",
+      expiresAt: start + 60_000,
+      included: 1,
+      total: 1,
+      accounts: [{ accountId: "lab", state: "current", last: initial }],
+    };
+    const pages: Array<BalanceHistory> = [{ state: "current", last: initial, history: [initial] }];
+    desktopSnapshot({
+      preferences: { language, appearance: "dark" },
+      accounts: [lab],
+      balancePages: { lab: pages },
+      balanceSummary: summary,
+    });
+    const baseBridge = window.__electrobunHostBridge;
+    if (!baseBridge) {
+      throw new Error("Missing host bridge");
+    }
+    const deferredSummary: Array<() => void> = [];
+    const deferredHistory: Array<() => void> = [];
+    let holdFirst = true;
+    vi.stubGlobal("__electrobunHostBridge", {
+      postMessage(message: string) {
+        const packet: unknown = JSON.parse(message);
+        if (holdFirst && packet && typeof packet === "object" && "method" in packet) {
+          if (packet.method === "getBalanceSummary") {
+            deferredSummary.push(() => baseBridge.postMessage(message));
+            return;
+          }
+          if (packet.method === "getBalanceHistory") {
+            deferredHistory.push(() => baseBridge.postMessage(message));
+            return;
+          }
+        }
+        baseBridge.postMessage(message);
+      },
+    });
+
+    render(<App />);
+    await act(async () => {});
+    await act(async () => screen.getByRole("button", { name: page }).click());
+    expect(deferredSummary).toHaveLength(1);
+    expect(deferredHistory).toHaveLength(1);
+
+    // Advance 2ms past expiry; newer 4.88 CU arrives before the in-flight 1.20 responses settle.
+    await act(() => vi.advanceTimersByTimeAsync(2));
+    holdFirst = false;
+
+    // Resolve the stale in-flight 1.20 responses first, while updating backend to 4.88 for subsequent reads.
+    const flushSummary = deferredSummary.shift()!;
+    const flushHistory = deferredHistory.shift()!;
+    flushSummary();
+    flushHistory();
+
+    summary.balance = "4.88";
+    summary.expiresAt = newer.observedAt + 60_000;
+    summary.accounts[0] = { accountId: "lab", state: "current", last: newer };
+    pages[0] = { state: "current", last: newer, history: [newer, initial] };
+
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    const summaryRegion = within(screen.getByRole("region", { name: summaryTitle }));
+    expect(summaryRegion.getAllByText("4.88 CU")).toHaveLength(2);
+    expect(summaryRegion.getByText(/1 \/ 1/)).toBeVisible();
+    expect(summaryRegion.queryByText("1.20 CU")).not.toBeInTheDocument();
+    expect(screen.getByRole("definition", { name: currentLabel })).toHaveTextContent("4.88 CU");
+  },
+);
+
+it("stops retrying on consecutive expired responses without tight-looping and degrades to stale while preserving pagination and unmount cleanup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const start = Date.UTC(2026, 0, 1);
+  vi.setSystemTime(start + 60_001);
+  const expired = { ...last, observedAt: start, balance: "1.20" };
+  const older = { ...last, observedAt: Date.UTC(2024, 0, 1), balance: "123.45" };
+  const summary: BalanceSummary = {
+    balance: "1.20",
+    expiresAt: start + 60_000,
+    included: 1,
+    total: 1,
+    accounts: [{ accountId: "lab", state: "current", last: expired }],
+  };
+  const pages: Array<BalanceHistory> = [
+    { state: "current", last: expired, history: [expired], nextBefore: expired.observedAt },
+    { state: "current", last: expired, history: [older] },
+  ];
+  desktopSnapshot({
+    preferences: { language: "en", appearance: "dark" },
+    accounts: [lab],
+    balancePages: { lab: pages },
+    balanceSummary: summary,
+  });
+  const baseBridge = window.__electrobunHostBridge;
+  if (!baseBridge) {
+    throw new Error("Missing host bridge");
+  }
+  let summaryCalls = 0;
+  let historyCalls = 0;
+  vi.stubGlobal("__electrobunHostBridge", {
+    postMessage(message: string) {
+      const packet: unknown = JSON.parse(message);
+      if (packet && typeof packet === "object" && "method" in packet) {
+        if (packet.method === "getBalanceSummary") {
+          summaryCalls++;
+        } else if (packet.method === "getBalanceHistory") {
+          historyCalls++;
+        }
+      }
+      baseBridge.postMessage(message);
+    },
+  });
+
+  const { unmount } = render(<App />);
+  await act(async () => {});
+  await act(async () => screen.getByRole("button", { name: "Usage" }).click());
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+  expect(summaryCalls).toBeLessThanOrEqual(3);
+  expect(historyCalls).toBeLessThanOrEqual(3);
+  const summaryRegion = within(screen.getByRole("region", { name: "Combined balance" }));
+  expect(summaryRegion.getByText("Unavailable")).toBeVisible();
+  expect(summaryRegion.getByText(/0 \/ 1/)).toBeVisible();
+  expect(summaryRegion.getByText("Excluded: stale")).toBeVisible();
+  expect(screen.getByRole("definition", { name: "Current balance" })).toHaveTextContent(
+    "Unavailable",
+  );
+  expect(screen.getByText("Stale")).toBeVisible();
+
+  // Pagination to older history still works and preserves older records.
+  await act(async () => screen.getByRole("button", { name: "Older" }).click());
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(
+    within(screen.getByRole("table", { name: "Balance history" })).getByText("123.45 CU"),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Newer" })).toBeVisible();
+
+  const callsBeforeUnmount = summaryCalls + historyCalls;
+  unmount();
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(summaryCalls + historyCalls).toBe(callsBeforeUnmount);
+});

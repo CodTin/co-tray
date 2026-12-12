@@ -8,6 +8,7 @@ import { Alerts } from "./Alerts.tsx";
 import { getElectrobunClient, hasDesktopHost } from "./lib/electrobun.ts";
 import { nextRuntimeViewState, Runtimes } from "./Runtimes.tsx";
 import type { RuntimeViewState } from "./Runtimes.tsx";
+import { Usage } from "./Usage.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
 import { useOverview } from "./useOverview.ts";
@@ -276,6 +277,9 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
         }));
       }
     }
+  }
+  if (page === "Usage" && Array.isArray(summary) && summary.length) {
+    return <Usage accounts={summary} locale={locale} />;
   }
   if (page === "Usage" || page === "Settings") {
     return children;

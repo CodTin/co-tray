@@ -43,3 +43,11 @@ test-results
 
 # AI agent worktrees
 .claude/worktrees/
+
+
+.zvec-grep
+.codegraph
+
+.agents
+.claude
+skills-lock.json

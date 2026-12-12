@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { cn } from "cn";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { Badge, Button, cn, SurfaceCard } from "../src/index.ts";
+import { Badge, Button, SurfaceCard } from "../src/index.ts";
 
 describe("@co-tray/ui", () => {
   it("joins class names and skips falsy entries", () => {

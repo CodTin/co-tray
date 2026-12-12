@@ -29,7 +29,7 @@ Active assignments: 2`,
   const source = createBalanceSource({
     inspect: () => info,
     timeoutMs,
-    authorization: (id) => (id === "local-A" ? grant : undefined),
+    authorization: (id) => (id === "local-A" || id === "local-B" ? grant : undefined),
     reader,
   });
   return { source, info, reader, grant, result };
@@ -151,7 +151,7 @@ it.each([
   if (fault !== "disabled") {
     source.requests.setBalanceSourceEnabled(true);
   }
-  expect(await source.collect(fault === "unauthorized" ? "local-B" : "local-A")).toBeNull();
+  expect(await source.collect(fault === "unauthorized" ? "local-C" : "local-A")).toBeNull();
   expect(reader.read).not.toHaveBeenCalled();
 });
 
@@ -219,6 +219,43 @@ it("rejects a superseded read when two collections for the same account overlap"
   response.resolve();
   expect(await latest).not.toBeNull();
   expect(await old).toBeNull();
+});
+
+it("rejects a late read from another local account bound to the same verified subject", async () => {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const { source, reader, result } = fixture();
+  let call = 0;
+  reader.read = mock(async (_signal: AbortSignal, collection: symbol) => {
+    const index = ++call;
+    if (index === 1) {
+      await first.promise;
+      return {
+        ...result,
+        evidence: {
+          ...result.evidence,
+          collection,
+          stdout: result.evidence.stdout.replace("9007199254740993.05", "8.50"),
+        },
+      };
+    }
+    await second.promise;
+    return {
+      ...result,
+      evidence: {
+        ...result.evidence,
+        collection,
+        stdout: result.evidence.stdout.replace("9007199254740993.05", "1.20"),
+      },
+    };
+  });
+  source.requests.setBalanceSourceEnabled(true);
+  const firstRead = source.collect("local-A");
+  const secondRead = source.collect("local-B");
+  second.resolve();
+  expect(await secondRead).toMatchObject({ accountId: "local-B", balance: "1.20" });
+  first.resolve();
+  expect(await firstRead).toBeNull();
 });
 
 it("rejects a replay from a previous collection in the same CLI session", async () => {

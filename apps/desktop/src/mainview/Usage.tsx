@@ -73,38 +73,71 @@ function ObservationTime({ at }: { at: number }) {
 
 type UsageProps = { accounts: Array<AccountSummary>; locale: Locale };
 
+function startExpiringLoad<T>(
+  loadValue: () => Promise<T | undefined>,
+  apply: (value: T) => void,
+  onFail: () => void,
+  scheduleMs: (value: T) => number | null,
+  onStart?: () => void,
+) {
+  let active = true;
+  let latest = 0;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  async function load() {
+    const token = ++latest;
+    clearTimeout(expiry);
+    if (token === 1) {
+      onStart?.();
+    }
+    try {
+      const value = await loadValue();
+      if (!active || token !== latest) {
+        return;
+      }
+      if (value === undefined) {
+        onFail();
+        return;
+      }
+      apply(value);
+      const delay = scheduleMs(value);
+      if (delay !== null) {
+        expiry = setTimeout(() => void load(), delay);
+      }
+    } catch {
+      if (active && token === latest) {
+        onFail();
+      }
+    }
+  }
+  void load();
+  return () => {
+    active = false;
+    clearTimeout(expiry);
+  };
+}
+
 function Comparison({ accounts, locale }: UsageProps) {
   const text = copy[locale];
   const [result, setResult] = useState<BalanceSummary | "summaryLoading" | "summaryFailed">(
     "summaryLoading",
   );
-  useEffect(() => {
-    let active = true;
-    let expiry: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      setResult("summaryLoading");
-      try {
-        const client = await getElectrobunClient();
-        const summary = await client?.request.getBalanceSummary();
-        if (!active) {
-          return;
-        }
-        setResult(summary ?? "summaryFailed");
-        if (summary && summary.expiresAt !== null) {
-          expiry = setTimeout(() => void load(), summary.expiresAt - Date.now());
-        }
-      } catch {
-        if (active) {
-          setResult("summaryFailed");
-        }
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-      clearTimeout(expiry);
-    };
-  }, [accounts]);
+  useEffect(
+    () =>
+      startExpiringLoad(
+        async () => (await getElectrobunClient())?.request.getBalanceSummary(),
+        setResult,
+        () => setResult("summaryFailed"),
+        (summary) => {
+          if (summary.expiresAt === null) {
+            return null;
+          }
+          const remaining = summary.expiresAt - Date.now();
+          return remaining > 0 ? remaining : null;
+        },
+        () => setResult("summaryLoading"),
+      ),
+    [accounts],
+  );
   if (typeof result === "string") {
     return <p>{text[result]}</p>;
   }
@@ -157,31 +190,26 @@ function History({ accountId, locale }: { accountId: string; locale: Locale }) {
   const [cursors, setCursors] = useState<Array<number>>([]);
   const before = cursors.at(-1);
   const [result, setResult] = useState<BalanceHistory | "loading" | "failed">("loading");
-  useEffect(() => {
-    let active = true;
-    let expiry: ReturnType<typeof setTimeout> | undefined;
-    async function load() {
-      const client = await getElectrobunClient();
-      const page = await client?.request.getBalanceHistory({ accountId, before });
-      if (!active) {
-        return;
-      }
-      setResult(page ?? "failed");
-      if (page?.state === "current") {
-        const remaining = page.last.observedAt + balanceIntervalMs - Date.now();
-        expiry = setTimeout(() => setResult({ ...page, state: "stale" }), remaining);
-      }
-    }
-    void load().catch(() => {
-      if (active) {
-        setResult("failed");
-      }
-    });
-    return () => {
-      active = false;
-      clearTimeout(expiry);
-    };
-  }, [accountId, before]);
+  useEffect(
+    () =>
+      startExpiringLoad(
+        async () => (await getElectrobunClient())?.request.getBalanceHistory({ accountId, before }),
+        (page) => {
+          const expired =
+            page.state === "current" && page.last.observedAt + balanceIntervalMs <= Date.now();
+          setResult(expired ? { ...page, state: "stale" } : page);
+        },
+        () => setResult("failed"),
+        (page) => {
+          if (page.state !== "current") {
+            return null;
+          }
+          const remaining = page.last.observedAt + balanceIntervalMs - Date.now();
+          return remaining > 0 ? remaining : null;
+        },
+      ),
+    [accountId, before],
+  );
 
   if (typeof result === "string") {
     return <p>{text[result]}</p>;

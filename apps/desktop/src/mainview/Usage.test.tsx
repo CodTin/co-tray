@@ -272,3 +272,193 @@ it("rechecks current status without losing verified history when the source is d
     within(screen.getByRole("table", { name: "Balance history" })).getByText("0.00 CU"),
   ).toBeVisible();
 });
+
+it.each([
+  [
+    "en",
+    "Usage",
+    "Combined balance",
+    "Current balance",
+    "Last verified balance",
+    "Unavailable",
+    "Stale",
+  ],
+  ["zh-CN", "用量", "汇总余额", "当前余额", "上次有效余额", "不可用", "已过期"],
+] as const)(
+  "re-queries the latest balance in %s when an older reading expires after a newer 4.88 observation",
+  async (language, page, summaryTitle, currentLabel, previousLabel, unavailable, stale) => {
+    const start = Date.now();
+    const initial = { ...last, observedAt: start, balance: "1.20" };
+    const newer = { ...last, observedAt: start + 30_000, balance: "4.88" };
+    const pages: Array<BalanceHistory> = [{ state: "current", last: initial, history: [initial] }];
+    const summary: BalanceSummary = {
+      balance: "1.20",
+      expiresAt: start + 60_000,
+      included: 1,
+      total: 1,
+      accounts: [{ accountId: "lab", state: "current", last: initial }],
+    };
+    desktopSnapshot({
+      preferences: { language, appearance: "dark" },
+      accounts: [lab],
+      balancePages: { lab: pages },
+      balanceSummary: summary,
+    });
+    render(<App />);
+    await screen.findByText("Lab");
+    vi.useFakeTimers();
+    await act(async () => screen.getByRole("button", { name: page }).click());
+
+    const summaryRegion = within(screen.getByRole("region", { name: summaryTitle }));
+    expect(summaryRegion.getAllByText("1.20 CU")).toHaveLength(2);
+    expect(screen.getByRole("definition", { name: currentLabel })).toHaveTextContent("1.20 CU");
+
+    // Newer 4.88 observation arrives before the initial reading expires.
+    pages[0] = { state: "current", last: newer, history: [newer, initial] };
+    summary.balance = "4.88";
+    summary.expiresAt = newer.observedAt + 60_000;
+    summary.accounts[0] = { accountId: "lab", state: "current", last: newer };
+
+    await act(() => vi.advanceTimersByTimeAsync(60_001));
+    expect(summaryRegion.getAllByText("4.88 CU")).toHaveLength(2);
+    expect(screen.getByRole("definition", { name: currentLabel })).toHaveTextContent("4.88 CU");
+    expect(screen.getByRole("definition", { name: previousLabel })).toHaveTextContent("4.88 CU");
+    expect(screen.queryByText(stale)).not.toBeInTheDocument();
+
+    // Once 4.88 itself expires without a new reading, both summary and detail degrade to stale.
+    pages[0] = { state: "stale", last: newer, history: [newer, initial] };
+    summary.balance = null;
+    summary.expiresAt = null;
+    summary.included = 0;
+    summary.accounts[0] = { accountId: "lab", state: "stale", last: newer };
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(summaryRegion.getByText(unavailable)).toBeVisible();
+    expect(screen.getByRole("definition", { name: currentLabel })).toHaveTextContent(unavailable);
+    expect(screen.getByText(stale)).toBeVisible();
+  },
+);
+
+it("preserves history pagination and guards against out-of-order and cancelled balance history refreshes", async () => {
+  const start = Date.now();
+  const initial = { ...last, observedAt: start, balance: "1.20" };
+  const newer = { ...last, observedAt: start + 30_000, balance: "4.88" };
+  const older = { ...last, observedAt: Date.UTC(2024, 0, 1), balance: "123.45" };
+  const pages: Array<BalanceHistory> = [
+    { state: "current", last: initial, history: [initial], nextBefore: initial.observedAt },
+    { state: "current", last: initial, history: [older] },
+  ];
+  desktopSnapshot({
+    preferences: { language: "en", appearance: "dark" },
+    accounts: [lab, { ...lab, id: "team", label: "Team" }],
+    balancePages: {
+      lab: pages,
+      team: [{ state: "stale", last: older, history: [older] }],
+    },
+    balanceSummary: {
+      balance: "1.20",
+      expiresAt: start + 60_000,
+      included: 1,
+      total: 2,
+      accounts: [
+        { accountId: "lab", state: "current", last: initial },
+        { accountId: "team", state: "stale", last: older },
+      ],
+    },
+  });
+  render(<App />);
+  await screen.findByText("Lab");
+  await act(async () => screen.getByRole("button", { name: "Usage" }).click());
+  await act(async () => screen.getByRole("button", { name: "Older" }).click());
+  expect(
+    within(screen.getByRole("table", { name: "Balance history" })).getByText("123.45 CU"),
+  ).toBeVisible();
+
+  // Refresh on expiry while staying on page 2.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.setSystemTime(start);
+  await act(async () => screen.getByRole("button", { name: "Newer" }).click());
+  await act(async () => screen.getByRole("button", { name: "Older" }).click());
+  pages[0] = {
+    state: "current",
+    last: newer,
+    history: [newer, initial],
+    nextBefore: initial.observedAt,
+  };
+  pages[1] = { state: "current", last: newer, history: [older] };
+  await act(() => vi.advanceTimersByTimeAsync(60_001));
+  expect(screen.getByRole("definition", { name: "Current balance" })).toHaveTextContent("4.88 CU");
+  expect(
+    within(screen.getByRole("table", { name: "Balance history" })).getByText("123.45 CU"),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Newer" })).toBeVisible();
+});
+
+it("ignores late out-of-order balance history responses after switching accounts or unmounting", async () => {
+  expect(window.__electrobunHostBridge).toBeUndefined();
+  desktopSnapshot({
+    preferences: { language: "en", appearance: "dark" },
+    accounts: [lab, { ...lab, id: "team", label: "Team" }],
+    balancePages: {
+      lab: [
+        {
+          state: "stale",
+          last: { ...last, balance: "9.99" },
+          history: [{ ...last, balance: "9.99" }],
+        },
+      ],
+      team: [
+        {
+          state: "stale",
+          last: { ...last, balance: "2.00" },
+          history: [{ ...last, balance: "2.00" }],
+        },
+      ],
+    },
+  });
+  const baseBridge = window.__electrobunHostBridge;
+  if (!baseBridge) {
+    throw new Error("Missing host bridge");
+  }
+  const deferredLab: Array<() => void> = [];
+  vi.stubGlobal("__electrobunHostBridge", {
+    postMessage(message: string) {
+      const packet: unknown = JSON.parse(message);
+      if (
+        packet &&
+        typeof packet === "object" &&
+        "method" in packet &&
+        packet.method === "getBalanceHistory" &&
+        "params" in packet &&
+        packet.params &&
+        typeof packet.params === "object" &&
+        "accountId" in packet.params &&
+        packet.params.accountId === "lab"
+      ) {
+        deferredLab.push(() => baseBridge.postMessage(message));
+        return;
+      }
+      baseBridge.postMessage(message);
+    },
+  });
+
+  const user = userEvent.setup();
+  const { unmount } = render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Usage" }));
+  expect(deferredLab.length).toBeGreaterThan(0);
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Account" }), "team");
+  expect(
+    await screen.findByRole("definition", { name: "Last verified balance" }),
+  ).toHaveTextContent("2.00 CU");
+
+  // Resolve late lab response after switching to team.
+  for (const flush of deferredLab) {
+    flush();
+  }
+  await act(async () => {});
+  expect(screen.getByRole("definition", { name: "Last verified balance" })).toHaveTextContent(
+    "2.00 CU",
+  );
+  expect(screen.queryByText("9.99 CU")).not.toBeInTheDocument();
+  unmount();
+});

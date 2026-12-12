@@ -94,14 +94,43 @@ export function runtimeTracker(accountId: string, runtimeEnded?: RuntimeEndHandl
     if (result.accountId !== accountId || result.sequence <= lastSequence) {
       return { state: "superseded", accountId, sequence: result.sequence };
     }
-    lastSequence = result.sequence;
-    const consecutive = previousComplete && result.state === "complete";
-    previousComplete = result.state === "complete";
     if (!("runtimes" in result)) {
+      lastSequence = result.sequence;
+      previousComplete = false;
       return result;
     }
     const now = Date.parse(result.observedAt);
     const seen = new Set(result.runtimes.map(({ id }) => id));
+    const consecutive = previousComplete && result.state === "complete";
+    const confirmed: Array<string> = [];
+    let alertsPending = false;
+    if (result.state === "complete" && consecutive) {
+      for (const [id, entry] of active) {
+        if (!seen.has(id) && entry.runtime.pendingConfirmation) {
+          const delivery = runtimeEnded?.({
+            accountId: result.accountId,
+            runtimeId: id,
+            lifecycleId: entry.lifecycleId,
+            confirmedAt: result.observedAt,
+          });
+          confirmed.push(id);
+          alertsPending ||= delivery === "pending";
+        }
+      }
+    }
+    // Commit tracker state only after confirmed ends are reliably recorded locally.
+    lastSequence = result.sequence;
+    previousComplete = result.state === "complete";
+    for (const id of confirmed) {
+      active.delete(id);
+    }
+    if (result.state === "complete") {
+      for (const [id, entry] of active) {
+        if (!seen.has(id)) {
+          entry.runtime = { ...entry.runtime, pendingConfirmation: true };
+        }
+      }
+    }
     for (const sighting of result.runtimes) {
       const { firstSeen, lifecycleId } = active.get(sighting.id) ?? {
         firstSeen: now,
@@ -109,26 +138,6 @@ export function runtimeTracker(accountId: string, runtimeEnded?: RuntimeEndHandl
       };
       const runtime = { ...sighting, observedMs: Math.max(0, now - firstSeen) };
       active.set(sighting.id, { firstSeen, lifecycleId, lastSeenAt: result.observedAt, runtime });
-    }
-    let alertsPending = false;
-    if (result.state === "complete") {
-      for (const [id, entry] of active) {
-        if (seen.has(id)) {
-          continue;
-        }
-        if (consecutive && entry.runtime.pendingConfirmation) {
-          active.delete(id);
-          const delivery = runtimeEnded?.({
-            accountId: result.accountId,
-            runtimeId: id,
-            lifecycleId: entry.lifecycleId,
-            confirmedAt: result.observedAt,
-          });
-          alertsPending ||= delivery === "pending";
-        } else {
-          entry.runtime = { ...entry.runtime, pendingConfirmation: true };
-        }
-      }
     }
     const runtimes = Array.from(active.values(), ({ runtime, lastSeenAt }) =>
       seen.has(runtime.id) ? runtime : { ...runtime, lastSeenAt },

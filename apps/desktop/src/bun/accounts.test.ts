@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { Authorization } from "../shared/accounts.ts";
 import type { AccountSummary } from "../shared/overview.ts";
@@ -130,6 +130,7 @@ function fixture(configured = true, timeoutMs?: number) {
     },
     [Symbol.dispose]() {
       requests.cancelAuthorization();
+      chmodSync(directory, 0o755);
       rmSync(directory, { recursive: true, force: true });
     },
   };
@@ -398,6 +399,58 @@ test("reports blocked writes and retries all confirmed ends without another runt
   );
   expect(new Set(saved.map(({ runtimeId }) => runtimeId)).size).toBe(2);
   expect(createAlerts(app.path).requests.getAlerts()).toEqual(saved);
+});
+
+test("recovers locked runtime-ended alerts after restart and avoids confirming completion when storage is unwritable", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const { refreshRuntimes } = app.requests;
+
+  app.host.send = async () => Response.json({ runtimes: [{ name: "one" }] });
+  await refreshRuntimes(id);
+  app.host.send = async () => Response.json({ runtimes: [] });
+  await refreshRuntimes(id);
+
+  // Lock DB during 2nd complete miss, release, then restart before getAlerts() runs.
+  using writer = new Database(app.path);
+  writer.run("BEGIN IMMEDIATE");
+  const pendingResult = await refreshRuntimes(id);
+  expect(pendingResult).toMatchObject({ state: "complete", runtimes: [], alertsPending: true });
+  writer.run("ROLLBACK");
+
+  const restarted = createAlerts(app.path);
+  const recovered = restarted.requests.getAlerts();
+  expect(recovered).toHaveLength(1);
+  expect(recovered[0]).toMatchObject({ accountId: id, type: "runtime-ended", severity: "warning" });
+  expect(createAlerts(app.path).requests.getAlerts()).toEqual(recovered);
+
+  // Start a new lifecycle, miss once, then make storage completely unwritable on 2nd miss.
+  app.host.send = async () => Response.json({ runtimes: [{ name: "two" }] });
+  await refreshRuntimes(id);
+  app.host.send = async () => Response.json({ runtimes: [] });
+  await refreshRuntimes(id);
+
+  chmodSync(app.path, 0o444);
+  chmodSync(dirname(app.path), 0o555);
+  let caught: unknown;
+  try {
+    await refreshRuntimes(id);
+  } catch (error) {
+    caught = error;
+  } finally {
+    chmodSync(dirname(app.path), 0o755);
+    chmodSync(app.path, 0o644);
+  }
+  expect(caught).toBeInstanceOf(Error);
+  expect(caught instanceof Error ? caught.message : caught).toBe("Alert storage unavailable");
+
+  // Because completion was not falsely confirmed, retrying after storage recovers confirms & records once.
+  const confirmed = await refreshRuntimes(id);
+  expect(confirmed).toMatchObject({ state: "complete", runtimes: [] });
+  expect(confirmed).not.toHaveProperty("alertsPending");
+  expect(app.requests.getAlerts()).toHaveLength(2);
 });
 
 test("a cached list, interruption or incomplete read cannot confirm a pending end", async () => {

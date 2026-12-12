@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { balanceIntervalMs } from "../shared/usage.ts";
+import { balanceDecimalPattern, balanceIntervalMs } from "../shared/usage.ts";
 import type {
   BalanceHistory,
   BalanceQuery,
@@ -10,7 +10,7 @@ import type {
   BalanceStatus,
   BalanceSummary,
 } from "../shared/usage.ts";
-import { createBalanceSource } from "./balanceSource.ts";
+import { createBalanceSource, verifiedAuthorization } from "./balanceSource.ts";
 
 function withDatabase<T>(path: string, run: (db: Database) => T) {
   try {
@@ -35,10 +35,12 @@ export function createUsage(path: string, host: UsageHost) {
   const current = new Map<string, { observedAt: number; subject: string }>();
 
   const pending = new Map<string, symbol>();
+  const pendingBySubject = new Map<string, symbol>();
 
   function setBalanceSourceEnabled(enabled: boolean) {
     const status = source.requests.setBalanceSourceEnabled(enabled);
     pending.clear();
+    pendingBySubject.clear();
     current.clear();
     return status;
   }
@@ -47,13 +49,26 @@ export function createUsage(path: string, host: UsageHost) {
     const attempt = Symbol();
     pending.set(accountId, attempt);
     const subject = currentSubject(accountId);
+    if (subject) {
+      pendingBySubject.set(subject, attempt);
+    }
     const sample = await source.collect(accountId, signal);
-    if (pending.get(accountId) !== attempt) {
+    const superseded =
+      pending.get(accountId) !== attempt ||
+      (subject !== null && pendingBySubject.get(subject) !== attempt);
+    if (pending.get(accountId) === attempt) {
+      pending.delete(accountId);
+    }
+    if (subject && pendingBySubject.get(subject) === attempt) {
+      pendingBySubject.delete(subject);
+    }
+    if (superseded) {
       return;
     }
-    pending.delete(accountId);
     if (!sample || !subject || subject !== currentSubject(accountId) || signal?.aborted) {
-      current.delete(accountId);
+      if (current.get(accountId)?.subject !== currentSubject(accountId)) {
+        current.delete(accountId);
+      }
       return;
     }
     withDatabase(path, (db) => {
@@ -70,10 +85,7 @@ export function createUsage(path: string, host: UsageHost) {
   }
 
   function currentSubject(accountId: string) {
-    const grant = host.authorization(accountId);
-    return grant?.subject.trim() && grant.subject !== accountId && grant.isCurrent()
-      ? grant.subject
-      : null;
+    return verifiedAuthorization(host.authorization, accountId)?.subject ?? null;
   }
 
   function balanceStatus(
@@ -136,10 +148,12 @@ export function createUsage(path: string, host: UsageHost) {
         const key = subject === null ? `local:${accountId}` : `verified:${subject}`;
         const previous = latest.get(key);
         if (previous) {
+          const isCurrent = entry.state === "current";
+          const previousCurrent = previous.state === "current";
           const time = entry.last?.observedAt ?? -1;
           const previousTime = previous.last?.observedAt ?? -1;
-          const winsTie = entry.state === "current" && previous.state !== "current";
-          if (time < previousTime || (time === previousTime && !winsTie)) {
+          const keepPrevious = isCurrent !== previousCurrent ? !isCurrent : time <= previousTime;
+          if (keepPrevious) {
             accounts.push({ ...entry, state: "duplicate" });
             continue;
           }
@@ -155,7 +169,9 @@ export function createUsage(path: string, host: UsageHost) {
         if (account.state === "current") {
           included++;
           expiresAt = Math.min(expiresAt ?? Infinity, account.last.observedAt + balanceIntervalMs);
-          // The verified source accepts exactly two decimal places.
+          if (!balanceDecimalPattern.test(account.last.balance)) {
+            throw new Error("Invalid balance format");
+          }
           hundredths += BigInt(account.last.balance.replace(".", ""));
         }
       }

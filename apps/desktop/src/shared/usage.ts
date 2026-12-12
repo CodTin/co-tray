@@ -1,4 +1,5 @@
 export const balanceIntervalMs = 60_000;
+export const balanceDecimalPattern = /^\d+\.\d{2}$/;
 
 export type BalanceReading = {
   observedAt: number;

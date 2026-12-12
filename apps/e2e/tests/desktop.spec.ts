@@ -155,6 +155,70 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(page.getByText("No active runtimes")).toHaveCount(0);
   });
 
+  test("preserves pending runtime confirmation and last observation across page switches", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "system" },
+      accounts: [
+        {
+          id: "lab",
+          label: "Lab",
+          authorization: "connected",
+          balance: { state: "unavailable" },
+          runtimes: { state: "disconnected" },
+          alerts: { state: "disconnected" },
+        },
+      ],
+      runtimeResponses: {
+        lab: [
+          {
+            accountId: "lab",
+            sequence: 1,
+            state: "complete",
+            observedAt: "2026-02-01T12:31:00.000Z",
+            runtimes: [
+              {
+                id: "12345678",
+                accelerator: "T4",
+                variant: "GPU",
+                shape: "STANDARD",
+                observedMs: 60_000,
+                pendingConfirmation: true,
+                lastSeenAt: "2026-02-01T12:30:00.000Z",
+              },
+            ],
+          },
+          {
+            accountId: "lab",
+            sequence: 2,
+            state: "complete",
+            observedAt: "2026-02-01T12:32:00.000Z",
+            runtimes: [],
+          },
+        ],
+      },
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "运行时" }).click();
+    const refresh = page.getByRole("button", { name: "刷新运行时" });
+    await refresh.click();
+    await expect(page.getByText("结束待确认")).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:31:00 UTC")).toBeVisible();
+
+    await page.getByRole("button", { name: "用量" }).click();
+    await page.getByRole("button", { name: "运行时" }).click();
+    await expect(page.getByText("结束待确认")).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:31:00 UTC")).toBeVisible();
+    await expect(page.getByText("没有活跃运行时")).toHaveCount(0);
+
+    await refresh.click();
+    await expect(page.getByText("没有活跃运行时")).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:32:00 UTC")).toBeVisible();
+  });
+
   test("keeps runtime updates live while the CLI cannot identify the balance owner", async ({
     page,
   }) => {

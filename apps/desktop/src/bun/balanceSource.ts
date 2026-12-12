@@ -9,10 +9,20 @@ export type VerifiedBalanceSample = Readonly<{
   observedAt: number;
 }>;
 
+export type AuthorizationGrant = { subject: string; isCurrent: () => boolean };
+
+export function verifiedAuthorization(
+  authorization: (accountId: string) => AuthorizationGrant | undefined,
+  accountId: string,
+): AuthorizationGrant | null {
+  const grant = authorization(accountId);
+  return grant?.subject.trim() && grant.subject !== accountId && grant.isCurrent() ? grant : null;
+}
+
 type BalanceHost = {
   inspect?: () => CliInfo;
   timeoutMs?: number;
-  authorization: (accountId: string) => { subject: string; isCurrent: () => boolean } | undefined;
+  authorization: (accountId: string) => AuthorizationGrant | undefined;
   reader?: {
     version: string;
     // A fresh generation on every CLI login/switch, not a separate identity query.
@@ -69,6 +79,7 @@ export function createBalanceSource({
 }: BalanceHost) {
   let status: BalanceSourceStatus = "disabled";
   const pending = new Map<string, AbortController>();
+  const pendingBySubject = new Map<string, AbortController>();
 
   function checkCapability(): BalanceSourceStatus {
     try {
@@ -85,6 +96,9 @@ export function createBalanceSource({
         throw new TypeError("Expected a boolean CLI balance source choice");
       }
       for (const controller of pending.values()) {
+        controller.abort();
+      }
+      for (const controller of pendingBySubject.values()) {
         controller.abort();
       }
       status = enabled ? checkCapability() : "disabled";
@@ -108,15 +122,18 @@ export function createBalanceSource({
       return null;
     }
     const controller = new AbortController();
+    let subject: string | undefined;
     try {
-      const grant = authorization(accountId);
-      if (!grant?.subject.trim() || grant.subject === accountId || !grant.isCurrent()) {
+      const grant = verifiedAuthorization(authorization, accountId);
+      if (!grant) {
         return null;
       }
-      const subject = grant.subject;
+      subject = grant.subject;
       const session = reader.session;
       pending.get(accountId)?.abort();
+      pendingBySubject.get(subject)?.abort();
       pending.set(accountId, controller);
+      pendingBySubject.set(subject, controller);
       const remainingMs = deadline - performance.now();
       if (remainingMs <= 0 || signal?.aborted) {
         return null;
@@ -174,6 +191,9 @@ export function createBalanceSource({
     } finally {
       if (pending.get(accountId) === controller) {
         pending.delete(accountId);
+      }
+      if (subject && pendingBySubject.get(subject) === controller) {
+        pendingBySubject.delete(subject);
       }
     }
   }

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import type { AccountSummary } from "../shared/overview.ts";
 import { App } from "./App.tsx";
-import { desktop } from "./test/desktop.ts";
+import { desktop, desktopSnapshot } from "./test/desktop.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -159,3 +159,109 @@ it("labels incomplete sightings, unknown hardware and observed time without infe
   expect(await screen.findByText(/需要只读授权/)).toBeVisible();
   expect(screen.queryByText("没有活跃运行时")).not.toBeInTheDocument();
 });
+
+it.each([
+  [
+    "en",
+    "Runtimes",
+    "Usage",
+    "Refresh runtimes",
+    "End pending confirmation",
+    "Last successful observation:",
+    "No active runtimes",
+  ],
+  ["zh-CN", "运行时", "用量", "刷新运行时", "结束待确认", "上次成功观测：", "没有活跃运行时"],
+] as const)(
+  "keeps pending confirmation and last successful observation when navigating away and back to Runtimes in %s without re-collecting",
+  async (
+    language,
+    runtimesTab,
+    otherTab,
+    refreshLabel,
+    pendingLabel,
+    observedLabel,
+    emptyLabel,
+  ) => {
+    let refreshCalls = 0;
+    desktopSnapshot({
+      preferences: { language, appearance: "system" },
+      accounts: [lab],
+      runtimeResponses: {
+        lab: [
+          {
+            accountId: "lab",
+            state: "complete",
+            sequence: 1,
+            observedAt: "2026-02-01T12:31:00.000Z",
+            runtimes: [
+              {
+                id: "12345678",
+                accelerator: "T4",
+                variant: "GPU",
+                shape: "STANDARD",
+                observedMs: 60_000,
+                pendingConfirmation: true,
+                lastSeenAt: "2026-02-01T12:30:00.000Z",
+              },
+            ],
+          },
+          {
+            accountId: "lab",
+            state: "complete",
+            sequence: 2,
+            observedAt: "2026-02-01T12:32:00.000Z",
+            runtimes: [],
+          },
+        ],
+      },
+    });
+    const baseBridge = window.__electrobunHostBridge;
+    if (!baseBridge) {
+      throw new Error("Missing host bridge");
+    }
+    vi.stubGlobal("__electrobunHostBridge", {
+      postMessage(message: string) {
+        const packet: unknown = JSON.parse(message);
+        if (
+          packet &&
+          typeof packet === "object" &&
+          "method" in packet &&
+          packet.method === "refreshRuntimes"
+        ) {
+          refreshCalls++;
+        }
+        baseBridge.postMessage(message);
+      },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: runtimesTab }));
+    await user.click(await screen.findByRole("button", { name: refreshLabel }));
+
+    expect(await screen.findByText(pendingLabel)).toBeVisible();
+    expect(screen.getByText(/12345678/)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    expect(screen.getByText(observedLabel)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:31:00 UTC")).toBeVisible();
+    expect(refreshCalls).toBe(1);
+
+    // Navigate away and back.
+    await user.click(screen.getByRole("button", { name: otherTab }));
+    await user.click(screen.getByRole("button", { name: runtimesTab }));
+
+    expect(refreshCalls).toBe(1);
+    expect(screen.getByText(pendingLabel)).toBeVisible();
+    expect(screen.getByText(/12345678/)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    expect(screen.getByText(observedLabel)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:31:00 UTC")).toBeVisible();
+    expect(screen.queryByText(emptyLabel)).not.toBeInTheDocument();
+
+    // Only an explicit user refresh advances to the second complete miss.
+    await user.click(screen.getByRole("button", { name: refreshLabel }));
+    expect(refreshCalls).toBe(2);
+    expect(await screen.findByText(emptyLabel)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:32:00 UTC")).toBeVisible();
+  },
+);

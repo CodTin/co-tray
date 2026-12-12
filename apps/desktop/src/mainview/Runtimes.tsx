@@ -60,34 +60,62 @@ function duration(ms: number) {
 
 type Result = Extract<RuntimeObservation, { observedAt: string }>;
 
-export function Runtimes({ account, locale }: { account: AccountSummary; locale: Locale }) {
+export type RuntimeViewState = {
+  result?: Result;
+  status?: "idle" | "loading" | "failed" | "unauthorized";
+  lastSuccess?: string;
+};
+
+export function nextRuntimeViewState(
+  previous: RuntimeViewState,
+  accountId: string,
+  response?: RuntimeObservation,
+): RuntimeViewState {
+  if (response?.state === "unauthorized") {
+    return { ...previous, status: "unauthorized" };
+  }
+  if (response && "runtimes" in response && response.accountId === accountId) {
+    return {
+      result: response,
+      status: undefined,
+      lastSuccess:
+        response.state === "complete" || response.runtimes.some((row) => !row.lastSeenAt)
+          ? response.observedAt
+          : previous.lastSuccess,
+    };
+  }
+  return { ...previous, status: "failed" };
+}
+
+export function Runtimes({
+  account,
+  locale,
+  view,
+  onRefresh,
+}: {
+  account: AccountSummary;
+  locale: Locale;
+  view?: RuntimeViewState;
+  onRefresh?: () => void;
+}) {
   const text = copy[locale];
-  const [result, setResult] = useState<Result>();
-  const [status, setStatus] = useState<"idle" | "loading" | "failed" | "unauthorized" | undefined>(
-    "idle",
-  );
-  const [lastSuccess, setLastSuccess] = useState<string>();
+  const [localView, setLocalView] = useState<RuntimeViewState>({ status: "idle" });
+  const { result, status, lastSuccess } = view ?? localView;
 
   async function refresh() {
-    setStatus("loading");
+    if (onRefresh) {
+      onRefresh();
+      return;
+    }
+    setLocalView((previous) => ({ ...previous, status: "loading" }));
     try {
       const client = await getElectrobunClient();
       const response = await client?.request.refreshRuntimes(account.id, {
         maxRequestTime: 10_000,
       });
-      if (response?.state === "unauthorized") {
-        setStatus("unauthorized");
-      } else if (response && "runtimes" in response && response.accountId === account.id) {
-        setResult(response);
-        setStatus(undefined);
-        if (response.state === "complete" || response.runtimes.some((row) => !row.lastSeenAt)) {
-          setLastSuccess(response.observedAt);
-        }
-      } else {
-        setStatus("failed");
-      }
+      setLocalView((previous) => nextRuntimeViewState(previous, account.id, response));
     } catch {
-      setStatus("failed");
+      setLocalView((previous) => ({ ...previous, status: "failed" }));
     }
   }
   if (account.authorization !== "connected" || status === "unauthorized") {

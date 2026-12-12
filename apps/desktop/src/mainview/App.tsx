@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 
 import { AccountIllustration } from "./AccountIllustration.tsx";
 import { hasDesktopHost } from "./lib/electrobun.ts";
+import { Overview } from "./Overview.tsx";
+import type { Detail } from "./Overview.tsx";
 import { Settings } from "./Settings.tsx";
 import { shellCopy } from "./shellCopy.ts";
 import { usePreferences } from "./usePreferences.ts";
@@ -39,7 +41,8 @@ function PageIcon({ page }: { page: Page }) {
 }
 
 export function App() {
-  const [page, setPage] = useState<Page>("Overview");
+  const [destination, setPage] = useState<Page | Detail>("Overview");
+  const page = typeof destination === "string" ? destination : destination.page;
   const settings = usePreferences();
   const { locale } = settings;
   const copy = shellCopy[locale];
@@ -100,44 +103,46 @@ export function App() {
             </p>
           )}
         </header>
-        {!empty ? (
-          <Settings {...settings} />
-        ) : (
-          <section className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-            {page === "Overview" ? (
-              <AccountIllustration />
-            ) : (
-              <div className="bg-accent-soft text-accent rounded-2xl p-4 text-2xl">
-                <PageIcon page={page} />
-              </div>
-            )}
-            <h2 className="mt-6 text-2xl font-semibold tracking-tight text-balance">
-              {empty.title}
-            </h2>
-            <p className="text-muted mt-2 max-w-sm text-[15px] leading-6 text-pretty">
-              {empty.description}
-            </p>
-            {page === "Overview" && (
-              <Button
-                onClick={openAccounts}
-                className="bg-action hover:bg-accent-hover mt-6 flex items-center gap-2 shadow-sm"
-              >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  className="size-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
+        <Overview locale={locale} destination={destination} navigate={setPage}>
+          {!empty ? (
+            <Settings {...settings} />
+          ) : (
+            <section className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+              {page === "Overview" ? (
+                <AccountIllustration />
+              ) : (
+                <div className="bg-accent-soft text-accent rounded-2xl p-4 text-2xl">
+                  <PageIcon page={page} />
+                </div>
+              )}
+              <h2 className="mt-6 text-2xl font-semibold tracking-tight text-balance">
+                {empty.title}
+              </h2>
+              <p className="text-muted mt-2 max-w-sm text-[15px] leading-6 text-pretty">
+                {empty.description}
+              </p>
+              {page === "Overview" && (
+                <Button
+                  onClick={openAccounts}
+                  className="bg-action hover:bg-accent-hover mt-6 flex items-center gap-2 shadow-sm"
                 >
-                  <path d="M8 2v12M2 8h12" />
-                </svg>
-                {copy.addAccount}
-              </Button>
-            )}
-          </section>
-        )}
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    className="size-4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <path d="M8 2v12M2 8h12" />
+                  </svg>
+                  {copy.addAccount}
+                </Button>
+              )}
+            </section>
+          )}
+        </Overview>
       </main>
     </div>
   );

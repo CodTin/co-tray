@@ -32,6 +32,58 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(page.getByRole("button", { name: "添加 Colab 账号" })).toBeVisible();
   });
 
+  test("uses the saved language for live summaries and returns to the selected alert by keyboard", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      type HostBridge = { receiveMessageFromHost?: (packet: unknown) => void };
+      const bridge: HostBridge = {};
+      const accounts = [
+        {
+          id: "lab",
+          label: "Lab",
+          balance: { state: "current", value: 0 },
+          runtimes: { state: "current", value: [] },
+          alerts: { state: "current", value: [{ id: "1", label: "GPU" }] },
+        },
+      ];
+      Object.assign(window, {
+        __electrobunWebviewId: 1,
+        __electrobun: bridge,
+        __electrobunHostBridge: {
+          postMessage(message: string) {
+            const { id, method } = JSON.parse(message);
+            if (method === "getOverview") {
+              bridge.receiveMessageFromHost?.({
+                type: "message",
+                id: "overviewChanged",
+                payload: accounts,
+              });
+            }
+            bridge.receiveMessageFromHost?.({
+              type: "response",
+              id,
+              success: true,
+              payload: method === "getPreferences" ? { language: "zh-CN", appearance: "dark" } : [],
+            });
+          },
+        },
+      });
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "总览" })).toBeVisible();
+    await expect(page.getByText("没有活跃运行时")).toBeVisible();
+    const alert = page.getByRole("button", { name: "GPU" });
+    await page.getByRole("button", { name: "Lab" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(alert).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "告警" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "返回总览" })).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(alert).toBeFocused();
+  });
+
   test("keeps all six destinations in a keyboard-accessible left sidebar", async ({ page }) => {
     await page.goto("/");
     const navigation = page.getByRole("navigation");

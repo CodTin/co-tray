@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "./App.tsx";
+import { desktop } from "./test/desktop.ts";
 
 describe("desktop first launch", () => {
   afterEach(() => {
@@ -10,12 +11,14 @@ describe("desktop first launch", () => {
   });
 
   it("takes a desktop user to Accounts without claiming an account is connected", async () => {
-    vi.stubGlobal("__electrobunWebviewId", 1);
+    desktop([]);
     const user = userEvent.setup();
     render(<App />);
 
     expect(screen.queryByText(/browser preview/i)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Add Colab account" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading overview");
+    expect(screen.queryByText("Connect your first Colab account")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Add Colab account" }));
 
     expect(screen.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     expect(screen.getByText("No Colab accounts connected")).toBeVisible();

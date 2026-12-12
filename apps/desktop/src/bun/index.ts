@@ -29,7 +29,10 @@ async function resolveMainViewUrl(): Promise<string> {
 
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
-    requests: preferenceRequests(join(Utils.paths.userData, "desktop.sqlite")),
+    requests: {
+      ...preferenceRequests(join(Utils.paths.userData, "desktop.sqlite")),
+      getOverview: () => [],
+    },
     messages: {},
   },
 });

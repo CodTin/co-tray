@@ -52,7 +52,7 @@ async function sourceStatus(enabled?: boolean): Promise<SourceState> {
   }
 }
 
-export function BalanceSource({ locale }: { locale: Locale }) {
+export function BalanceSource({ locale, onChange }: { locale: Locale; onChange?: () => void }) {
   const text = copy[locale];
   const [status, setStatus] = useState<SourceState>(hasDesktopHost() ? "loading" : "preview");
   const [saving, setSaving] = useState(false);
@@ -76,6 +76,7 @@ export function BalanceSource({ locale }: { locale: Locale }) {
     setSaving(true);
     setStatus(await sourceStatus(enabled));
     setSaving(false);
+    onChange?.();
   }
 
   const unavailable = status === "preview" || status === "loading" || status === "failed";

@@ -6,6 +6,7 @@ import { AccountActions } from "./Accounts.tsx";
 import { Alerts } from "./Alerts.tsx";
 import { hasDesktopHost } from "./lib/electrobun.ts";
 import { Runtimes } from "./Runtimes.tsx";
+import { Usage } from "./Usage.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
 import { useOverview } from "./useOverview.ts";
@@ -231,6 +232,9 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
   const summary = useOverview();
   const text = copy[locale];
   const { page, detail, back, navigate } = navigation;
+  if (page === "Usage" && Array.isArray(summary) && summary.length) {
+    return <Usage accounts={summary} locale={locale} />;
+  }
   if (page === "Usage" || page === "Settings") {
     return children;
   }

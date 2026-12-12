@@ -14,8 +14,9 @@ export function desktop(
   preferences = defaults,
   authorization?: Authorization,
   runtimeResponses?: DesktopSnapshot["runtimeResponses"],
+  balancePages?: DesktopSnapshot["balancePages"],
 ) {
-  desktopSnapshot({ accounts, preferences, authorization, runtimeResponses });
+  desktopSnapshot({ accounts, preferences, authorization, runtimeResponses, balancePages });
 }
 
 export function desktopSnapshot(snapshot: DesktopSnapshot) {

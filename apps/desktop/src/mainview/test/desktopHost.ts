@@ -4,6 +4,7 @@ import type { BalanceSourceStatus } from "../../shared/balanceSource.ts";
 import type { AccountSummary } from "../../shared/overview.ts";
 import type { Preferences } from "../../shared/preferences.ts";
 import type { RuntimeObservation } from "../../shared/runtimes.ts";
+import type { BalanceHistory } from "../../shared/usage.ts";
 
 export type DesktopSnapshot = {
   accounts: Array<AccountSummary>;
@@ -12,6 +13,7 @@ export type DesktopSnapshot = {
   authorization?: Authorization;
   runtimeResponses?: Record<string, Array<RuntimeObservation>>;
   updateBeforeRead?: Array<AccountSummary>;
+  balancePages?: Record<string, Array<BalanceHistory>>;
   balanceSource?: Exclude<BalanceSourceStatus, "disabled">;
 };
 
@@ -23,6 +25,7 @@ export function installDesktopHost(
     preferences,
     updateBeforeRead,
     runtimeResponses,
+    balancePages,
     balanceSource = "unknown",
     authorization = "unconfigured",
   }: DesktopSnapshot,
@@ -30,7 +33,11 @@ export function installDesktopHost(
   setGlobal: (key: string, value: unknown) => void = (key, value) =>
     Reflect.set(window, key, value),
 ) {
-  let source: BalanceSourceStatus = "disabled";
+  let source: BalanceSourceStatus = Object.values(balancePages ?? {}).some(
+    (pages) => pages[0]?.state === "current",
+  )
+    ? "ready"
+    : "disabled";
   setGlobal("__electrobunWebviewId", 1);
   setGlobal("__electrobun", bridge);
   setGlobal("__electrobunHostBridge", {
@@ -74,6 +81,25 @@ export function installDesktopHost(
         const payload = runtimeResponses?.[packet.params]?.shift();
         bridge.receiveMessageFromHost?.({ type: "response", id, success: !!payload, payload });
         return;
+      }
+      if (method === "getBalanceHistory" && "params" in packet) {
+        const query = packet.params;
+        if (
+          query &&
+          typeof query === "object" &&
+          "accountId" in query &&
+          typeof query.accountId === "string"
+        ) {
+          const pages = balancePages?.[query.accountId];
+          const before = "before" in query ? query.before : undefined;
+          const payload = pages?.find((_, i) => pages[i - 1]?.nextBefore === before) ?? {
+            state: "unobserved",
+            last: null,
+            history: [],
+          };
+          bridge.receiveMessageFromHost?.({ type: "response", id, success: true, payload });
+          return;
+        }
       }
       if (method === "getBalanceSource" || method === "setBalanceSourceEnabled") {
         if (method === "setBalanceSourceEnabled") {

@@ -1,83 +1,147 @@
-import { Badge, Button, SurfaceCard } from "@co-tray/ui";
-import { createAppSummary, formatCounterLabel } from "@co-tray/utils";
-import { useState } from "react";
+import { Button } from "@co-tray/ui";
+import { APP_NAME } from "@co-tray/utils";
+import { useRef } from "react";
 
-import type { DesktopRuntimeInfo } from "../shared/rpc.ts";
-import { fetchDesktopRuntimeInfo } from "./lib/electrobun.ts";
+import { AccountIllustration } from "./AccountIllustration.tsx";
+import { hasDesktopHost } from "./lib/electrobun.ts";
+import { Overview } from "./Overview.tsx";
+import { Settings } from "./Settings.tsx";
+import { shellCopy } from "./shellCopy.ts";
+import { pages, useNavigation } from "./useNavigation.ts";
+import type { Page } from "./useNavigation.ts";
+import { usePreferences } from "./usePreferences.ts";
 
-const summary = createAppSummary("desktop");
+const iconPaths = {
+  Overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  Accounts: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21c0-9 16-9 16 0",
+  Runtimes: "M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
+  Usage: "M3 20h18M5 16v-5m7 5V4m7 12V8",
+  Alerts: "M3 17c5-5 0-13 9-13s4 8 9 13ZM10 20q2 3 4 0M12 2v2",
+  Settings:
+    "M3 7h4m6 0h8M3 17h8m6 0h4M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm4 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+};
+
+function PageIcon({ page }: { page: Page }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="size-[1.3em] shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={iconPaths[page]} />
+    </svg>
+  );
+}
 
 export function App() {
-  const [count, setCount] = useState(0);
-  const [runtimeInfo, setRuntimeInfo] = useState<DesktopRuntimeInfo | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const navigation = useNavigation();
+  const { page, navigate } = navigation;
+  const settings = usePreferences();
+  const { locale } = settings;
+  const copy = shellCopy[locale];
+  const empty = page === "Settings" ? null : copy.emptyStates[page];
+  const accountsButton = useRef<HTMLButtonElement>(null);
 
-  const handleLoadRuntimeInfo = async () => {
-    setIsLoading(true);
-    setErrorMessage(null);
-    try {
-      const info = await fetchDesktopRuntimeInfo();
-      setRuntimeInfo(info);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  function openAccounts() {
+    navigate("Accounts");
+    accountsButton.current?.focus();
+  }
 
   return (
-    <main className="grid min-h-screen place-items-center p-6">
-      <SurfaceCard className="max-w-[600px]">
-        <Badge tone="emerald">{summary.target}</Badge>
-        <h1 className="mt-3.5 mb-2 text-[28px] leading-tight font-bold text-slate-50">
-          {summary.headline}
-        </h1>
-        <p className="mb-6 text-[#a9b8dc]">
-          Built with Electrobun 2, Bun, React 19, Tailwind CSS v4, Vite+, TypeScript, and Oxlint +
-          Oxfmt.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            onClick={() => {
-              setCount((current) => current + 1);
-            }}
-            variant="emerald"
+    <div className="grid h-screen grid-cols-[clamp(10rem,21vw,15rem)_minmax(0,1fr)]">
+      <nav
+        aria-label={copy.main}
+        className="border-line bg-panel flex flex-col gap-1 overflow-auto border-r px-3 pb-4"
+      >
+        <div className="mb-3 flex min-h-18 items-center gap-2.5 px-3 text-lg font-bold tracking-tight">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 32 32"
+            className="bg-action size-8 rounded-[9px]"
+            fill="none"
+            stroke="white"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            Increment counter
-          </Button>
-          <Button disabled={isLoading} onClick={handleLoadRuntimeInfo} variant="secondary">
-            {isLoading ? "Checking host..." : "Query Bun Runtime"}
-          </Button>
-          <span className="text-sm text-[#cbd5f5]">{formatCounterLabel(count)}</span>
+            <path d="M6 17h6l2 3h4l2-3h6v6q0 2-2 2H8q-2 0-2-2ZM8 12h4l3-6 3 8 2-4h4" />
+          </svg>
+          {APP_NAME}
         </div>
-
-        {errorMessage !== null && (
-          <p className="mt-4 rounded-[10px] border border-red-400/35 bg-red-500/15 px-3.5 py-3 text-[13px] text-red-200">
-            {errorMessage}
-          </p>
-        )}
-
-        {runtimeInfo !== null && (
-          <dl className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-3 rounded-xl border border-[#1e2b4d] bg-surface-850 p-4">
-            <div>
-              <dt className="text-xs text-slate-400">App</dt>
-              <dd className="mt-1 text-sm font-semibold text-slate-50">{runtimeInfo.appName}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-400">Runtime</dt>
-              <dd className="mt-1 text-sm font-semibold text-slate-50">{runtimeInfo.runtime}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-400">Platform</dt>
-              <dd className="mt-1 text-sm font-semibold text-slate-50">
-                {runtimeInfo.platform} ({runtimeInfo.arch})
-              </dd>
-            </div>
-          </dl>
-        )}
-      </SurfaceCard>
-    </main>
+        {pages.map((name) => (
+          <button
+            key={name}
+            ref={name === "Accounts" ? accountsButton : undefined}
+            type="button"
+            aria-current={name === page ? "page" : undefined}
+            onClick={() => navigate(name)}
+            className="text-muted hover:bg-line aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium last:mt-auto aria-[current=page]:font-bold"
+          >
+            <PageIcon page={name} />
+            {copy.pages[name]}
+            {page === name && (
+              <span aria-hidden="true" className="ml-auto h-4 w-1 rounded-full bg-current" />
+            )}
+          </button>
+        ))}
+      </nav>
+      <main className="flex flex-col overflow-auto">
+        <header className="border-line flex min-h-18 flex-wrap items-center justify-between gap-2 border-b px-7 py-4">
+          <h1 aria-live="polite" className="text-xl font-semibold tracking-tight">
+            {copy.pages[page]}
+          </h1>
+          {!hasDesktopHost() && (
+            <p className="border-line bg-panel text-muted rounded-full border px-3 py-1 text-xs font-medium">
+              {copy.preview}
+            </p>
+          )}
+        </header>
+        <Overview locale={locale} navigation={navigation}>
+          {!empty ? (
+            <Settings {...settings} />
+          ) : (
+            <section className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+              {page === "Overview" ? (
+                <AccountIllustration />
+              ) : (
+                <div className="bg-accent-soft text-accent rounded-2xl p-4 text-2xl">
+                  <PageIcon page={page} />
+                </div>
+              )}
+              <h2 className="mt-6 text-2xl font-semibold tracking-tight text-balance">
+                {empty.title}
+              </h2>
+              <p className="text-muted mt-2 max-w-sm text-[15px] leading-6 text-pretty">
+                {empty.description}
+              </p>
+              {page === "Overview" && (
+                <Button
+                  onClick={openAccounts}
+                  className="bg-action hover:bg-accent-hover mt-6 flex items-center gap-2 shadow-sm"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    className="size-4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <path d="M8 2v12M2 8h12" />
+                  </svg>
+                  {copy.addAccount}
+                </Button>
+              )}
+            </section>
+          )}
+        </Overview>
+      </main>
+    </div>
   );
 }

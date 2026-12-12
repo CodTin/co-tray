@@ -1,28 +1,19 @@
 import type { RPCSchema } from "electrobun/bun";
 
-export type DesktopRuntimeInfo = {
-  readonly appName: string;
-  readonly platform: string;
-  readonly arch: string;
-  readonly runtime: string;
-};
+import type { AccountSummary } from "./overview.ts";
+import type { PreferenceChange, Preferences } from "./preferences.ts";
 
 export type DesktopRPC = {
   bun: RPCSchema<{
     requests: {
-      getRuntimeInfo: {
-        params: undefined;
-        response: DesktopRuntimeInfo;
-      };
+      getOverview: { params: undefined; response: Array<AccountSummary> };
+      getPreferences: { params: undefined; response: Preferences };
+      setPreference: { params: PreferenceChange; response: void };
     };
-    messages: {
-      logEvent: {
-        event: string;
-      };
-    };
+    messages: Record<never, never>;
   }>;
   webview: RPCSchema<{
     requests: Record<never, { params: never; response: never }>;
-    messages: Record<never, never>;
+    messages: { overviewChanged: Array<AccountSummary> };
   }>;
 };

@@ -1,27 +1,124 @@
 import { expect, test } from "@playwright/test";
 
+import { installDesktopHost } from "../../desktop/src/mainview/test/desktopHost.ts";
+import type { DesktopSnapshot } from "../../desktop/src/mainview/test/desktopHost.ts";
+
 test.describe("Desktop Renderer E2E", () => {
-  test("renders Tailwind styles, updates counter, and displays runtime fallback", async ({
+  test.use({ viewport: { width: 1080, height: 720 } });
+
+  test("follows system appearance until overridden and resumes without resetting language", async ({
     page,
   }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto("/");
+    const body = page.locator("body");
+    await page.getByRole("button", { name: "Settings" }).click();
+    const lightCanvas = await body.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(body).toHaveCSS("color-scheme", "dark");
+    await expect(body).not.toHaveCSS("background-color", lightCanvas);
+    await page.getByRole("radio", { name: "Light" }).check();
+    await expect(body).toHaveCSS("background-color", lightCanvas);
+    await page.getByRole("radio", { name: "简体中文" }).check();
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(body).toHaveCSS("color-scheme", "light");
+    await expect(page.getByRole("radio", { name: "浅色" })).toBeChecked();
+    const appearance = page.getByRole("group", { name: "外观" });
+    await appearance.getByRole("radio", { name: "跟随系统" }).check();
+    await expect(body).toHaveCSS("color-scheme", "dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(body).toHaveCSS("color-scheme", "light");
+    await appearance.getByRole("radio", { name: "深色" }).check();
+    await page.getByRole("button", { name: "总览" }).click();
+    await expect(body).toHaveCSS("color-scheme", "dark");
+    await expect(page.getByRole("button", { name: "添加 Colab 账号" })).toBeVisible();
+  });
+
+  test("uses the saved language for live summaries and returns to the selected alert by keyboard", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "dark" },
+      accounts: [],
+      updateBeforeRead: [
+        {
+          id: "lab",
+          label: "Lab",
+          balance: { state: "current", value: 0 },
+          runtimes: { state: "current", value: [] },
+          alerts: { state: "current", value: [{ id: "1", label: "GPU" }] },
+        },
+        {
+          id: "team",
+          label: "Team",
+          balance: { state: "unavailable" },
+          runtimes: {
+            state: "current",
+            value: [{ id: "2", label: "A100", basic: "connected", enhanced: "interrupted" }],
+          },
+          alerts: { state: "current", value: [] },
+        },
+      ],
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "总览" })).toBeVisible();
+    await expect(page.getByText("没有活跃运行时")).toBeVisible();
+    await expect(page.getByText("基础监控：正常")).toBeVisible();
+    await expect(page.getByText("增强监控：中断")).toBeVisible();
+    const alert = page.getByRole("button", { name: "GPU" });
+    await page.getByRole("button", { name: "Lab" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(alert).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "告警" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "返回总览" })).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(alert).toBeFocused();
+  });
+
+  test("keeps all six destinations in a keyboard-accessible left sidebar", async ({ page }) => {
+    await page.goto("/");
+    const navigation = page.getByRole("navigation");
+    const sidebar = await navigation.boundingBox();
+    const content = await page.getByRole("main").boundingBox();
+    expect(sidebar!.x + sidebar!.width).toBeLessThanOrEqual(content!.x);
+
+    for (const name of ["Overview", "Accounts", "Runtimes", "Usage", "Alerts", "Settings"]) {
+      const item = navigation.getByRole("button", { name });
+      await page.keyboard.press("Tab");
+      await expect(item).toBeFocused();
+      await expect(item).toBeInViewport();
+      await expect(item).not.toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Enter");
+      await expect(item).toHaveAttribute("aria-current", "page");
+      await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+    }
+  });
+
+  test("opens Accounts from the preview guide and returns by keyboard", async ({ page }) => {
     await page.goto("/");
 
     await expect(page).toHaveTitle("Co-Tray Desktop");
-    await expect(
-      page.getByRole("heading", { name: "Co-Tray Desktop (Electrobun + React)" }),
-    ).toBeVisible();
+    const overview = page.getByRole("heading", { level: 1, name: "Overview" });
+    const navigation = page.getByRole("navigation");
+    const preview = page.getByText(/browser preview.*no desktop host/i);
+    await expect(overview).toBeVisible();
+    await expect(preview).toBeVisible();
+    await expect(navigation.getByRole("button", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
 
-    const bodyBackground = await page
-      .locator("body")
-      .evaluate((element) => getComputedStyle(element).backgroundColor);
-    expect(bodyBackground).toBe("rgb(11, 16, 32)");
+    const addAccount = page.getByRole("button", { name: "Add Colab account" });
+    await addAccount.press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
+    await expect(preview).toBeVisible();
+    await expect(navigation.getByRole("button", { name: "Accounts" })).toBeFocused();
 
-    await expect(page.getByText("0 interactions")).toBeVisible();
-    await page.getByRole("button", { name: "Increment counter" }).click();
-    await expect(page.getByText("1 interaction")).toBeVisible();
-
-    await page.getByRole("button", { name: "Query Bun Runtime" }).click();
-    await expect(page.getByText("Vite Renderer (No Electrobun Host)")).toBeVisible();
-    await expect(page.getByText("browser-preview (unknown)")).toBeVisible();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Space");
+    await expect(overview).toBeVisible();
+    await expect(addAccount).toBeVisible();
   });
 });

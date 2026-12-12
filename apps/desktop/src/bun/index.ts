@@ -1,7 +1,10 @@
+import { join } from "node:path";
+
 import { APP_NAME } from "@co-tray/utils";
-import { BrowserView, BrowserWindow, BuildConfig } from "electrobun/bun";
+import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
+import { preferenceRequests } from "./preferences.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
 const BUNDLED_VIEW_URL = "views://mainview/index.html";
@@ -27,18 +30,10 @@ async function resolveMainViewUrl(): Promise<string> {
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
-      getRuntimeInfo: () => ({
-        appName: APP_NAME,
-        platform: process.platform,
-        arch: process.arch,
-        runtime: `Bun ${Bun.version}`,
-      }),
+      ...preferenceRequests(join(Utils.paths.userData, "desktop.sqlite")),
+      getOverview: () => [],
     },
-    messages: {
-      logEvent: ({ event }) => {
-        console.log(`[desktop] ${event}`);
-      },
-    },
+    messages: {},
   },
 });
 

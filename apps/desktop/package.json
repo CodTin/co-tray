@@ -12,7 +12,8 @@
     "dev:renderer": "vp dev",
     "lint": "vp lint",
     "prepare:devkit": "electrobun prepare",
-    "test": "vp test",
+    "test": "vp test && bun test ./src/bun",
+    "test:bun": "bun test ./src/bun",
     "test:coverage": "vp test run --coverage",
     "test:watch": "vp test watch",
     "typecheck": "tsc --noEmit"

@@ -5,8 +5,8 @@ import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
 import { createAccounts, desktopClient } from "./accounts.ts";
-import { createBalanceSource } from "./balanceSource.ts";
 import { preferenceRequests } from "./preferences.ts";
+import { createUsage } from "./usage.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
 const BUNDLED_VIEW_URL = "views://mainview/index.html";
@@ -51,11 +51,11 @@ const accounts = createAccounts(path, {
     void publish(() => rpc.send.overviewChanged(summary));
   },
 });
-const balanceSource = createBalanceSource({ authorization: accounts.balanceAuthorization });
+const usage = createUsage(path, { authorization: accounts.balanceAuthorization });
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
-      ...balanceSource.requests,
+      ...usage.requests,
       ...preferenceRequests(path),
       ...accounts.requests,
     },

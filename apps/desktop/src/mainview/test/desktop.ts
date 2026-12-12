@@ -14,9 +14,10 @@ export function desktop(
   preferences = defaults,
   authorization?: Authorization,
   runtimeResponses?: DesktopSnapshot["runtimeResponses"],
+  balancePages?: DesktopSnapshot["balancePages"],
 ) {
   installDesktopHost(
-    { accounts, preferences, authorization, runtimeResponses },
+    { accounts, preferences, authorization, runtimeResponses, balancePages },
     bridge,
     vi.stubGlobal,
   );

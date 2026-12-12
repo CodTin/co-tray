@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { AccountSummary, Observation, SummaryItem } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
 import { AccountActions } from "./Accounts.tsx";
+import { Runtimes } from "./Runtimes.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
 import { useOverview } from "./useOverview.ts";
@@ -187,35 +188,39 @@ function AccountCard({
       <h2 className="text-lg font-semibold">
         {link({ ...context, page: "Accounts" }, account.label)}
       </h2>
-      <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">
-        {page === "Accounts" && account.tier && (
-          <div>
-            <dt className="text-muted text-sm">{text.plan}</dt>
-            <dd className="mt-1 font-medium">{account.tier}</dd>
-            <dd className="text-muted text-sm">
-              {account.authorization === "connected" ? text.authorized : text.unverified}
-            </dd>
-          </div>
-        )}
-        {(page === "Overview" || page === "Accounts") && (
-          <Metric locale={locale} title={text.balance} observation={account.balance}>
-            {(value) => <p>{value} CU</p>}
-          </Metric>
-        )}
-        {entries("Runtimes", account.runtimes, text.runtimes, text.noRuntimes, (runtime) => (
-          <div className="text-muted text-sm">
-            <p>
-              {text.basic}
-              {text[runtime.basic ?? "unknown"]}
-            </p>
-            <p>
-              {text.enhanced}
-              {text[runtime.enhanced ?? "unknown"]}
-            </p>
-          </div>
-        ))}
-        {entries("Alerts", account.alerts, text.alerts, text.noAlerts)}
-      </dl>
+      {page === "Runtimes" && !detail && account.authorization !== undefined ? (
+        <Runtimes key={account.authorization} account={account} locale={locale} />
+      ) : (
+        <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">
+          {page === "Accounts" && account.tier && (
+            <div>
+              <dt className="text-muted text-sm">{text.plan}</dt>
+              <dd className="mt-1 font-medium">{account.tier}</dd>
+              <dd className="text-muted text-sm">
+                {account.authorization === "connected" ? text.authorized : text.unverified}
+              </dd>
+            </div>
+          )}
+          {(page === "Overview" || page === "Accounts") && (
+            <Metric locale={locale} title={text.balance} observation={account.balance}>
+              {(value) => <p>{value} CU</p>}
+            </Metric>
+          )}
+          {entries("Runtimes", account.runtimes, text.runtimes, text.noRuntimes, (runtime) => (
+            <div className="text-muted text-sm">
+              <p>
+                {text.basic}
+                {text[runtime.basic ?? "unknown"]}
+              </p>
+              <p>
+                {text.enhanced}
+                {text[runtime.enhanced ?? "unknown"]}
+              </p>
+            </div>
+          ))}
+          {entries("Alerts", account.alerts, text.alerts, text.noAlerts)}
+        </dl>
+      )}
     </section>
   );
 }

@@ -4,6 +4,7 @@ import type { Authorization } from "./accounts.ts";
 import type { BalanceSourceStatus } from "./balanceSource.ts";
 import type { AccountSummary } from "./overview.ts";
 import type { PreferenceChange, Preferences } from "./preferences.ts";
+import type { RuntimeObservation } from "./runtimes.ts";
 
 export type DesktopRPC = {
   bun: RPCSchema<{
@@ -13,6 +14,7 @@ export type DesktopRPC = {
       cancelAuthorization: { params: undefined; response: void };
       getBalanceSource: { params: undefined; response: BalanceSourceStatus };
       setBalanceSourceEnabled: { params: boolean; response: BalanceSourceStatus };
+      refreshRuntimes: { params: string; response: RuntimeObservation };
       getOverview: { params: undefined; response: Array<AccountSummary> };
       getPreferences: { params: undefined; response: Preferences };
       setPreference: { params: PreferenceChange; response: void };

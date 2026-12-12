@@ -103,6 +103,7 @@ export function createBalanceSource({
     accountId: string,
     signal?: AbortSignal,
   ): Promise<VerifiedBalanceSample | null> {
+    const deadline = performance.now() + timeoutMs;
     if (!reader || signal?.aborted || !stillReady()) {
       return null;
     }
@@ -116,7 +117,11 @@ export function createBalanceSource({
       const session = reader.session;
       pending.get(accountId)?.abort();
       pending.set(accountId, controller);
-      const signals = [controller.signal, AbortSignal.timeout(timeoutMs)];
+      const remainingMs = deadline - performance.now();
+      if (remainingMs <= 0 || signal?.aborted) {
+        return null;
+      }
+      const signals = [controller.signal, AbortSignal.timeout(Math.ceil(remainingMs))];
       if (signal) {
         signals.push(signal);
       }
@@ -156,6 +161,10 @@ export function createBalanceSource({
         !Number.isFinite(Number(usage[2])) ||
         !Number.isSafeInteger(Number(usage[3]))
       ) {
+        return null;
+      }
+      // Synchronous work can delay the timeout event until after this continuation.
+      if (attempt.aborted || performance.now() >= deadline) {
         return null;
       }
       // Use Number only for range checks. History needs the exact decimal text.

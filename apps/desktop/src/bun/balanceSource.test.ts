@@ -230,6 +230,38 @@ it("rejects a replay from a previous collection in the same CLI session", async 
   expect(await source.collect("local-A")).toBeNull();
 });
 
+it("does not start a read when authorization uses up the collection timeout", async () => {
+  const { source, grant, reader } = fixture(10);
+  source.requests.setBalanceSourceEnabled(true);
+  grant.isCurrent = () => {
+    Bun.sleepSync(50);
+    return true;
+  };
+  expect(await source.collect("local-A")).toBeNull();
+  expect(reader.read).not.toHaveBeenCalled();
+});
+
+it("delivers no sample when the reader blocks the event loop past the deadline", async () => {
+  const { source, reader, result } = fixture(10);
+  source.requests.setBalanceSourceEnabled(true);
+  reader.read.mockImplementationOnce((_signal, collection) => {
+    Bun.sleepSync(50);
+    return Promise.resolve({ ...result, evidence: { ...result.evidence, collection } });
+  });
+  expect(await source.collect("local-A")).toBeNull();
+});
+
+it("drops an on-time response if authorization revalidation crosses the deadline", async () => {
+  const { source, grant } = fixture(10);
+  source.requests.setBalanceSourceEnabled(true);
+  const pending = source.collect("local-A");
+  grant.isCurrent = () => {
+    Bun.sleepSync(50);
+    return true;
+  };
+  expect(await pending).toBeNull();
+});
+
 it("times out even when a reader ignores cancellation and resolves late", async () => {
   const response = Promise.withResolvers<void>();
   const { source, reader } = fixture(10, response.promise);

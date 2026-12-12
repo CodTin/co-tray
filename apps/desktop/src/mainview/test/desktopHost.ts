@@ -1,4 +1,5 @@
 import type { Authorization } from "../../shared/accounts.ts";
+import type { AlertEvent } from "../../shared/alerts.ts";
 import type { BalanceSourceStatus } from "../../shared/balanceSource.ts";
 import type { AccountSummary } from "../../shared/overview.ts";
 import type { Preferences } from "../../shared/preferences.ts";
@@ -6,6 +7,7 @@ import type { RuntimeObservation } from "../../shared/runtimes.ts";
 
 export type DesktopSnapshot = {
   accounts: Array<AccountSummary>;
+  alerts?: Array<AlertEvent> | null;
   preferences: Preferences;
   authorization?: Authorization;
   runtimeResponses?: Record<string, Array<RuntimeObservation>>;
@@ -17,6 +19,7 @@ export type DesktopSnapshot = {
 export function installDesktopHost(
   {
     accounts,
+    alerts = [],
     preferences,
     updateBeforeRead,
     runtimeResponses,
@@ -55,6 +58,15 @@ export function installDesktopHost(
           id,
           success: true,
           payload: method === "cancelAuthorization" ? undefined : authorization,
+        });
+        return;
+      }
+      if (method === "getAlerts") {
+        bridge.receiveMessageFromHost?.({
+          type: "response",
+          id,
+          success: alerts !== null,
+          payload: alerts,
         });
         return;
       }

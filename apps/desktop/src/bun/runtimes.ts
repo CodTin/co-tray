@@ -77,7 +77,9 @@ export type RuntimeEnded = {
   confirmedAt: string;
 };
 
-export function runtimeTracker(accountId: string, runtimeEnded?: (event: RuntimeEnded) => void) {
+export type RuntimeEndHandler = (event: RuntimeEnded) => void | "pending";
+
+export function runtimeTracker(accountId: string, runtimeEnded?: RuntimeEndHandler) {
   const active = new Map<
     string,
     { lifecycleId: string; firstSeen: number; lastSeenAt: string; runtime: ObservedRuntime }
@@ -108,6 +110,7 @@ export function runtimeTracker(accountId: string, runtimeEnded?: (event: Runtime
       const runtime = { ...sighting, observedMs: Math.max(0, now - firstSeen) };
       active.set(sighting.id, { firstSeen, lifecycleId, lastSeenAt: result.observedAt, runtime });
     }
+    let alertsPending = false;
     if (result.state === "complete") {
       for (const [id, entry] of active) {
         if (seen.has(id)) {
@@ -115,12 +118,13 @@ export function runtimeTracker(accountId: string, runtimeEnded?: (event: Runtime
         }
         if (consecutive && entry.runtime.pendingConfirmation) {
           active.delete(id);
-          runtimeEnded?.({
+          const delivery = runtimeEnded?.({
             accountId: result.accountId,
             runtimeId: id,
             lifecycleId: entry.lifecycleId,
             confirmedAt: result.observedAt,
           });
+          alertsPending ||= delivery === "pending";
         } else {
           entry.runtime = { ...entry.runtime, pendingConfirmation: true };
         }
@@ -129,7 +133,7 @@ export function runtimeTracker(accountId: string, runtimeEnded?: (event: Runtime
     const runtimes = Array.from(active.values(), ({ runtime, lastSeenAt }) =>
       seen.has(runtime.id) ? runtime : { ...runtime, lastSeenAt },
     );
-    return { ...result, runtimes };
+    return { ...result, runtimes, ...(alertsPending && { alertsPending: true }) };
   };
 }
 

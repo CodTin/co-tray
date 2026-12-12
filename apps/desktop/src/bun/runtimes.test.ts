@@ -5,7 +5,9 @@ import type { RuntimeEnded } from "./runtimes.ts";
 
 test("only independent complete observations for this account can confirm an end", () => {
   const ended: Array<RuntimeEnded> = [];
-  const track = runtimeTracker("lab", (fact) => ended.push(fact));
+  const track = runtimeTracker("lab", (fact) => {
+    ended.push(fact);
+  });
   const empty = {
     accountId: "lab",
     sequence: 3,

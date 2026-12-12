@@ -5,6 +5,7 @@ import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
 import { createAccounts, desktopClient } from "./accounts.ts";
+import { createAlerts } from "./alerts.ts";
 import { createBalanceSource } from "./balanceSource.ts";
 import { preferenceRequests } from "./preferences.ts";
 
@@ -39,7 +40,9 @@ async function publish(send: () => void | PromiseLike<void>) {
 }
 
 const path = join(Utils.paths.userData, "desktop.sqlite");
+const alerts = createAlerts(path);
 const accounts = createAccounts(path, {
+  runtimeEnded: alerts.runtimeEnded,
   client: desktopClient(process.platform, process.env),
   open: Utils.openExternal,
   send: (request) => fetch(request),
@@ -58,6 +61,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       ...balanceSource.requests,
       ...preferenceRequests(path),
       ...accounts.requests,
+      ...alerts.requests,
     },
     messages: {},
   },

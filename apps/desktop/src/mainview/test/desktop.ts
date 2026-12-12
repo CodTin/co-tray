@@ -15,9 +15,9 @@ export function desktop(
   authorization?: Authorization,
   runtimeResponses?: DesktopSnapshot["runtimeResponses"],
 ) {
-  installDesktopHost(
-    { accounts, preferences, authorization, runtimeResponses },
-    bridge,
-    vi.stubGlobal,
-  );
+  desktopSnapshot({ accounts, preferences, authorization, runtimeResponses });
+}
+
+export function desktopSnapshot(snapshot: DesktopSnapshot) {
+  installDesktopHost(snapshot, bridge, vi.stubGlobal);
 }

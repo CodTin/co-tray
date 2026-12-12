@@ -92,7 +92,7 @@ it.each([
           ],
         },
         { accountId: "lab", sequence: 2, state: "failed" },
-        { ...list, sequence: 3, runtimes: [] },
+        { ...list, sequence: 3, runtimes: [], alertsPending: true },
       ],
     });
     const user = userEvent.setup();
@@ -109,6 +109,9 @@ it.each([
     expect(screen.getByText(/12345678/)).toBeVisible();
     await user.click(refresh);
     expect(await screen.findByText(empty)).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      language === "en" ? /open Alerts/i : /打开告警/,
+    );
     expect(screen.queryByText(pending)).not.toBeInTheDocument();
     expect(screen.queryByText(/12345678/)).not.toBeInTheDocument();
   },

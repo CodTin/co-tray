@@ -18,4 +18,5 @@ export type RuntimeObservation =
       sequence: number;
       observedAt: string;
       runtimes: Array<ObservedRuntime>;
+      alertsPending?: true;
     };

@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import type { AccountSummary, Observation, SummaryItem } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
 import { AccountActions } from "./Accounts.tsx";
+import { Alerts } from "./Alerts.tsx";
+import { hasDesktopHost } from "./lib/electrobun.ts";
 import { Runtimes } from "./Runtimes.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
@@ -231,6 +233,9 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
   const { page, detail, back, navigate } = navigation;
   if (page === "Usage" || page === "Settings") {
     return children;
+  }
+  if (page === "Alerts" && !detail && hasDesktopHost()) {
+    return <Alerts locale={locale} />;
   }
   if (typeof summary === "string") {
     return (

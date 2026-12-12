@@ -8,7 +8,7 @@ import type { RuntimeObservation } from "../shared/runtimes.ts";
 import { AuthorizationError, authorize } from "./oauth.ts";
 import type { DesktopClient, OAuthHost } from "./oauth.ts";
 import { runtimeReader, runtimeTracker } from "./runtimes.ts";
-import type { RuntimeEnded } from "./runtimes.ts";
+import type { RuntimeEndHandler } from "./runtimes.ts";
 
 export function desktopClient(
   platform: NodeJS.Platform,
@@ -33,7 +33,7 @@ type AccountHost = OAuthHost & {
   secrets: Pick<typeof Bun.secrets, "set" | "delete">;
   authorizationChanged: (status: Authorization) => void;
   overviewChanged: (accounts: Array<AccountSummary>) => void;
-  runtimeEnded?: (event: RuntimeEnded) => void;
+  runtimeEnded?: RuntimeEndHandler;
 };
 
 function withDatabase<T>(path: string, run: (db: Database) => T): T {

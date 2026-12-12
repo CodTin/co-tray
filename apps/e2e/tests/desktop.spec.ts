@@ -77,6 +77,36 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(alert).toBeFocused();
   });
 
+  test("opens a persisted end alert by keyboard without a live account session", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "dark" },
+      accounts: [],
+      alerts: [
+        {
+          id: "end-1",
+          accountId: "abcdefgh-1234",
+          runtimeId: "12345678abcd",
+          type: "runtime-ended",
+          severity: "warning",
+          observedAt: "2026-02-01T12:30:00.000Z",
+        },
+      ],
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "告警" }).press("Enter");
+    const summary = page.locator("summary").filter({ hasText: "运行时已结束" });
+    await expect(summary).toContainText("Colab abcdefgh");
+    await expect(summary).toContainText("运行时 12345678");
+    await expect(summary).toContainText("提醒");
+    await expect(summary).toContainText("2026-02-01 12:30:00 UTC");
+    const reason = page.getByText(/连续两次完整列表/);
+    await expect(reason).toBeHidden();
+    await summary.press("Enter");
+    await expect(reason).toBeVisible();
+  });
+
   test("refreshes runtimes by keyboard and dates the last success after a failed read", async ({
     page,
   }) => {

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import type { Authorization } from "../shared/accounts.ts";
 import type { AccountSummary } from "../shared/overview.ts";
 import { createAccounts, desktopClient } from "./accounts.ts";
+import { createAlerts } from "./alerts.ts";
 import type { RuntimeEnded } from "./runtimes.ts";
 
 const scope = "https://www.googleapis.com/auth/colaboratory.readonly";
@@ -48,9 +50,11 @@ function fixture(configured = true, timeoutMs?: number) {
   const vault = new Map<string, string>();
   const calls: Array<Request> = [];
   const ended: Array<RuntimeEnded> = [];
+  const alerts = createAlerts(path);
   const host = {
     runtimeEnded(event: RuntimeEnded) {
       ended.push(event);
+      return alerts.runtimeEnded(event);
     },
     timeoutMs,
     client: configured ? client : undefined,
@@ -100,7 +104,7 @@ function fixture(configured = true, timeoutMs?: number) {
   };
   const { requests, balanceAuthorization } = createAccounts(path, host);
   return {
-    requests,
+    requests: { ...requests, ...alerts.requests },
     balanceAuthorization,
     ended,
     path,
@@ -315,6 +319,7 @@ test("confirms one end per lifecycle, isolated by account even when a name is re
     expect(await app.finished.promise).toBe("connected");
   }
   const [{ id: a }, { id: b }] = app.requests.getOverview();
+  const { getAlerts } = app.requests;
   async function list(id: string, present: boolean) {
     app.host.send = async () => Response.json({ runtimes: present ? [{ name: "same" }] : [] });
     const result = await app.requests.refreshRuntimes(id);
@@ -335,9 +340,13 @@ test("confirms one end per lifecycle, isolated by account even when a name is re
   ]);
   await list(b, false);
   expect(app.ended).toEqual([]);
+  expect(getAlerts()).toEqual([]);
   const confirmed = await list(a, false);
   expect(confirmed.runtimes).toEqual([]);
   await list(a, false);
+  expect(getAlerts()).toMatchObject([
+    { accountId: a, runtimeId: first.runtimes[0].id, observedAt: confirmed.observedAt },
+  ]);
   expect(app.ended).toEqual([
     {
       accountId: a,
@@ -356,7 +365,39 @@ test("confirms one end per lifecycle, isolated by account even when a name is re
   await list(a, false);
   expect(app.ended).toHaveLength(2);
   expect(app.ended[1].lifecycleId).not.toBe(app.ended[0].lifecycleId);
+  await list(b, false);
+  await list(b, false);
+  const history = getAlerts();
+  expect(history.map(({ accountId }) => accountId)).toEqual([b, a, a]);
+  expect(new Set(history.map(({ id }) => id)).size).toBe(3);
+  expect(JSON.stringify(history)).not.toMatch(/same|mock-|private/);
   expect(app.requests).not.toHaveProperty("runtimeEnded");
+});
+
+test("reports blocked writes and retries all confirmed ends without another runtime read", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const { refreshRuntimes, getAlerts } = app.requests;
+  app.host.send = async () => Response.json({ runtimes: [{ name: "one" }, { name: "two" }] });
+  await refreshRuntimes(id);
+  app.host.send = async () => Response.json({ runtimes: [] });
+  await refreshRuntimes(id);
+  expect(getAlerts()).toEqual([]);
+  using writer = new Database(app.path);
+  writer.run("BEGIN IMMEDIATE");
+  const result = await refreshRuntimes(id);
+  expect(result).toMatchObject({ state: "complete", runtimes: [], alertsPending: true });
+  expect(getAlerts).toThrow("Alert storage unavailable");
+  writer.run("ROLLBACK");
+  const saved = getAlerts();
+  expect(saved).toHaveLength(2);
+  expect(saved.map(({ observedAt }) => observedAt)).toEqual(
+    app.ended.map(({ confirmedAt }) => confirmedAt),
+  );
+  expect(new Set(saved.map(({ runtimeId }) => runtimeId)).size).toBe(2);
+  expect(createAlerts(app.path).requests.getAlerts()).toEqual(saved);
 });
 
 test("a cached list, interruption or incomplete read cannot confirm a pending end", async () => {
@@ -388,6 +429,7 @@ test("a cached list, interruption or incomplete read cannot confirm a pending en
   expect(await read()).toMatchObject({ runtimes: [{ pendingConfirmation: true }] });
   expect(await read(new Response(null, { status: 401 }))).toEqual({ state: "unauthorized" });
   expect(app.ended).toEqual([]);
+  expect(app.requests.getAlerts()).toEqual([]);
 });
 
 test("desktop authorization needs both settings for its own Google client and macOS storage", () => {

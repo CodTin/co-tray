@@ -4,6 +4,7 @@ import type { AccountSummary } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
 import type { RuntimeObservation } from "../shared/runtimes.ts";
 import { getElectrobunClient } from "./lib/electrobun.ts";
+import { Timestamp } from "./Timestamp.tsx";
 
 const copy = {
   en: {
@@ -24,6 +25,7 @@ const copy = {
     unauthorized: "Read-only authorization required. Check Accounts.",
     failed: "Could not read runtimes. Try again.",
     empty: "No active runtimes",
+    alertsPending: "Some alerts could not be saved. Open Alerts to retry before quitting.",
     observedAt: "Last successful observation:",
   },
   "zh-CN": {
@@ -44,13 +46,10 @@ const copy = {
     unauthorized: "需要只读授权，请前往账号页查看。",
     failed: "无法读取运行时，请重试。",
     empty: "没有活跃运行时",
+    alertsPending: "部分告警未保存。请在退出前打开告警页重试。",
     observedAt: "上次成功观测：",
   },
 };
-
-function Timestamp({ value }: { value: string }) {
-  return <time dateTime={value}>{value.slice(0, 19).replace("T", " ")} UTC</time>;
-}
 
 function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
@@ -108,6 +107,7 @@ export function Runtimes({ account, locale }: { account: AccountSummary; locale:
       >
         {text.refresh}
       </button>
+      {result?.alertsPending && <p role="alert">{text.alertsPending}</p>}
       <div role="status" className="space-y-2">
         {status && <p>{text[status]}</p>}
         {result && (

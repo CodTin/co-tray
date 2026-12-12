@@ -4,8 +4,8 @@ import { APP_NAME } from "@co-tray/utils";
 import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
-import { accountRequests, desktopClient } from "./accounts.ts";
-import { balanceSourceRequests } from "./balanceSource.ts";
+import { createAccounts, desktopClient } from "./accounts.ts";
+import { createBalanceSource } from "./balanceSource.ts";
 import { preferenceRequests } from "./preferences.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
@@ -39,7 +39,7 @@ async function publish(send: () => void | PromiseLike<void>) {
 }
 
 const path = join(Utils.paths.userData, "desktop.sqlite");
-const accounts = accountRequests(path, {
+const accounts = createAccounts(path, {
   client: desktopClient(process.platform, process.env),
   open: Utils.openExternal,
   send: (request) => fetch(request),
@@ -51,12 +51,13 @@ const accounts = accountRequests(path, {
     void publish(() => rpc.send.overviewChanged(summary));
   },
 });
+const balanceSource = createBalanceSource({ authorization: accounts.balanceAuthorization });
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
-      ...balanceSourceRequests(),
+      ...balanceSource.requests,
       ...preferenceRequests(path),
-      ...accounts,
+      ...accounts.requests,
     },
     messages: {},
   },

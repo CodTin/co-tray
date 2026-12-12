@@ -43,10 +43,23 @@ function withDatabase<T>(path: string, run: (db: Database) => T): T {
   }
 }
 
-export function accountRequests(path: string, host: AccountHost) {
+export function createAccounts(path: string, host: AccountHost) {
   let status: Authorization = host.client ? "ready" : "unconfigured";
   let pending: AbortController | undefined;
-  const sessions = new Map<string, { token: string; expires: number }>();
+  const sessions = new Map<string, { token: string; expires: number; verifiedSubject?: string }>();
+
+  // The current tier-only grant proves no external identity. Never substitute the local ID.
+  function balanceAuthorization(id: string) {
+    const session = sessions.get(id);
+    if (!session?.verifiedSubject || session.expires <= Date.now()) {
+      return undefined;
+    }
+    return {
+      subject: session.verifiedSubject,
+      isCurrent: () => sessions.get(id) === session && session.expires > Date.now(),
+    };
+  }
+
   function overview(db: Database): Array<AccountSummary> {
     const rows = db
       .query<{ id: string; tier: Tier }, []>("SELECT id, tier FROM colab_accounts ORDER BY rowid")
@@ -114,7 +127,7 @@ export function accountRequests(path: string, host: AccountHost) {
     status = next;
     host.authorizationChanged(status);
   }
-  return {
+  const requests = {
     getOverview: () => withDatabase(path, overview),
     getAuthorization: () => status,
     startAuthorization(): Authorization {
@@ -151,4 +164,5 @@ export function accountRequests(path: string, host: AccountHost) {
       pending?.abort(new AuthorizationError("cancelled"));
     },
   };
+  return { requests, balanceAuthorization };
 }

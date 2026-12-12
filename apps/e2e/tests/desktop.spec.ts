@@ -96,6 +96,25 @@ test.describe("Desktop Renderer E2E", () => {
     }
   });
 
+  test("cancels read-only authorization by keyboard without adding a Colab account", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "system" },
+      accounts: [],
+      authorization: "ready",
+    });
+    await page.goto("/");
+    const add = page.getByRole("button", { name: "添加 Colab 账号" });
+    await add.press("Enter");
+    await expect(page.getByText(/系统浏览器中授予 Colab 只读权限/)).toBeVisible();
+    await add.press("Enter");
+    await page.getByRole("button", { name: "取消授权" }).press("Space");
+    await expect(page.getByText(/已取消授权/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "尚未接入 Colab 账号" })).toBeVisible();
+    await expect(add).toBeEnabled();
+  });
+
   test("opens Accounts from the preview guide and returns by keyboard", async ({ page }) => {
     await page.goto("/");
 
@@ -115,6 +134,7 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     await expect(preview).toBeVisible();
     await expect(navigation.getByRole("button", { name: "Accounts" })).toBeFocused();
+    await expect(addAccount).toBeDisabled();
 
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Space");

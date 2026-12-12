@@ -7,7 +7,8 @@ import type { AccountSummary } from "../shared/overview.ts";
 import type { RuntimeObservation } from "../shared/runtimes.ts";
 import { AuthorizationError, authorize } from "./oauth.ts";
 import type { DesktopClient, OAuthHost } from "./oauth.ts";
-import { runtimeReader } from "./runtimes.ts";
+import { runtimeReader, runtimeTracker } from "./runtimes.ts";
+import type { RuntimeEnded } from "./runtimes.ts";
 
 export function desktopClient(
   platform: NodeJS.Platform,
@@ -32,6 +33,7 @@ type AccountHost = OAuthHost & {
   secrets: Pick<typeof Bun.secrets, "set" | "delete">;
   authorizationChanged: (status: Authorization) => void;
   overviewChanged: (accounts: Array<AccountSummary>) => void;
+  runtimeEnded?: (event: RuntimeEnded) => void;
 };
 
 function withDatabase<T>(path: string, run: (db: Database) => T): T {
@@ -50,7 +52,12 @@ export function createAccounts(path: string, host: AccountHost) {
   let pending: AbortController | undefined;
   const sessions = new Map<
     string,
-    { expires: number; read: ReturnType<typeof runtimeReader>; verifiedSubject?: string }
+    {
+      expires: number;
+      read: ReturnType<typeof runtimeReader>;
+      track: ReturnType<typeof runtimeTracker>;
+      verifiedSubject?: string;
+    }
   >();
 
   // The current tier-only grant proves no external identity. Never substitute the local ID.
@@ -96,7 +103,11 @@ export function createAccounts(path: string, host: AccountHost) {
       if (session.expires <= Date.now()) {
         throw new AuthorizationError("exchange");
       }
-      sessions.set(id, { expires: session.expires, read: runtimeReader(id, session.token, host) });
+      sessions.set(id, {
+        expires: session.expires,
+        read: runtimeReader(id, session.token, host),
+        track: runtimeTracker(id, host.runtimeEnded),
+      });
       const accounts = withDatabase(path, (db) =>
         db.transaction(() => {
           db.run("INSERT INTO colab_accounts (id, tier) VALUES (?, ?)", [id, tier]);
@@ -150,7 +161,7 @@ export function createAccounts(path: string, host: AccountHost) {
         expire(id);
         return { state: "unauthorized" };
       }
-      return result;
+      return session.track(result);
     },
     getOverview: () => withDatabase(path, overview),
     getAuthorization: () => status,

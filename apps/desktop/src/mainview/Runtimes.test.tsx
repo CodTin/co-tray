@@ -56,6 +56,64 @@ it("refreshes each account on demand without presenting a failure or expired gra
   expect(first.getByText("No active runtimes")).toBeVisible();
 });
 
+it.each([
+  [
+    "en",
+    "Runtimes",
+    "Refresh runtimes",
+    "End pending confirmation",
+    "No active runtimes",
+    /could not read/i,
+  ],
+  ["zh-CN", "运行时", "刷新运行时", "结束待确认", "没有活跃运行时", /无法读取运行时/],
+] as const)(
+  "keeps pending runtimes visible through a failed refresh in %s",
+  async (language, page, button, pending, empty, error) => {
+    const list = {
+      accountId: "lab",
+      state: "complete",
+      observedAt: "2026-02-01T12:31:00.000Z",
+    } as const;
+    desktop([lab], { language, appearance: "system" }, undefined, {
+      lab: [
+        {
+          ...list,
+          sequence: 1,
+          runtimes: [
+            {
+              id: "12345678",
+              accelerator: "T4",
+              variant: "GPU",
+              shape: null,
+              observedMs: 65_000,
+              pendingConfirmation: true,
+              lastSeenAt: "2026-02-01T12:30:00.000Z",
+            },
+          ],
+        },
+        { accountId: "lab", sequence: 2, state: "failed" },
+        { ...list, sequence: 3, runtimes: [] },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: page }));
+    const refresh = await screen.findByRole("button", { name: button });
+    await user.click(refresh);
+    expect(await screen.findByText(pending)).toBeVisible();
+    expect(screen.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    expect(screen.queryByText(empty)).not.toBeInTheDocument();
+    await user.click(refresh);
+    expect(await screen.findByText(error)).toBeVisible();
+    expect(screen.getByText(pending)).toBeVisible();
+    expect(screen.getByText(/12345678/)).toBeVisible();
+    await user.click(refresh);
+    expect(await screen.findByText(empty)).toBeVisible();
+    expect(screen.queryByText(pending)).not.toBeInTheDocument();
+    expect(screen.queryByText(/12345678/)).not.toBeInTheDocument();
+  },
+);
+
 it("labels incomplete sightings, unknown hardware and observed time without inferring uptime", async () => {
   const partial = {
     accountId: "lab",

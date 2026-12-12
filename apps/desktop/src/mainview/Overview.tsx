@@ -1,8 +1,13 @@
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { AccountSummary, Observation, SummaryItem } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
 import { AccountActions } from "./Accounts.tsx";
+import { Alerts } from "./Alerts.tsx";
+import { getElectrobunClient, hasDesktopHost } from "./lib/electrobun.ts";
+import { nextRuntimeViewState, Runtimes } from "./Runtimes.tsx";
+import type { RuntimeViewState } from "./Runtimes.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
 import { useOverview } from "./useOverview.ts";
@@ -114,7 +119,13 @@ function AccountCard({
   account,
   locale,
   navigation,
-}: Omit<OverviewProps, "children"> & { account: AccountSummary }) {
+  runtimeView,
+  onRefreshRuntimes,
+}: Omit<OverviewProps, "children"> & {
+  account: AccountSummary;
+  runtimeView?: RuntimeViewState;
+  onRefreshRuntimes?: () => void;
+}) {
   const text = copy[locale];
   const { page, detail, navigate } = navigation;
   const context = { accountId: account.id, accountLabel: account.label };
@@ -187,45 +198,90 @@ function AccountCard({
       <h2 className="text-lg font-semibold">
         {link({ ...context, page: "Accounts" }, account.label)}
       </h2>
-      <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">
-        {page === "Accounts" && account.tier && (
-          <div>
-            <dt className="text-muted text-sm">{text.plan}</dt>
-            <dd className="mt-1 font-medium">{account.tier}</dd>
-            <dd className="text-muted text-sm">
-              {account.authorization === "connected" ? text.authorized : text.unverified}
-            </dd>
-          </div>
-        )}
-        {(page === "Overview" || page === "Accounts") && (
-          <Metric locale={locale} title={text.balance} observation={account.balance}>
-            {(value) => <p>{value} CU</p>}
-          </Metric>
-        )}
-        {entries("Runtimes", account.runtimes, text.runtimes, text.noRuntimes, (runtime) => (
-          <div className="text-muted text-sm">
-            <p>
-              {text.basic}
-              {text[runtime.basic ?? "unknown"]}
-            </p>
-            <p>
-              {text.enhanced}
-              {text[runtime.enhanced ?? "unknown"]}
-            </p>
-          </div>
-        ))}
-        {entries("Alerts", account.alerts, text.alerts, text.noAlerts)}
-      </dl>
+      {page === "Runtimes" && !detail && account.authorization !== undefined ? (
+        <Runtimes
+          key={account.authorization}
+          account={account}
+          locale={locale}
+          view={runtimeView}
+          onRefresh={onRefreshRuntimes}
+        />
+      ) : (
+        <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">
+          {page === "Accounts" && account.tier && (
+            <div>
+              <dt className="text-muted text-sm">{text.plan}</dt>
+              <dd className="mt-1 font-medium">{account.tier}</dd>
+              <dd className="text-muted text-sm">
+                {account.authorization === "connected" ? text.authorized : text.unverified}
+              </dd>
+            </div>
+          )}
+          {(page === "Overview" || page === "Accounts") && (
+            <Metric locale={locale} title={text.balance} observation={account.balance}>
+              {(value) => <p>{value} CU</p>}
+            </Metric>
+          )}
+          {entries("Runtimes", account.runtimes, text.runtimes, text.noRuntimes, (runtime) => (
+            <div className="text-muted text-sm">
+              <p>
+                {text.basic}
+                {text[runtime.basic ?? "unknown"]}
+              </p>
+              <p>
+                {text.enhanced}
+                {text[runtime.enhanced ?? "unknown"]}
+              </p>
+            </div>
+          ))}
+          {entries("Alerts", account.alerts, text.alerts, text.noAlerts)}
+        </dl>
+      )}
     </section>
   );
 }
 
 export function Overview({ locale, navigation, children }: OverviewProps) {
   const summary = useOverview();
+  const [runtimeViews, setRuntimeViews] = useState<Record<string, RuntimeViewState>>({});
+  const runtimeRequestSeq = useRef<Record<string, number>>({});
   const text = copy[locale];
   const { page, detail, back, navigate } = navigation;
+
+  async function refreshRuntime(account: AccountSummary) {
+    const viewKey = `${account.id}:${account.authorization ?? ""}`;
+    const seq = (runtimeRequestSeq.current[viewKey] ?? 0) + 1;
+    runtimeRequestSeq.current[viewKey] = seq;
+    setRuntimeViews((views) => ({
+      ...views,
+      [viewKey]: { ...(views[viewKey] ?? { status: "idle" }), status: "loading" },
+    }));
+    try {
+      const client = await getElectrobunClient();
+      const response = await client?.request.refreshRuntimes(account.id, {
+        maxRequestTime: 10_000,
+      });
+      if (runtimeRequestSeq.current[viewKey] !== seq) {
+        return;
+      }
+      setRuntimeViews((views) => ({
+        ...views,
+        [viewKey]: nextRuntimeViewState(views[viewKey] ?? { status: "idle" }, account.id, response),
+      }));
+    } catch {
+      if (runtimeRequestSeq.current[viewKey] === seq) {
+        setRuntimeViews((views) => ({
+          ...views,
+          [viewKey]: { ...(views[viewKey] ?? { status: "idle" }), status: "failed" },
+        }));
+      }
+    }
+  }
   if (page === "Usage" || page === "Settings") {
     return children;
+  }
+  if (page === "Alerts" && !detail && hasDesktopHost()) {
+    return <Alerts locale={locale} />;
   }
   if (typeof summary === "string") {
     return (
@@ -267,9 +323,19 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
           <AccountActions locale={locale} />
         </>
       )}
-      {accounts.map((account) => (
-        <AccountCard key={account.id} account={account} locale={locale} navigation={navigation} />
-      ))}
+      {accounts.map((account) => {
+        const viewKey = `${account.id}:${account.authorization ?? ""}`;
+        return (
+          <AccountCard
+            key={account.id}
+            account={account}
+            locale={locale}
+            navigation={navigation}
+            runtimeView={runtimeViews[viewKey] ?? { status: "idle" }}
+            onRefreshRuntimes={() => void refreshRuntime(account)}
+          />
+        );
+      })}
     </div>
   );
 }

@@ -219,6 +219,53 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(page.getByText("2026-02-01 12:32:00 UTC")).toBeVisible();
   });
 
+  test("keeps runtime updates live while the CLI cannot identify the balance owner", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "dark" },
+      accounts: [],
+      balanceSource: "unverified-account",
+    });
+    await page.goto("/");
+    const usage = page.getByRole("button", { name: "用量" });
+    await usage.click();
+    const choice = page.getByRole("checkbox", { name: /官方 CLI/ });
+    await expect(page.getByRole("status")).toContainText("已关闭");
+    await choice.press("Space");
+    await expect(page.getByRole("status")).toContainText("0.8.1 的余额输出不包含账号");
+    await expect(page.getByText(/0 CU/)).toHaveCount(0);
+
+    await page.evaluate<void, DesktopSnapshot["accounts"]>(
+      (accounts) => {
+        const host: Window & {
+          __electrobun?: { receiveMessageFromHost(packet: unknown): void };
+        } = window;
+        host.__electrobun?.receiveMessageFromHost({
+          type: "message",
+          id: "overviewChanged",
+          payload: accounts,
+        });
+      },
+      [
+        {
+          id: "lab",
+          label: "Lab",
+          balance: { state: "unavailable" },
+          runtimes: { state: "current", value: [{ id: "1", label: "A100", basic: "connected" }] },
+          alerts: { state: "disconnected" },
+        },
+      ],
+    );
+    await page.getByRole("button", { name: "运行时" }).click();
+    await expect(page.getByText("A100")).toBeVisible();
+    await expect(page.getByText("基础监控：正常")).toBeVisible();
+    await usage.click();
+    await expect(choice).toBeChecked();
+    await choice.uncheck();
+    await expect(page.getByRole("status")).toContainText("已关闭");
+  });
+
   test("keeps all six destinations in a keyboard-accessible left sidebar", async ({ page }) => {
     await page.goto("/");
     const navigation = page.getByRole("navigation");

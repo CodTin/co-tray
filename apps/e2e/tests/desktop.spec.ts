@@ -77,6 +77,54 @@ test.describe("Desktop Renderer E2E", () => {
     await expect(alert).toBeFocused();
   });
 
+  test("refreshes runtimes by keyboard and dates the last success after a failed read", async ({
+    page,
+  }) => {
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "en", appearance: "system" },
+      accounts: [
+        {
+          id: "lab",
+          label: "Lab",
+          authorization: "connected",
+          balance: { state: "unavailable" },
+          runtimes: { state: "disconnected" },
+          alerts: { state: "disconnected" },
+        },
+      ],
+      runtimeResponses: {
+        lab: [
+          {
+            accountId: "lab",
+            sequence: 1,
+            state: "complete",
+            observedAt: "2026-02-01T12:30:00.000Z",
+            runtimes: [
+              {
+                id: "12345678",
+                accelerator: "T4",
+                variant: "GPU",
+                shape: "STANDARD",
+                observedMs: 0,
+              },
+            ],
+          },
+          { accountId: "lab", sequence: 2, state: "failed" },
+        ],
+      },
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Runtimes" }).click();
+    const refresh = page.getByRole("button", { name: "Refresh runtimes" });
+    await refresh.press("Enter");
+    await expect(page.getByText("Accelerator: T4")).toBeVisible();
+    await expect(page.getByText("Observed duration: 00:00:00")).toBeVisible();
+    await refresh.press("Space");
+    await expect(page.getByText(/could not read/i)).toBeVisible();
+    await expect(page.getByText("2026-02-01 12:30:00 UTC")).toBeVisible();
+    await expect(page.getByText("No active runtimes")).toHaveCount(0);
+  });
+
   test("keeps runtime updates live while the CLI cannot identify the balance owner", async ({
     page,
   }) => {

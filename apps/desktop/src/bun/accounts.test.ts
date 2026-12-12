@@ -41,8 +41,8 @@ test.each(["denied", "cancelled", "timeout"])(
 function fixture(configured = true, timeoutMs?: number) {
   const directory = mkdtempSync(join(tmpdir(), "co-tray-accounts-"));
   const path = join(directory, "desktop.sqlite");
-  const browser = Promise.withResolvers<URL>();
-  const finished = Promise.withResolvers<Authorization>();
+  let browser = Promise.withResolvers<URL>();
+  let finished = Promise.withResolvers<Authorization>();
   const updates: Array<Array<AccountSummary>> = [];
   const vault = new Map<string, string>();
   const calls: Array<Request> = [];
@@ -99,12 +99,18 @@ function fixture(configured = true, timeoutMs?: number) {
     balanceAuthorization,
     path,
     updates,
-    browser,
-    finished,
+    get browser() {
+      return browser;
+    },
+    get finished() {
+      return finished;
+    },
     calls,
     vault,
     host,
     async start() {
+      browser = Promise.withResolvers<URL>();
+      finished = Promise.withResolvers<Authorization>();
       expect(requests.startAuthorization()).toBe("pending");
       const url = await browser.promise;
       const callback = new URL(url.searchParams.get("redirect_uri")!);
@@ -118,6 +124,168 @@ function fixture(configured = true, timeoutMs?: number) {
     },
   };
 }
+
+test("refreshes only the selected account's runtime list without exposing names or connection details", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const calls: Array<Request> = [];
+  app.host.send = async (request) => {
+    calls.push(request);
+    return Response.json({
+      runtimes: [
+        {
+          name: "runtimes/private-instance",
+          runtimeSpec: {
+            accelerator: "T4",
+            variant: "VARIANT_GPU",
+            shape: "SHAPE_STANDARD",
+            secret: "private",
+          },
+          connectionInfo: { token: "private", url: "https://private.invalid" },
+        },
+      ],
+    });
+  };
+  const result = await app.requests.refreshRuntimes(id);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].method).toBe("GET");
+  expect(calls[0].url).toBe(
+    "https://colaboratory.googleapis.com/v1beta/runtimes?fields=runtimes(name,runtimeSpec(accelerator,variant,shape))",
+  );
+  expect(calls[0].redirect).toBe("error");
+  expect(calls[0].headers.get("authorization")).toBe("Bearer mock-access");
+  expect(result).toEqual({
+    state: "complete",
+    accountId: id,
+    sequence: 1,
+    observedAt: expect.any(String),
+    runtimes: [
+      {
+        id: expect.stringMatching(/^[a-f0-9]{64}$/),
+        accelerator: "T4",
+        variant: "GPU",
+        shape: "STANDARD",
+        observedMs: 0,
+      },
+    ],
+  });
+  expect(JSON.stringify(result) + readFileSync(app.path, "latin1")).not.toMatch(/private|mock-/);
+});
+
+test("keeps usable sightings from incomplete lists without claiming empty or leaking unknown hardware", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  async function read(body: unknown, status = 200) {
+    app.host.send = async () => Response.json(body, { status });
+    return app.requests.refreshRuntimes(id);
+  }
+  const item = {
+    name: "from-web",
+    runtimeSpec: {
+      accelerator: "mock-access",
+      variant: "private",
+      shape: "https://private.invalid",
+    },
+  };
+  const result = await read({
+    runtimes: [item, null, { name: "  " }, item, { name: "from-vscode" }],
+  });
+  expect(result.state).toBe("partial");
+  if (result.state !== "partial") {
+    throw new Error("Missing sightings");
+  }
+  expect(result.runtimes).toHaveLength(2);
+  expect(result.runtimes[0]).toMatchObject({ accelerator: null, variant: null, shape: null });
+  expect(JSON.stringify(result)).not.toMatch(/mock-|private|from-/);
+  expect((await read({ runtimes: [item] })).state).toBe("complete");
+  expect((await read({ runtimes: [item, item] })).state).toBe("partial");
+  expect(
+    (await read({ runtimes: [{ name: "from-device", runtimeSpec: { variant: [] } }] })).state,
+  ).toBe("partial");
+  expect((await read({ runtimes: [], nextPageToken: "private" })).state).toBe("partial");
+  expect((await read({ runtimes: [] }, 206)).state).toBe("failed");
+  for (const body of [{}, null, { runtimes: null }, { runtimes: [{ name: " " }, {}] }]) {
+    expect((await read(body)).state).toBe("failed");
+  }
+  expect(await read({ runtimes: [] })).toMatchObject({ state: "complete", runtimes: [] });
+});
+
+test("orders observations by request, discards late lists and measures only the observed interval", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const late = Promise.withResolvers<Response>();
+  app.host.send = () => late.promise;
+  const old = app.requests.refreshRuntimes(id);
+  app.host.send = async () => Response.json({ runtimes: [{ name: "from-cli" }] });
+  const first = await app.requests.refreshRuntimes(id);
+  expect(first).toMatchObject({ state: "complete", sequence: 2 });
+  late.resolve(Response.json({ runtimes: [] }));
+  expect(await old).toEqual({ state: "superseded", accountId: id, sequence: 1 });
+  await Bun.sleep(10);
+  const second = await app.requests.refreshRuntimes(id);
+  if (!("runtimes" in first && "runtimes" in second)) {
+    throw new Error("Missing sightings");
+  }
+  expect(second.runtimes[0].id).toBe(first.runtimes[0].id);
+  expect(second.runtimes[0].observedMs).toBeGreaterThan(0);
+  expect(second.runtimes[0].observedMs).toBe(
+    Date.parse(second.observedAt) - Date.parse(first.observedAt),
+  );
+});
+
+test("isolates identical runtime names and rejected sessions across accounts", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  app.host.send = async (request) =>
+    request.method === "POST"
+      ? Response.json({ ...tokens, access_token: "second" })
+      : Response.json({ tier: "SUBSCRIPTION_TIER_FREE" });
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id: a }, { id: b }] = app.requests.getOverview();
+  const calls: Array<string | null> = [];
+  let status = 200;
+  app.host.send = async (request) => {
+    const header = request.headers.get("authorization");
+    calls.push(header);
+    return Response.json(
+      { runtimes: [{ name: "same" }] },
+      { status: header === "Bearer second" ? 200 : status },
+    );
+  };
+  const refresh = app.requests.refreshRuntimes;
+  const first = await refresh(a);
+  const second = await refresh(b);
+  if (!("runtimes" in first && "runtimes" in second)) {
+    throw new Error("Missing sightings");
+  }
+  expect(first.runtimes[0].id).not.toBe(second.runtimes[0].id);
+  status = 503;
+  expect((await refresh(a)).state).toBe("failed");
+  status = 401;
+  expect((await refresh(a)).state).toBe("unauthorized");
+  expect((await refresh(a)).state).toBe("unauthorized");
+  expect((await refresh("https://private.invalid")).state).toBe("unauthorized");
+  expect((await refresh(b)).state).toBe("complete");
+  expect(calls).toEqual([
+    "Bearer mock-access",
+    "Bearer second",
+    "Bearer mock-access",
+    "Bearer mock-access",
+    "Bearer second",
+  ]);
+  expect(app.updates.at(-1)?.map((account) => account.authorization)).toEqual([
+    "unverified",
+    "connected",
+  ]);
+});
 
 test("desktop authorization needs both settings for its own Google client and macOS storage", () => {
   const settings = {
@@ -161,7 +329,14 @@ test("an open desktop stops claiming a connection when the short-lived grant exp
     request.method === "POST" ? Response.json({ ...tokens, expires_in: 1 }) : send(request);
   await fetch(await app.start());
   expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  const pending = Promise.withResolvers<Response>();
+  app.host.send = () => pending.promise;
+  const refresh = app.requests.refreshRuntimes(id);
   await Bun.sleep(1100);
+  pending.resolve(Response.json({ runtimes: [] }));
+  expect(await refresh).toEqual({ state: "unauthorized" });
+  expect(await app.requests.refreshRuntimes(id)).toEqual({ state: "unauthorized" });
   expect(app.updates.at(-1)?.[0].authorization).toBe("unverified");
   expect(app.requests.getAuthorization()).toBe("ready");
   expect(app.vault.size).toBe(1);

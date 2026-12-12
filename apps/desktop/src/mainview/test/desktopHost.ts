@@ -2,11 +2,13 @@ import type { Authorization } from "../../shared/accounts.ts";
 import type { BalanceSourceStatus } from "../../shared/balanceSource.ts";
 import type { AccountSummary } from "../../shared/overview.ts";
 import type { Preferences } from "../../shared/preferences.ts";
+import type { RuntimeObservation } from "../../shared/runtimes.ts";
 
 export type DesktopSnapshot = {
   accounts: Array<AccountSummary>;
   preferences: Preferences;
   authorization?: Authorization;
+  runtimeResponses?: Record<string, Array<RuntimeObservation>>;
   updateBeforeRead?: Array<AccountSummary>;
   balanceSource?: Exclude<BalanceSourceStatus, "disabled">;
 };
@@ -17,6 +19,7 @@ export function installDesktopHost(
     accounts,
     preferences,
     updateBeforeRead,
+    runtimeResponses,
     balanceSource = "unknown",
     authorization = "unconfigured",
   }: DesktopSnapshot,
@@ -53,6 +56,11 @@ export function installDesktopHost(
           success: true,
           payload: method === "cancelAuthorization" ? undefined : authorization,
         });
+        return;
+      }
+      if (method === "refreshRuntimes" && "params" in packet && typeof packet.params === "string") {
+        const payload = runtimeResponses?.[packet.params]?.shift();
+        bridge.receiveMessageFromHost?.({ type: "response", id, success: !!payload, payload });
         return;
       }
       if (method === "getBalanceSource" || method === "setBalanceSourceEnabled") {

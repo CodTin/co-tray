@@ -4,8 +4,10 @@ import { dirname } from "node:path";
 
 import type { Authorization, Tier } from "../shared/accounts.ts";
 import type { AccountSummary } from "../shared/overview.ts";
+import type { RuntimeObservation } from "../shared/runtimes.ts";
 import { AuthorizationError, authorize } from "./oauth.ts";
 import type { DesktopClient, OAuthHost } from "./oauth.ts";
+import { runtimeReader } from "./runtimes.ts";
 
 export function desktopClient(
   platform: NodeJS.Platform,
@@ -46,7 +48,10 @@ function withDatabase<T>(path: string, run: (db: Database) => T): T {
 export function createAccounts(path: string, host: AccountHost) {
   let status: Authorization = host.client ? "ready" : "unconfigured";
   let pending: AbortController | undefined;
-  const sessions = new Map<string, { token: string; expires: number; verifiedSubject?: string }>();
+  const sessions = new Map<
+    string,
+    { expires: number; read: ReturnType<typeof runtimeReader>; verifiedSubject?: string }
+  >();
 
   // The current tier-only grant proves no external identity. Never substitute the local ID.
   function balanceAuthorization(id: string) {
@@ -91,26 +96,14 @@ export function createAccounts(path: string, host: AccountHost) {
       if (session.expires <= Date.now()) {
         throw new AuthorizationError("exchange");
       }
-      sessions.set(id, session);
+      sessions.set(id, { expires: session.expires, read: runtimeReader(id, session.token, host) });
       const accounts = withDatabase(path, (db) =>
         db.transaction(() => {
           db.run("INSERT INTO colab_accounts (id, tier) VALUES (?, ?)", [id, tier]);
           return overview(db);
         })(),
       );
-      setTimeout(() => {
-        sessions.delete(id);
-        if (status === "connected" && !sessions.size) {
-          update("ready");
-        }
-        try {
-          host.overviewChanged(withDatabase(path, overview));
-        } catch {
-          if (!pending) {
-            update("storage");
-          }
-        }
-      }, session.expires - Date.now()).unref();
+      setTimeout(() => expire(id), session.expires - Date.now()).unref();
       return accounts;
     } catch (error) {
       sessions.delete(id);
@@ -123,11 +116,42 @@ export function createAccounts(path: string, host: AccountHost) {
     }
   }
 
+  function expire(id: string) {
+    if (!sessions.delete(id)) {
+      return;
+    }
+    if (status === "connected" && !sessions.size) {
+      update("ready");
+    }
+    try {
+      host.overviewChanged(withDatabase(path, overview));
+    } catch {
+      if (!pending) {
+        update("storage");
+      }
+    }
+  }
+
   function update(next: Authorization) {
     status = next;
     host.authorizationChanged(status);
   }
   const requests = {
+    async refreshRuntimes(id: string): Promise<RuntimeObservation> {
+      const session = sessions.get(id);
+      if (!session || session.expires <= Date.now()) {
+        return { state: "unauthorized" };
+      }
+      const result = await session.read();
+      if (sessions.get(id) !== session) {
+        return { state: "unauthorized" };
+      }
+      if (session.expires <= Date.now() || result.state === "unauthorized") {
+        expire(id);
+        return { state: "unauthorized" };
+      }
+      return result;
+    },
     getOverview: () => withDatabase(path, overview),
     getAuthorization: () => status,
     startAuthorization(): Authorization {

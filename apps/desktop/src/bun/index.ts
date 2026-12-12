@@ -4,6 +4,7 @@ import { APP_NAME } from "@co-tray/utils";
 import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
+import { accountRequests, desktopClient } from "./accounts.ts";
 import { preferenceRequests } from "./preferences.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
@@ -27,11 +28,33 @@ async function resolveMainViewUrl(): Promise<string> {
   return BUNDLED_VIEW_URL;
 }
 
+// A window can close mid-grant. The next window reads the current snapshots via RPC.
+async function publish(send: () => void | PromiseLike<void>) {
+  try {
+    await send();
+  } catch {
+    // Transport failure must not turn a committed account into a failed authorization.
+  }
+}
+
+const path = join(Utils.paths.userData, "desktop.sqlite");
+const accounts = accountRequests(path, {
+  client: desktopClient(process.platform, process.env),
+  open: Utils.openExternal,
+  send: (request) => fetch(request),
+  secrets: Bun.secrets,
+  authorizationChanged: (status) => {
+    void publish(() => rpc.send.authorizationChanged(status));
+  },
+  overviewChanged: (summary) => {
+    void publish(() => rpc.send.overviewChanged(summary));
+  },
+});
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
-      ...preferenceRequests(join(Utils.paths.userData, "desktop.sqlite")),
-      getOverview: () => [],
+      ...preferenceRequests(path),
+      ...accounts,
     },
     messages: {},
   },

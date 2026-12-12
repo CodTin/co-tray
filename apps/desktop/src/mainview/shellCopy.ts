@@ -18,7 +18,8 @@ export const shellCopy = {
       },
       Accounts: {
         title: "No Colab accounts connected",
-        description: "Account sign-in is not available in this version.",
+        description:
+          "Each authorization creates a separate local account. Your email is not requested.",
       },
       Runtimes: {
         title: "Runtime monitoring is not connected",
@@ -53,7 +54,7 @@ export const shellCopy = {
       },
       Accounts: {
         title: "尚未接入 Colab 账号",
-        description: "当前版本暂不支持账号登录。",
+        description: "每次授权都会新建独立的本地账号，不读取邮箱。",
       },
       Runtimes: {
         title: "尚未接入运行时监控",

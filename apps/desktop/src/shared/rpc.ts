@@ -1,11 +1,15 @@
 import type { RPCSchema } from "electrobun/bun";
 
+import type { Authorization } from "./accounts.ts";
 import type { AccountSummary } from "./overview.ts";
 import type { PreferenceChange, Preferences } from "./preferences.ts";
 
 export type DesktopRPC = {
   bun: RPCSchema<{
     requests: {
+      getAuthorization: { params: undefined; response: Authorization };
+      startAuthorization: { params: undefined; response: Authorization };
+      cancelAuthorization: { params: undefined; response: void };
       getOverview: { params: undefined; response: Array<AccountSummary> };
       getPreferences: { params: undefined; response: Preferences };
       setPreference: { params: PreferenceChange; response: void };
@@ -14,6 +18,6 @@ export type DesktopRPC = {
   }>;
   webview: RPCSchema<{
     requests: Record<never, { params: never; response: never }>;
-    messages: { overviewChanged: Array<AccountSummary> };
+    messages: { authorizationChanged: Authorization; overviewChanged: Array<AccountSummary> };
   }>;
 };

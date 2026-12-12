@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { AccountSummary, Observation, SummaryItem } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
+import { AccountActions } from "./Accounts.tsx";
 import { sourceId } from "./useNavigation.ts";
 import type { Detail, Navigation } from "./useNavigation.ts";
 import { useOverview } from "./useOverview.ts";
@@ -19,6 +20,9 @@ const copy = {
     stale: "Stale · Last successful update:",
     limited: "Partial results only",
     partial: "Partial coverage",
+    plan: "Last verified plan",
+    authorized: "Read-only access connected",
+    unverified: "Authorization not verified",
     balance: "Compute unit balance",
     runtimes: "Active runtimes",
     basic: "Basic monitoring: ",
@@ -43,6 +47,9 @@ const copy = {
     stale: "已过期 · 上次成功更新：",
     limited: "仅显示部分结果",
     partial: "部分覆盖",
+    plan: "上次核实的套餐",
+    authorized: "只读授权已连接",
+    unverified: "授权状态未核实",
     balance: "计算单元余额",
     runtimes: "活跃运行时",
     basic: "基础监控：",
@@ -181,6 +188,15 @@ function AccountCard({
         {link({ ...context, page: "Accounts" }, account.label)}
       </h2>
       <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-4">
+        {page === "Accounts" && account.tier && (
+          <div>
+            <dt className="text-muted text-sm">{text.plan}</dt>
+            <dd className="mt-1 font-medium">{account.tier}</dd>
+            <dd className="text-muted text-sm">
+              {account.authorization === "connected" ? text.authorized : text.unverified}
+            </dd>
+          </div>
+        )}
         {(page === "Overview" || page === "Accounts") && (
           <Metric locale={locale} title={text.balance} observation={account.balance}>
             {(value) => <p>{value} CU</p>}
@@ -218,7 +234,7 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
       </p>
     );
   }
-  if (!summary.length && !detail) {
+  if (!summary.length && !detail && page !== "Accounts") {
     return children;
   }
 
@@ -244,6 +260,12 @@ export function Overview({ locale, navigation, children }: OverviewProps) {
         <p role="status" className="text-muted text-sm">
           {text.partial}
         </p>
+      )}
+      {page === "Accounts" && !detail && (
+        <>
+          {!accounts.length && children}
+          <AccountActions locale={locale} />
+        </>
       )}
       {accounts.map((account) => (
         <AccountCard key={account.id} account={account} locale={locale} navigation={navigation} />

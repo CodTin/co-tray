@@ -29,6 +29,14 @@ pnpm --filter @co-tray/e2e exec playwright install chromium
 - `prepare:devkit` runs `electrobun prepare` to generate `apps/desktop/.hutch/devkit` for TypeScript resolution and Vite renderer aliases.
 - `playwright install chromium` downloads the Chromium binary used by `@co-tray/e2e`.
 
+### Desktop Colab authorization (macOS)
+
+Sign-in is disabled in browser preview and without an app-owned Google **Desktop** OAuth client. Supply `CO_TRAY_GOOGLE_CLIENT_ID` and `CO_TRAY_GOOGLE_CLIENT_SECRET` to the desktop main process at launch. Do not commit values, use a `VITE_` prefix, embed credentials in a build, or reuse a CLI client. A desktop client secret cannot prove app identity; the flow also requires PKCE and one-time state.
+
+**Accounts → Add Colab account** opens the system browser for Colab read-only consent. The app checks the subscription tier before saving the refresh credential in macOS Keychain. Each grant creates a separate local ID, not a verified Google identity. SQLite stores the ID and last verified plan. After expiry or restart, authorization is unverified; this slice does not refresh credentials, monitor runtimes, or read balances.
+
+Local tests use a loopback listener, simulated Google responses and an isolated credential store. They do **not** establish [project eligibility or release readiness](docs/research/desktop-feasibility.md#授权测试与发布). Real validation requires separate approval and a designated test project and account.
+
 ## Tailwind CSS v4 Architecture
 
 - `@co-tray/tailwind-config/styles.css` defines `@import "tailwindcss";`, `@source "../";`, shared `@theme` design tokens, and base styles.

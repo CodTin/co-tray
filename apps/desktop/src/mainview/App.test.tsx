@@ -32,7 +32,7 @@ describe("desktop first launch", () => {
       Runtimes: "Runtime monitoring is not connected",
       Usage: "No compute unit history available",
       Alerts: "Alert monitoring is not connected",
-      Settings: "Display preferences are not available yet",
+      Settings: "Display preferences",
     };
 
     for (const [name, message] of Object.entries(emptyStates)) {

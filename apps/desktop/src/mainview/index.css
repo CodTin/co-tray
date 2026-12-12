@@ -7,17 +7,36 @@
   --color-ink: #162b3c;
   --color-muted: #526576;
   --color-accent: #086b65;
+  --color-action: #086b65;
   --color-accent-hover: #055650;
   --color-accent-soft: #d8eeea;
 }
 
-body {
+:root {
   color-scheme: light;
-  background-color: var(--color-canvas);
-  color: var(--color-ink);
+  --focus: #2563eb;
 }
 
-button:focus-visible {
-  outline: 3px solid #2563eb;
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --color-canvas: #111c26;
+  --color-panel: #182733;
+  --color-line: #344653;
+  --color-ink: #eef5fa;
+  --color-muted: #b3c5d2;
+  --color-accent: #78dfcd;
+  --color-accent-soft: #1b423f;
+  --focus: #93c5fd;
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  accent-color: var(--color-accent);
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
 }

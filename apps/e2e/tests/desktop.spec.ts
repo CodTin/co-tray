@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 
+import { installDesktopHost } from "../../desktop/src/mainview/test/desktopHost.ts";
+import type { DesktopSnapshot } from "../../desktop/src/mainview/test/desktopHost.ts";
+
 test.describe("Desktop Renderer E2E", () => {
   test.use({ viewport: { width: 1080, height: 720 } });
 
@@ -35,10 +38,10 @@ test.describe("Desktop Renderer E2E", () => {
   test("uses the saved language for live summaries and returns to the selected alert by keyboard", async ({
     page,
   }) => {
-    await page.addInitScript(() => {
-      type HostBridge = { receiveMessageFromHost?: (packet: unknown) => void };
-      const bridge: HostBridge = {};
-      const accounts = [
+    await page.addInitScript<DesktopSnapshot>(installDesktopHost, {
+      preferences: { language: "zh-CN", appearance: "dark" },
+      accounts: [],
+      updateBeforeRead: [
         {
           id: "lab",
           label: "Lab",
@@ -46,33 +49,23 @@ test.describe("Desktop Renderer E2E", () => {
           runtimes: { state: "current", value: [] },
           alerts: { state: "current", value: [{ id: "1", label: "GPU" }] },
         },
-      ];
-      Object.assign(window, {
-        __electrobunWebviewId: 1,
-        __electrobun: bridge,
-        __electrobunHostBridge: {
-          postMessage(message: string) {
-            const { id, method } = JSON.parse(message);
-            if (method === "getOverview") {
-              bridge.receiveMessageFromHost?.({
-                type: "message",
-                id: "overviewChanged",
-                payload: accounts,
-              });
-            }
-            bridge.receiveMessageFromHost?.({
-              type: "response",
-              id,
-              success: true,
-              payload: method === "getPreferences" ? { language: "zh-CN", appearance: "dark" } : [],
-            });
+        {
+          id: "team",
+          label: "Team",
+          balance: { state: "unavailable" },
+          runtimes: {
+            state: "current",
+            value: [{ id: "2", label: "A100", basic: "connected", enhanced: "interrupted" }],
           },
+          alerts: { state: "current", value: [] },
         },
-      });
+      ],
     });
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "总览" })).toBeVisible();
     await expect(page.getByText("没有活跃运行时")).toBeVisible();
+    await expect(page.getByText("基础监控：正常")).toBeVisible();
+    await expect(page.getByText("增强监控：中断")).toBeVisible();
     const alert = page.getByRole("button", { name: "GPU" });
     await page.getByRole("button", { name: "Lab" }).focus();
     await page.keyboard.press("Tab");

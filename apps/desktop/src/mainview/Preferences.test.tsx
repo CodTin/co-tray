@@ -11,6 +11,16 @@ vi.mock(import("./lib/electrobun.ts"), async (original) => ({
   getElectrobunClient: getClient,
 }));
 
+function mockSystemLanguage(initial: string) {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue(initial);
+  return (tag: string) => {
+    language.mockReturnValue(tag);
+    act(() => {
+      window.dispatchEvent(new Event("languagechange"));
+    });
+  };
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -30,13 +40,13 @@ it("restores the desktop user's independent choices on reopening the window", as
     },
   });
   const user = userEvent.setup();
-  const window = render(<App />);
+  const firstWindow = render(<App />);
   await user.click(await screen.findByRole("button", { name: "设置" }));
   await user.click(screen.getByRole("radio", { name: "深色" }));
   await user.click(screen.getByRole("radio", { name: "English" }));
-  window.unmount();
+  firstWindow.unmount();
 
-  vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
+  mockSystemLanguage("zh-CN");
   render(<App />);
   await user.click(await screen.findByRole("button", { name: "Settings" }));
   expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
@@ -60,7 +70,7 @@ it("warns in the selected language if a desktop choice only applies to this wind
 });
 
 it("keeps a manual language through system changes and resumes following on demand", async () => {
-  const language = vi.spyOn(navigator, "language", "get").mockReturnValue("en-US");
+  const changeLanguage = mockSystemLanguage("en-US");
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -68,25 +78,19 @@ it("keeps a manual language through system changes and resumes following on dema
   expect(screen.getByRole("heading", { name: "设置" })).toBeVisible();
   expect(screen.getByRole("radio", { name: "简体中文" })).toBeChecked();
   for (const tag of ["zh-CN", "ja-JP"]) {
-    language.mockReturnValue(tag);
-    act(() => {
-      window.dispatchEvent(new Event("languagechange"));
-    });
+    changeLanguage(tag);
     expect(screen.getByRole("button", { name: "运行时" })).toBeVisible();
   }
   await user.click(
     within(screen.getByRole("group", { name: "语言" })).getByRole("radio", { name: "跟随系统" }),
   );
   expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
-  language.mockReturnValue("zh-CN");
-  act(() => {
-    window.dispatchEvent(new Event("languagechange"));
-  });
+  changeLanguage("zh-CN");
   expect(screen.getByRole("heading", { name: "设置" })).toBeVisible();
 });
 
 it("follows system language on the open page and falls back to English", async () => {
-  const language = vi.spyOn(navigator, "language", "get").mockReturnValue("zh-Hans-CN");
+  const changeLanguage = mockSystemLanguage("zh-Hans-CN");
   const user = userEvent.setup();
   render(<App />);
   expect(document.documentElement.lang).toBe("zh-CN");
@@ -96,10 +100,7 @@ it("follows system language on the open page and falls back to English", async (
   expect(screen.getByRole("button", { name: "账号", current: "page" })).toHaveFocus();
   expect(screen.getByRole("heading", { name: "尚未接入 Colab 账号" })).toBeVisible();
 
-  language.mockReturnValue("fr-FR");
-  act(() => {
-    window.dispatchEvent(new Event("languagechange"));
-  });
+  changeLanguage("fr-FR");
   expect(document.documentElement.lang).toBe("en");
   expect(screen.getByRole("heading", { name: "Accounts" })).toBeVisible();
   expect(screen.getByText(/sign-in is not available/i)).toBeVisible();

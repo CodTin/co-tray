@@ -1,17 +1,15 @@
 import { Button } from "@co-tray/ui";
 import { APP_NAME } from "@co-tray/utils";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 import { AccountIllustration } from "./AccountIllustration.tsx";
 import { hasDesktopHost } from "./lib/electrobun.ts";
 import { Overview } from "./Overview.tsx";
-import type { Detail } from "./Overview.tsx";
 import { Settings } from "./Settings.tsx";
 import { shellCopy } from "./shellCopy.ts";
+import { pages, useNavigation } from "./useNavigation.ts";
+import type { Page } from "./useNavigation.ts";
 import { usePreferences } from "./usePreferences.ts";
-
-const pages = ["Overview", "Accounts", "Runtimes", "Usage", "Alerts", "Settings"] as const;
-type Page = (typeof pages)[number];
 
 const iconPaths = {
   Overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -41,8 +39,8 @@ function PageIcon({ page }: { page: Page }) {
 }
 
 export function App() {
-  const [destination, setPage] = useState<Page | Detail>("Overview");
-  const page = typeof destination === "string" ? destination : destination.page;
+  const navigation = useNavigation();
+  const { page, navigate } = navigation;
   const settings = usePreferences();
   const { locale } = settings;
   const copy = shellCopy[locale];
@@ -50,7 +48,7 @@ export function App() {
   const accountsButton = useRef<HTMLButtonElement>(null);
 
   function openAccounts() {
-    setPage("Accounts");
+    navigate("Accounts");
     accountsButton.current?.focus();
   }
 
@@ -81,7 +79,7 @@ export function App() {
             ref={name === "Accounts" ? accountsButton : undefined}
             type="button"
             aria-current={name === page ? "page" : undefined}
-            onClick={() => setPage(name)}
+            onClick={() => navigate(name)}
             className="text-muted hover:bg-line aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium last:mt-auto aria-[current=page]:font-bold"
           >
             <PageIcon page={name} />
@@ -103,7 +101,7 @@ export function App() {
             </p>
           )}
         </header>
-        <Overview locale={locale} destination={destination} navigate={setPage}>
+        <Overview locale={locale} navigation={navigation}>
           {!empty ? (
             <Settings {...settings} />
           ) : (

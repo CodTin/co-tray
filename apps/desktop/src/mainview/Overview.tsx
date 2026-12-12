@@ -1,14 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { AccountSummary, Observation, SummaryItem } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
-import { getElectrobunClient, hasDesktopHost } from "./lib/electrobun.ts";
+import { sourceId } from "./useNavigation.ts";
+import type { Detail, Navigation } from "./useNavigation.ts";
+import { useOverview } from "./useOverview.ts";
 
 const copy = {
   en: {
     back: "Back to overview",
     missing: "is no longer listed in the latest overview.",
+    unconfirmed: "cannot be confirmed from the available results.",
     loadingOverview: "Loading overview…",
     unavailableOverview: "Overview unavailable",
     loading: "Loading…",
@@ -19,6 +21,12 @@ const copy = {
     partial: "Partial coverage",
     balance: "Compute unit balance",
     runtimes: "Active runtimes",
+    basic: "Basic monitoring: ",
+    enhanced: "Enhanced monitoring: ",
+    connected: "Connected",
+    interrupted: "Interrupted",
+    disabled: "Not enabled",
+    unknown: "Unknown",
     alerts: "Alerts",
     noRuntimes: "No active runtimes",
     noAlerts: "No alerts",
@@ -26,6 +34,7 @@ const copy = {
   "zh-CN": {
     back: "返回总览",
     missing: "已不在最新总览中。",
+    unconfirmed: "暂时无法确认，请等待完整的最新结果。",
     loadingOverview: "正在加载总览…",
     unavailableOverview: "总览暂不可用",
     loading: "加载中…",
@@ -36,49 +45,17 @@ const copy = {
     partial: "部分覆盖",
     balance: "计算单元余额",
     runtimes: "活跃运行时",
+    basic: "基础监控：",
+    enhanced: "增强监控：",
+    connected: "正常",
+    interrupted: "中断",
+    disabled: "未启用",
+    unknown: "未知",
     alerts: "告警",
     noRuntimes: "没有活跃运行时",
     noAlerts: "暂无告警",
   },
 };
-
-function useOverview() {
-  const [summary, setSummary] = useState<
-    "loadingOverview" | "unavailableOverview" | Array<AccountSummary>
-  >(hasDesktopHost() ? "loadingOverview" : []);
-  useEffect(() => {
-    let active = true;
-    let updated = false;
-    let unsubscribe: (() => void) | undefined;
-    async function load() {
-      const client = await getElectrobunClient();
-      if (!client || !active) {
-        return;
-      }
-      // Each push replaces the full snapshot, including any pending initial read.
-      function update(accounts: Array<AccountSummary>) {
-        updated = true;
-        setSummary(accounts);
-      }
-      client.addMessageListener("overviewChanged", update);
-      unsubscribe = () => client.removeMessageListener("overviewChanged", update);
-      const accounts = await client.request.getOverview();
-      if (active && !updated) {
-        setSummary(accounts);
-      }
-    }
-    void load().catch(() => {
-      if (active && !updated) {
-        setSummary("unavailableOverview");
-      }
-    });
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, []);
-  return summary;
-}
 
 function Metric<T>({
   locale,
@@ -99,8 +76,6 @@ function Metric<T>({
       <dd className="mt-1 font-medium">
         {!("value" in observation) ? (
           text[observation.state]
-        ) : lastSuccess && Number.isNaN(lastSuccess.getTime()) ? (
-          text.unavailable
         ) : (
           <>
             {children(observation.value)}
@@ -120,21 +95,9 @@ function Metric<T>({
   );
 }
 
-export type Detail = { accountId: string; accountLabel: string } & (
-  | { page: "Accounts" }
-  | { page: "Runtimes" | "Alerts"; item: SummaryItem }
-);
-
-function sourceId(detail: Detail) {
-  return [detail.page, detail.accountId, detail.page === "Accounts" ? "" : detail.item.id]
-    .map(encodeURIComponent)
-    .join(":");
-}
-
 type OverviewProps = {
   locale: Locale;
-  destination: string | Detail;
-  navigate: (destination: "Overview" | Detail) => void;
+  navigation: Navigation;
   children: ReactNode;
 };
 
@@ -143,11 +106,10 @@ const linkStyle = "text-accent cursor-pointer rounded-sm text-left underline und
 function AccountCard({
   account,
   locale,
-  destination,
-  navigate,
+  navigation,
 }: Omit<OverviewProps, "children"> & { account: AccountSummary }) {
   const text = copy[locale];
-  const page = typeof destination === "string" ? destination : destination.page;
+  const { page, detail, navigate } = navigation;
   const context = { accountId: account.id, accountLabel: account.label };
   function link(target: Detail, label: string) {
     return page === "Overview" ? (
@@ -164,15 +126,17 @@ function AccountCard({
     );
   }
 
-  function entries(section: "Runtimes" | "Alerts") {
+  function entries<T extends SummaryItem>(
+    section: "Runtimes" | "Alerts",
+    observation: Observation<Array<T>>,
+    title: string,
+    empty: string,
+    connections?: (item: T) => ReactNode,
+  ) {
     if (page !== "Overview" && page !== section) {
       return null;
     }
-    const isRuntime = section === "Runtimes";
-    const observation = isRuntime ? account.runtimes : account.alerts;
-    const target =
-      typeof destination !== "string" && "item" in destination ? destination.item : null;
-    const title = isRuntime ? text.runtimes : text.alerts;
+    const target = detail && "item" in detail ? detail.item : null;
     return (
       <Metric
         locale={locale}
@@ -188,21 +152,23 @@ function AccountCard({
         observation={observation}
       >
         {(items) => {
-          if (target) {
-            const selected = items.find((item) => item.id === target.id);
+          const visible = target ? items.filter((item) => item.id === target.id) : items;
+          if (!visible.length && target) {
+            const confirmed = observation.state === "current" && !observation.partial;
             return (
-              selected?.label ?? (
-                <p role="status">
-                  {target.label} {text.missing}
-                </p>
-              )
+              <p role="status">
+                {target.label} {confirmed ? text.missing : text.unconfirmed}
+              </p>
             );
           }
-          if (items.length === 0 && !("partial" in observation && observation.partial)) {
-            return isRuntime ? text.noRuntimes : text.noAlerts;
+          if (!visible.length && !("partial" in observation && observation.partial)) {
+            return empty;
           }
-          return items.map((item) => (
-            <p key={item.id}>{link({ ...context, page: section, item }, item.label)}</p>
+          return visible.map((item) => (
+            <div key={item.id}>
+              <p>{link({ ...context, page: section, item }, item.label)}</p>
+              {connections?.(item)}
+            </div>
           ));
         }}
       </Metric>
@@ -220,34 +186,28 @@ function AccountCard({
             {(value) => <p>{value} CU</p>}
           </Metric>
         )}
-        {entries("Runtimes")}
-        {entries("Alerts")}
+        {entries("Runtimes", account.runtimes, text.runtimes, text.noRuntimes, (runtime) => (
+          <div className="text-muted text-sm">
+            <p>
+              {text.basic}
+              {text[runtime.basic ?? "unknown"]}
+            </p>
+            <p>
+              {text.enhanced}
+              {text[runtime.enhanced ?? "unknown"]}
+            </p>
+          </div>
+        ))}
+        {entries("Alerts", account.alerts, text.alerts, text.noAlerts)}
       </dl>
     </section>
   );
 }
 
-export function Overview({ locale, destination, navigate, children }: OverviewProps) {
+export function Overview({ locale, navigation, children }: OverviewProps) {
   const summary = useOverview();
   const text = copy[locale];
-  const detail = typeof destination === "string" ? null : destination;
-  const page = typeof destination === "string" ? destination : destination.page;
-  const back = useRef<HTMLButtonElement>(null);
-  const previous = useRef<Detail | null>(null);
-  useLayoutEffect(() => {
-    if (detail) {
-      back.current?.focus();
-    } else if (page === "Overview" && previous.current) {
-      const source = document.getElementById(sourceId(previous.current));
-      const account = document.getElementById(sourceId({ ...previous.current, page: "Accounts" }));
-      (
-        source ??
-        account ??
-        document.querySelector<HTMLElement>('nav [aria-current="page"]')
-      )?.focus();
-    }
-    previous.current = detail;
-  }, [page, detail]);
+  const { page, detail, back, navigate } = navigation;
   if (page === "Usage" || page === "Settings") {
     return children;
   }
@@ -263,9 +223,11 @@ export function Overview({ locale, destination, navigate, children }: OverviewPr
   }
 
   const accounts = detail ? summary.filter((account) => account.id === detail.accountId) : summary;
-  const partial = accounts.some(({ balance, runtimes, alerts }) =>
-    [balance, runtimes, alerts].some((metric) => metric.state !== "current" || metric.partial),
-  );
+  const metrics = accounts.flatMap(({ balance, runtimes, alerts }) => [balance, runtimes, alerts]);
+  const observed = metrics.filter((metric) => "value" in metric);
+  const partial =
+    observed.length > 0 &&
+    (observed.length < metrics.length || observed.some((metric) => metric.partial));
   return (
     <div className="space-y-4 p-7 wrap-anywhere">
       {detail && (
@@ -284,13 +246,7 @@ export function Overview({ locale, destination, navigate, children }: OverviewPr
         </p>
       )}
       {accounts.map((account) => (
-        <AccountCard
-          key={account.id}
-          account={account}
-          locale={locale}
-          destination={destination}
-          navigate={navigate}
-        />
+        <AccountCard key={account.id} account={account} locale={locale} navigation={navigation} />
       ))}
     </div>
   );

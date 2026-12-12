@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { AccountSummary } from "../shared/overview.ts";
 import { App } from "./App.tsx";
-import { Overview } from "./Overview.tsx";
 import { desktop } from "./test/desktop.ts";
 
 function publish(accounts: Array<AccountSummary>) {
@@ -85,6 +84,52 @@ describe("desktop overview", () => {
     expect(account().getByRole("button", { name: label })).toHaveFocus();
   });
 
+  it("shows each runtime's monitoring connections independently of list freshness", async () => {
+    desktop([
+      {
+        ...lab,
+        runtimes: {
+          state: "current",
+          value: [
+            { id: "1", label: "A100", basic: "connected", enhanced: "interrupted" },
+            { id: "2", label: "T4", enhanced: "disabled" },
+          ],
+        },
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+    const runtime = await screen.findByRole("button", { name: "A100" });
+    expect(screen.getByText("Basic monitoring: Connected")).toBeVisible();
+    expect(screen.getByText("Enhanced monitoring: Interrupted")).toBeVisible();
+    expect(screen.getByText("Basic monitoring: Unknown")).toBeVisible();
+    expect(screen.getByText("Enhanced monitoring: Not enabled")).toBeVisible();
+    await user.click(runtime);
+    expect(screen.getByText("Basic monitoring: Connected")).toBeVisible();
+    expect(screen.getByText("Enhanced monitoring: Interrupted")).toBeVisible();
+    expect(screen.queryByText(/Not enabled/)).not.toBeInTheDocument();
+  });
+
+  it.each(["runtimes", "alerts"] as const)(
+    "only confirms a missing target with complete, current %s",
+    async (section) => {
+      const item = { id: "1", label: "GPU" };
+      desktop([{ ...lab, [section]: { state: "current", value: [item] } }]);
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: "GPU" }));
+      publish([{ ...lab, [section]: { state: "current", value: [], partial: true } }]);
+      expect(screen.getByRole("status")).toHaveTextContent(/GPU.*cannot be confirmed/i);
+      publish([
+        { ...lab, [section]: { state: "stale", value: [], lastSuccess: "2026-05-10T09:00:00Z" } },
+      ]);
+      expect(screen.getByRole("status")).toHaveTextContent(/GPU.*cannot be confirmed/i);
+      expect(screen.getByText("2026-05-10 09:00:00 UTC")).toBeVisible();
+      publish([{ ...lab, [section]: { state: "current", value: [] } }]);
+      expect(screen.getByRole("status")).toHaveTextContent(/GPU.*no longer listed/i);
+    },
+  );
+
   it("keeps a missing runtime scoped to its original account through live updates", async () => {
     const runtime = { id: "1", label: "A100" };
     desktop([{ ...lab, runtimes: { state: "current", value: [runtime] } }]);
@@ -98,6 +143,35 @@ describe("desktop overview", () => {
     expect(screen.getByRole("button", { name: "Lab" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "T4" })).toBeVisible();
   });
+
+  it.each(["runtimes", "alerts"] as const)(
+    "keeps the selected name but rejects undated stale %s",
+    async (section) => {
+      const account: AccountSummary = { ...lab, alerts: { state: "current", value: [] } };
+      desktop([
+        { ...account, [section]: { state: "current", value: [{ id: "1", label: "GPU" }] } },
+      ]);
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: "GPU" }));
+      publish([
+        {
+          ...account,
+          [section]: {
+            state: "stale",
+            lastSuccess: "invalid",
+            value: [{ id: "1", label: "Old name" }],
+          },
+        },
+      ]);
+      expect(screen.getByText("GPU")).toBeVisible();
+      expect(screen.getByText("Unavailable")).toBeVisible();
+      expect(screen.queryByText(/Old name|no longer listed/i)).not.toBeInTheDocument();
+      await user.keyboard("{Enter}");
+      expect(screen.getByText("Partial coverage")).toBeVisible();
+      expect(screen.queryByText("Old name")).not.toBeInTheDocument();
+    },
+  );
 
   it("retains the selected alert when monitoring becomes unavailable and recovers", async () => {
     desktop([{ ...lab, alerts: { state: "current", value: [{ id: "a", label: "GPU" }] } }]);
@@ -126,24 +200,48 @@ describe("desktop overview", () => {
     expect(screen.getByRole("button", { name: "Overview" })).toHaveFocus();
   });
 
+  it("distinguishes complete stale coverage, no observations and partial coverage", async () => {
+    const complete: AccountSummary = {
+      ...lab,
+      alerts: { state: "stale", value: [], lastSuccess: "2026-05-10T09:00:00Z" },
+    };
+    const pending: AccountSummary = {
+      ...lab,
+      id: "team",
+      label: "Team",
+      balance: { state: "unavailable" },
+      runtimes: { state: "loading" },
+    };
+    desktop([complete]);
+    render(<App />);
+    expect(await screen.findByText("2026-05-10 09:00:00 UTC")).toBeVisible();
+    expect(screen.queryByText("Partial coverage")).not.toBeInTheDocument();
+    publish([pending]);
+    expect(screen.getByText("Loading…")).toBeVisible();
+    expect(screen.queryByText("Partial coverage")).not.toBeInTheDocument();
+    publish([complete, pending]);
+    expect(screen.getByText("Partial coverage")).toBeVisible();
+    publish([{ ...complete, runtimes: { state: "current", value: [], partial: true } }]);
+    expect(screen.getByText("Partial coverage")).toBeVisible();
+  });
+
   it("labels each stale observation with its own last success and never reports partial lists as empty", async () => {
-    desktop([
-      {
-        ...lab,
-        balance: { state: "stale", value: 18.5, lastSuccess: "2026-02-10T13:30:00Z" },
-        runtimes: { state: "current", value: [], partial: true },
-        alerts: {
-          state: "stale",
-          value: [{ id: "idle", label: "GPU" }],
-          lastSuccess: "2026-02-09T11:20:00Z",
+    desktop(
+      [
+        {
+          ...lab,
+          balance: { state: "stale", value: 18.5, lastSuccess: "2026-02-10T13:30:00Z" },
+          runtimes: { state: "current", value: [], partial: true },
+          alerts: {
+            state: "stale",
+            value: [{ id: "idle", label: "GPU" }],
+            lastSuccess: "2026-02-09T11:20:00Z",
+          },
         },
-      },
-    ]);
-    render(
-      <Overview locale="zh-CN" destination="Overview" navigate={vi.fn()}>
-        未接入
-      </Overview>,
+      ],
+      { language: "zh-CN", appearance: "system" },
     );
+    render(<App />);
 
     expect(await screen.findByText("18.5 CU")).toBeVisible();
     expect(screen.getByText("GPU")).toBeVisible();

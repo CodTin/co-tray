@@ -4,6 +4,9 @@ export type ObservedRuntime = {
   variant: string | null;
   shape: string | null;
   observedMs: number;
+  /** Present only for a retained row not seen in the latest list. */
+  lastSeenAt?: string;
+  pendingConfirmation?: true;
 };
 
 export type RuntimeObservation =

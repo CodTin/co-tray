@@ -10,6 +10,8 @@ const copy = {
     refresh: "Refresh runtimes",
     idle: "Not checked yet",
     partial: "Partial results only",
+    pending: "End pending confirmation",
+    lastSeen: "Last seen:",
     runtime: "Runtime",
     accelerator: "Accelerator: ",
     variant: "Type: ",
@@ -28,6 +30,8 @@ const copy = {
     refresh: "刷新运行时",
     idle: "尚未查询",
     partial: "仅显示部分结果",
+    pending: "结束待确认",
+    lastSeen: "最后出现：",
     runtime: "运行时",
     accelerator: "加速器：",
     variant: "类型：",
@@ -44,6 +48,10 @@ const copy = {
   },
 };
 
+function Timestamp({ value }: { value: string }) {
+  return <time dateTime={value}>{value.slice(0, 19).replace("T", " ")} UTC</time>;
+}
+
 function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
@@ -55,33 +63,35 @@ type Result = Extract<RuntimeObservation, { observedAt: string }>;
 
 export function Runtimes({ account, locale }: { account: AccountSummary; locale: Locale }) {
   const text = copy[locale];
-  const [result, setResult] = useState<Result | "idle" | "loading" | "failed" | "unauthorized">(
+  const [result, setResult] = useState<Result>();
+  const [status, setStatus] = useState<"idle" | "loading" | "failed" | "unauthorized" | undefined>(
     "idle",
   );
   const [lastSuccess, setLastSuccess] = useState<string>();
 
   async function refresh() {
-    setResult("loading");
+    setStatus("loading");
     try {
       const client = await getElectrobunClient();
       const response = await client?.request.refreshRuntimes(account.id, {
         maxRequestTime: 10_000,
       });
       if (response?.state === "unauthorized") {
-        setResult("unauthorized");
+        setStatus("unauthorized");
       } else if (response && "runtimes" in response && response.accountId === account.id) {
         setResult(response);
-        if (response.state === "complete" || response.runtimes.length) {
+        setStatus(undefined);
+        if (response.state === "complete" || response.runtimes.some((row) => !row.lastSeenAt)) {
           setLastSuccess(response.observedAt);
         }
       } else {
-        setResult("failed");
+        setStatus("failed");
       }
     } catch {
-      setResult("failed");
+      setStatus("failed");
     }
   }
-  if (account.authorization !== "connected" || result === "unauthorized") {
+  if (account.authorization !== "connected" || status === "unauthorized") {
     return (
       <p role="status" className="text-muted mt-3 text-sm">
         {text.unauthorized}
@@ -92,23 +102,28 @@ export function Runtimes({ account, locale }: { account: AccountSummary; locale:
     <div className="mt-3 space-y-3 text-sm">
       <button
         type="button"
-        disabled={result === "loading"}
+        disabled={status === "loading"}
         onClick={refresh}
         className="bg-action hover:bg-accent-hover cursor-pointer rounded-lg px-3 py-2 font-medium text-white disabled:opacity-60"
       >
         {text.refresh}
       </button>
       <div role="status" className="space-y-2">
-        {typeof result === "string" ? (
-          text[result]
-        ) : (
+        {status && <p>{text[status]}</p>}
+        {result && (
           <>
-            {result.state === "partial" && <p>{text.partial}</p>}
+            {!status && result.state === "partial" && <p>{text.partial}</p>}
             {result.runtimes.map((runtime) => (
               <div key={runtime.id} className="border-line border-t pt-3">
                 <h3 className="font-semibold">
                   {text.runtime} {runtime.id.slice(0, 8)}
                 </h3>
+                {runtime.pendingConfirmation && <p className="font-medium">{text.pending}</p>}
+                {runtime.lastSeenAt && (
+                  <p className="text-muted">
+                    {text.lastSeen} <Timestamp value={runtime.lastSeenAt} />
+                  </p>
+                )}
                 <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
                   <p>
                     {text.accelerator}
@@ -133,13 +148,14 @@ export function Runtimes({ account, locale }: { account: AccountSummary; locale:
                 </div>
               </div>
             ))}
-            {result.state === "complete" && !result.runtimes.length && <p>{text.empty}</p>}
+            {!status && result.state === "complete" && !result.runtimes.length && (
+              <p>{text.empty}</p>
+            )}
           </>
         )}
         {lastSuccess && (
           <p className="text-muted">
-            {text.observedAt}{" "}
-            <time dateTime={lastSuccess}>{lastSuccess.slice(0, 19).replace("T", " ")} UTC</time>
+            {text.observedAt} <Timestamp value={lastSuccess} />
           </p>
         )}
       </div>

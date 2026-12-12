@@ -17,7 +17,6 @@ function hardware(value: unknown, allowed: Array<string>, prefix = "") {
 function observe(
   body: unknown,
   attempt: { accountId: string; sequence: number },
-  firstSeen: Map<string, number>,
 ): RuntimeObservation {
   if (!record(body) || !("runtimes" in body) || !Array.isArray(body.runtimes)) {
     return { ...attempt, state: "failed" };
@@ -52,14 +51,12 @@ function observe(
     ) {
       partial = true;
     }
-    const start = firstSeen.get(id) ?? now;
-    firstSeen.set(id, start);
     sightings.set(id, {
       id,
       accelerator: hardware(accelerator, ["T4", "L4", "A100", "H100"]),
       variant: hardware(variant, ["CPU", "GPU", "TPU"], "VARIANT_"),
       shape: hardware(shape, ["STANDARD", "HIGH_RAM"], "SHAPE_"),
-      observedMs: Math.max(0, now - start),
+      observedMs: 0,
     });
   }
   if (items.length && !sightings.size) {
@@ -73,27 +70,91 @@ function observe(
   };
 }
 
+export type RuntimeEnded = {
+  accountId: string;
+  runtimeId: string;
+  lifecycleId: string;
+  confirmedAt: string;
+};
+
+export function runtimeTracker(accountId: string, runtimeEnded?: (event: RuntimeEnded) => void) {
+  const active = new Map<
+    string,
+    { lifecycleId: string; firstSeen: number; lastSeenAt: string; runtime: ObservedRuntime }
+  >();
+  let lastSequence = 0;
+  // A failed or partial read interrupts the streak without hiding pending rows.
+  let previousComplete = false;
+  return (result: Exclude<RuntimeObservation, { state: "unauthorized" }>): RuntimeObservation => {
+    if (result.state === "superseded") {
+      return result;
+    }
+    if (result.accountId !== accountId || result.sequence <= lastSequence) {
+      return { state: "superseded", accountId, sequence: result.sequence };
+    }
+    lastSequence = result.sequence;
+    const consecutive = previousComplete && result.state === "complete";
+    previousComplete = result.state === "complete";
+    if (!("runtimes" in result)) {
+      return result;
+    }
+    const now = Date.parse(result.observedAt);
+    const seen = new Set(result.runtimes.map(({ id }) => id));
+    for (const sighting of result.runtimes) {
+      const { firstSeen, lifecycleId } = active.get(sighting.id) ?? {
+        firstSeen: now,
+        lifecycleId: crypto.randomUUID(),
+      };
+      const runtime = { ...sighting, observedMs: Math.max(0, now - firstSeen) };
+      active.set(sighting.id, { firstSeen, lifecycleId, lastSeenAt: result.observedAt, runtime });
+    }
+    if (result.state === "complete") {
+      for (const [id, entry] of active) {
+        if (seen.has(id)) {
+          continue;
+        }
+        if (consecutive && entry.runtime.pendingConfirmation) {
+          active.delete(id);
+          runtimeEnded?.({
+            accountId: result.accountId,
+            runtimeId: id,
+            lifecycleId: entry.lifecycleId,
+            confirmedAt: result.observedAt,
+          });
+        } else {
+          entry.runtime = { ...entry.runtime, pendingConfirmation: true };
+        }
+      }
+    }
+    const runtimes = Array.from(active.values(), ({ runtime, lastSeenAt }) =>
+      seen.has(runtime.id) ? runtime : { ...runtime, lastSeenAt },
+    );
+    return { ...result, runtimes };
+  };
+}
+
 export function runtimeReader(accountId: string, token: string, host: OAuthHost) {
   let sequence = 0;
-  const firstSeen = new Map<string, number>();
   return async (): Promise<RuntimeObservation> => {
     const attempt = { accountId, sequence: ++sequence };
     try {
       const response = await host.send(
         new Request(listUrl, {
           redirect: "error",
-          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${token}`, "Cache-Control": "no-cache, no-store" },
           signal: AbortSignal.timeout(8000),
         }),
       );
-      const body: unknown = response.status === 200 ? await response.json() : null;
+      const fresh = response.status === 200 && !response.headers.has("Age");
+      const body: unknown = fresh ? await response.json() : null;
       if (sequence !== attempt.sequence) {
         return { ...attempt, state: "superseded" };
       }
       if (response.status === 401) {
         return { state: "unauthorized" };
       }
-      return observe(body, attempt, firstSeen);
+      return observe(body, attempt);
     } catch {
       return { ...attempt, state: sequence === attempt.sequence ? "failed" : "superseded" };
     }

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Authorization } from "../shared/accounts.ts";
 import type { AccountSummary } from "../shared/overview.ts";
 import { accountRequests, desktopClient } from "./accounts.ts";
+import type { RuntimeEnded } from "./runtimes.ts";
 
 const scope = "https://www.googleapis.com/auth/colaboratory.readonly";
 const client = { id: "desktop.apps.googleusercontent.com", secret: "mock-client-secret" };
@@ -46,7 +47,11 @@ function fixture(configured = true, timeoutMs?: number) {
   const updates: Array<Array<AccountSummary>> = [];
   const vault = new Map<string, string>();
   const calls: Array<Request> = [];
+  const ended: Array<RuntimeEnded> = [];
   const host = {
+    runtimeEnded(event: RuntimeEnded) {
+      ended.push(event);
+    },
     timeoutMs,
     client: configured ? client : undefined,
     open(url: string) {
@@ -96,6 +101,7 @@ function fixture(configured = true, timeoutMs?: number) {
   const requests = accountRequests(path, host);
   return {
     requests,
+    ended,
     path,
     updates,
     get browser() {
@@ -210,7 +216,22 @@ test("keeps usable sightings from incomplete lists without claiming empty or lea
   for (const body of [{}, null, { runtimes: null }, { runtimes: [{ name: " " }, {}] }]) {
     expect((await read(body)).state).toBe("failed");
   }
-  expect(await read({ runtimes: [] })).toMatchObject({ state: "complete", runtimes: [] });
+  const missing = await read({ runtimes: [] });
+  expect(missing).toMatchObject({ state: "complete" });
+  if (!("runtimes" in missing)) {
+    throw new Error("Missing list");
+  }
+  expect(missing.runtimes).toHaveLength(3);
+  expect(missing.runtimes.every((runtime) => runtime.pendingConfirmation !== undefined)).toBe(true);
+  const returned = await read({ runtimes: [item] });
+  expect(returned).toMatchObject({ state: "complete", runtimes: [{ id: result.runtimes[0].id }] });
+  if (!("runtimes" in returned)) {
+    throw new Error("Missing list");
+  }
+  expect(returned.runtimes[0].pendingConfirmation).toBeUndefined();
+  expect(await read({ runtimes: [] })).toMatchObject({
+    runtimes: [{ id: result.runtimes[0].id, pendingConfirmation: true }],
+  });
 });
 
 test("orders observations by request, discards late lists and measures only the observed interval", async () => {
@@ -286,6 +307,88 @@ test("isolates identical runtime names and rejected sessions across accounts", a
   ]);
 });
 
+test("confirms one end per lifecycle, isolated by account even when a name is reassigned", async () => {
+  using app = fixture();
+  for (let i = 0; i < 2; i++) {
+    await fetch(await app.start());
+    expect(await app.finished.promise).toBe("connected");
+  }
+  const [{ id: a }, { id: b }] = app.requests.getOverview();
+  async function list(id: string, present: boolean) {
+    app.host.send = async () => Response.json({ runtimes: present ? [{ name: "same" }] : [] });
+    const result = await app.requests.refreshRuntimes(id);
+    if (result.state !== "complete") {
+      throw new Error("Missing list");
+    }
+    return result;
+  }
+  const first = await list(a, true);
+  const other = await list(b, true);
+  const pending = await list(a, false);
+  expect(pending.runtimes).toMatchObject([
+    {
+      ...first.runtimes[0],
+      pendingConfirmation: true,
+      lastSeenAt: first.observedAt,
+    },
+  ]);
+  await list(b, false);
+  expect(app.ended).toEqual([]);
+  const confirmed = await list(a, false);
+  expect(confirmed.runtimes).toEqual([]);
+  await list(a, false);
+  expect(app.ended).toEqual([
+    {
+      accountId: a,
+      runtimeId: first.runtimes[0].id,
+      lifecycleId: expect.any(String),
+      confirmedAt: confirmed.observedAt,
+    },
+  ]);
+  expect((await list(b, true)).runtimes[0].id).toBe(other.runtimes[0].id);
+  await Bun.sleep(5);
+  const reassigned = await list(a, true);
+  expect(reassigned.runtimes[0].observedMs).toBe(0);
+  expect(reassigned.runtimes[0].pendingConfirmation).toBeUndefined();
+  await list(a, false);
+  expect(app.ended).toHaveLength(1);
+  await list(a, false);
+  expect(app.ended).toHaveLength(2);
+  expect(app.ended[1].lifecycleId).not.toBe(app.ended[0].lifecycleId);
+  expect(app.requests).not.toHaveProperty("runtimeEnded");
+});
+
+test("a cached list, interruption or incomplete read cannot confirm a pending end", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [{ id }] = app.requests.getOverview();
+  async function read(response = Response.json({ runtimes: [] })) {
+    app.host.send = async () => response;
+    return app.requests.refreshRuntimes(id);
+  }
+  await read(Response.json({ runtimes: [{ name: "private" }] }));
+  await read();
+  for (const interruption of [
+    Response.json({ runtimes: [] }, { headers: { Age: "15" } }),
+    new Response(null, { status: 304 }),
+    new Response(null, { status: 503 }),
+    Response.json({ runtimes: [], nextPageToken: "more" }),
+    Response.json({ runtimes: [null] }),
+  ]) {
+    expect((await read(interruption)).state).not.toBe("complete");
+    expect(await read()).toMatchObject({ runtimes: [{ pendingConfirmation: true }] });
+    expect(app.ended).toEqual([]);
+  }
+  app.host.send = async () => {
+    throw new Error("offline");
+  };
+  expect((await app.requests.refreshRuntimes(id)).state).toBe("failed");
+  expect(await read()).toMatchObject({ runtimes: [{ pendingConfirmation: true }] });
+  expect(await read(new Response(null, { status: 401 }))).toEqual({ state: "unauthorized" });
+  expect(app.ended).toEqual([]);
+});
+
 test("desktop authorization needs both settings for its own Google client and macOS storage", () => {
   const settings = {
     CO_TRAY_GOOGLE_CLIENT_ID: client.id,
@@ -320,12 +423,19 @@ test("an open desktop stops claiming a connection when the short-lived grant exp
   await fetch(await app.start());
   expect(await app.finished.promise).toBe("connected");
   const [{ id }] = app.requests.getOverview();
+  app.host.send = async () => Response.json({ runtimes: [{ name: "private" }] });
+  await app.requests.refreshRuntimes(id);
+  app.host.send = async () => Response.json({ runtimes: [] });
+  expect(await app.requests.refreshRuntimes(id)).toMatchObject({
+    runtimes: [{ pendingConfirmation: true }],
+  });
   const pending = Promise.withResolvers<Response>();
   app.host.send = () => pending.promise;
   const refresh = app.requests.refreshRuntimes(id);
   await Bun.sleep(1100);
   pending.resolve(Response.json({ runtimes: [] }));
   expect(await refresh).toEqual({ state: "unauthorized" });
+  expect(app.ended).toEqual([]);
   expect(await app.requests.refreshRuntimes(id)).toEqual({ state: "unauthorized" });
   expect(app.updates.at(-1)?.[0].authorization).toBe("unverified");
   expect(app.requests.getAuthorization()).toBe("ready");

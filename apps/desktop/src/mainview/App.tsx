@@ -3,6 +3,7 @@ import { APP_NAME } from "@co-tray/utils";
 import { useRef } from "react";
 
 import { AccountIllustration } from "./AccountIllustration.tsx";
+import { BalanceSource } from "./BalanceSource.tsx";
 import { hasDesktopHost } from "./lib/electrobun.ts";
 import { Overview } from "./Overview.tsx";
 import { Settings } from "./Settings.tsx";
@@ -119,6 +120,7 @@ export function App() {
               <p className="text-muted mt-2 max-w-sm text-[15px] leading-6 text-pretty">
                 {empty.description}
               </p>
+              {page === "Usage" && <BalanceSource locale={locale} />}
               {page === "Overview" && (
                 <Button
                   onClick={openAccounts}

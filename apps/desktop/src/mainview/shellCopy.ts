@@ -26,7 +26,7 @@ export const shellCopy = {
       },
       Usage: {
         title: "No compute unit history available",
-        description: "Balance history will appear here once monitoring starts.",
+        description: "An unavailable balance does not interrupt runtime monitoring.",
       },
       Alerts: {
         title: "Alert monitoring is not connected",
@@ -61,7 +61,7 @@ export const shellCopy = {
       },
       Usage: {
         title: "暂无计算单元余额历史",
-        description: "开始监控后，余额历史将显示在这里。",
+        description: "余额不可用不影响运行时监控。",
       },
       Alerts: {
         title: "尚未接入告警监控",

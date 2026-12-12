@@ -4,6 +4,7 @@ import { APP_NAME } from "@co-tray/utils";
 import { BrowserView, BrowserWindow, BuildConfig, Utils } from "electrobun/bun";
 
 import type { DesktopRPC } from "../shared/rpc.ts";
+import { balanceSourceRequests } from "./balanceSource.ts";
 import { preferenceRequests } from "./preferences.ts";
 
 const DEV_SERVER_URL = "http://localhost:5174";
@@ -30,6 +31,7 @@ async function resolveMainViewUrl(): Promise<string> {
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
+      ...balanceSourceRequests(),
       ...preferenceRequests(join(Utils.paths.userData, "desktop.sqlite")),
       getOverview: () => [],
     },

@@ -3,12 +3,25 @@ import { useEffect, useState } from "react";
 import type { AccountSummary } from "../shared/overview.ts";
 import type { Locale } from "../shared/preferences.ts";
 import { balanceIntervalMs } from "../shared/usage.ts";
-import type { BalanceHistory } from "../shared/usage.ts";
+import type { BalanceHistory, BalanceSummary } from "../shared/usage.ts";
 import { BalanceSource } from "./BalanceSource.tsx";
 import { getElectrobunClient } from "./lib/electrobun.ts";
 
 const copy = {
   en: {
+    summary: "Combined balance",
+    comparison: "Balance comparison",
+    coverage: "Accounts included",
+    notice: "Balances cannot be shared across accounts.",
+    summaryLoading: "Loading combined balance…",
+    summaryFailed: "Could not read the combined balance.",
+    status: "Inclusion",
+    reasons: {
+      current: "Included",
+      stale: "Excluded: stale",
+      unobserved: "Excluded: never observed",
+      duplicate: "Excluded: duplicate account",
+    },
     older: "Older",
     newer: "Newer",
     account: "Account",
@@ -24,6 +37,19 @@ const copy = {
     balance: "Balance",
   },
   "zh-CN": {
+    summary: "汇总余额",
+    comparison: "余额比较",
+    coverage: "计入账号数",
+    notice: "账号之间不能共享额度。",
+    summaryLoading: "正在加载汇总余额…",
+    summaryFailed: "无法读取汇总余额。",
+    status: "计入情况",
+    reasons: {
+      current: "已计入",
+      stale: "未计入：已过期",
+      unobserved: "未计入：从未观测",
+      duplicate: "未计入：重复账号",
+    },
     older: "更早",
     newer: "更新",
     account: "账号",
@@ -43,6 +69,87 @@ const copy = {
 function ObservationTime({ at }: { at: number }) {
   const iso = new Date(at).toISOString();
   return <time dateTime={iso}>{iso.replace("T", " ").replace("Z", " UTC")}</time>;
+}
+
+type UsageProps = { accounts: Array<AccountSummary>; locale: Locale };
+
+function Comparison({ accounts, locale }: UsageProps) {
+  const text = copy[locale];
+  const [result, setResult] = useState<BalanceSummary | "summaryLoading" | "summaryFailed">(
+    "summaryLoading",
+  );
+  useEffect(() => {
+    let active = true;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      setResult("summaryLoading");
+      try {
+        const client = await getElectrobunClient();
+        const summary = await client?.request.getBalanceSummary();
+        if (!active) {
+          return;
+        }
+        setResult(summary ?? "summaryFailed");
+        if (summary && summary.expiresAt !== null) {
+          expiry = setTimeout(() => void load(), summary.expiresAt - Date.now());
+        }
+      } catch {
+        if (active) {
+          setResult("summaryFailed");
+        }
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+      clearTimeout(expiry);
+    };
+  }, [accounts]);
+  if (typeof result === "string") {
+    return <p>{text[result]}</p>;
+  }
+  const labels = new Map(accounts.map(({ id, label }) => [id, label]));
+  return (
+    <section aria-labelledby="combined-balance" className="space-y-3">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <h2 id="combined-balance" className="text-lg font-semibold">
+          {text.summary}
+        </h2>
+        <strong className="text-xl wrap-anywhere tabular-nums">
+          {result.balance === null ? text.unavailable : `${result.balance} CU`}
+        </strong>
+        <span className="text-sm tabular-nums">
+          {text.coverage}: {result.included} / {result.total}
+        </span>
+      </div>
+      <p className="text-muted text-sm">{text.notice}</p>
+      <table
+        aria-label={text.comparison}
+        className="w-full table-fixed text-left text-sm wrap-anywhere tabular-nums"
+      >
+        <thead className="text-muted">
+          <tr>
+            <th scope="col">{text.account}</th>
+            <th scope="col">{text.previous}</th>
+            <th scope="col">{text.time}</th>
+            <th scope="col">{text.status}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {result.accounts.map(({ accountId, state, last }) => (
+            <tr key={accountId} className="border-line border-t">
+              <th scope="row" className="py-2 pr-2 font-medium">
+                {labels.get(accountId) ?? accountId}
+              </th>
+              <td className="pr-2">{last ? `${last.balance} CU` : "—"}</td>
+              <td className="pr-2">{last ? <ObservationTime at={last.observedAt} /> : "—"}</td>
+              <td>{text.reasons[state]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
 }
 
 function History({ accountId, locale }: { accountId: string; locale: Locale }) {
@@ -154,12 +261,13 @@ function History({ accountId, locale }: { accountId: string; locale: Locale }) {
   );
 }
 
-export function Usage({ accounts, locale }: { accounts: Array<AccountSummary>; locale: Locale }) {
+export function Usage({ accounts, locale }: UsageProps) {
   const [selected, setSelected] = useState(accounts[0].id);
   const [revision, setRevision] = useState(0);
   const account = accounts.find(({ id }) => id === selected) ?? accounts[0];
   return (
     <div className="space-y-6 p-7">
+      <Comparison key={revision} accounts={accounts} locale={locale} />
       <label className="flex items-center gap-3 font-medium">
         {copy[locale].account}
         <select

@@ -40,20 +40,171 @@ function fixture(timeoutMs?: number) {
         },
       }),
   };
+  const accounts = [{ id: accountId }, { id: "local-B" }];
+  const subjects = new Map([
+    [accountId, "external-A"],
+    ["local-B", "external-B"],
+  ]);
   const open = () =>
     createUsage(path, {
+      accounts: () => accounts,
       inspect: () => info,
       reader,
       timeoutMs,
-      authorization: (id) => ({
-        subject: id === accountId ? "external-A" : "external-B",
-        isCurrent: () => evidence.authorized,
-      }),
+      authorization: (id) => {
+        const subject = subjects.get(id);
+        return subject ? { subject, isCurrent: () => evidence.authorized } : undefined;
+      },
     });
   const usage = open();
   usage.requests.setBalanceSourceEnabled(true);
-  return { ...usage, open, evidence, reader };
+  return { ...usage, open, evidence, reader, accounts, subjects };
 }
+
+it("counts the newest observation for one verified subject once across local accounts", async () => {
+  using clock = spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const { collect, requests, evidence, subjects, accounts } = fixture();
+  subjects.set("local-B", "external-A");
+  accounts.push({ id: "external-A" }); // An unverified local ID is not an external binding.
+  await collect(accountId);
+  clock.mockReturnValue(start + 1);
+  evidence.balance = "0.10";
+  await collect("local-B");
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: "0.10",
+    included: 1,
+    total: 2,
+    accounts: [
+      { accountId, state: "duplicate" },
+      { accountId: "local-B", state: "current" },
+      { accountId: "external-A", state: "unobserved" },
+    ],
+  });
+  clock.mockReturnValue(start + 2);
+  evidence.balance = "4.15";
+  await collect(accountId);
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: "4.15",
+    included: 1,
+    total: 2,
+    accounts: [{ state: "current" }, { state: "duplicate" }, { state: "unobserved" }],
+  });
+});
+
+it("prefers current CU at the same time but never falls back behind a newer stale observation", async () => {
+  using clock = spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const { collect, requests, evidence, subjects } = fixture();
+  subjects.set("local-B", "external-A");
+  await collect(accountId);
+  requests.setBalanceSourceEnabled(false);
+  requests.setBalanceSourceEnabled(true);
+  await collect("local-B");
+  expect(requests.getBalanceSummary()).toMatchObject({
+    included: 1,
+    total: 1,
+    accounts: [{ state: "duplicate" }, { state: "current" }],
+  });
+  clock.mockReturnValue(start + 1);
+  evidence.balance = "0.00";
+  await collect(accountId);
+  evidence.subject = "external-B";
+  await collect(accountId);
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: null,
+    expiresAt: null,
+    included: 0,
+    total: 1,
+    accounts: [{ state: "stale" }, { state: "duplicate" }],
+  });
+});
+
+it("sums only the latest verified CU per active account without losing hundredths", async () => {
+  using clock = spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const { collect, requests, evidence, accounts } = fixture();
+  accounts.push({ id: accountId });
+  await collect(accountId);
+  evidence.subject = "external-B";
+  evidence.balance = "12.00";
+  await collect("local-B");
+  clock.mockReturnValue(start + 1);
+  evidence.balance = "0.96";
+  await collect("local-B");
+  await collect("local-B");
+  expect(requests.getBalanceSummary()).toEqual({
+    balance: "9007199254740994.01",
+    expiresAt: start + 60_000,
+    included: 2,
+    total: 2,
+    accounts: [
+      {
+        accountId,
+        state: "current",
+        last: { source: "official-cli", observedAt: start, balance: "9007199254740993.05" },
+      },
+      {
+        accountId: "local-B",
+        state: "current",
+        last: { source: "official-cli", observedAt: start + 1, balance: "0.96" },
+      },
+    ],
+  });
+  accounts.splice(1, 1);
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: "9007199254740993.05",
+    included: 1,
+    total: 1,
+  });
+  expect(requests.getBalanceHistory({ accountId: "local-B" }).history).toHaveLength(2);
+});
+
+it("does not promote a previous binding's CU after the local account changes identity", async () => {
+  const { collect, subjects, requests } = fixture();
+  await collect(accountId);
+  subjects.set(accountId, "external-C");
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: null,
+    included: 0,
+    total: 2,
+    accounts: [{ state: "stale" }, { state: "unobserved" }],
+  });
+  expect(requests.getBalanceHistory({ accountId }).state).toBe("stale");
+});
+
+it("distinguishes zero CU from no coverage as readings expire independently", async () => {
+  using clock = spyOn(Date, "now");
+  clock.mockReturnValue(start);
+  const { collect, requests, evidence, open } = fixture();
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: null,
+    included: 0,
+    total: 2,
+    accounts: [{ state: "unobserved" }, { state: "unobserved" }],
+  });
+  await collect(accountId);
+  clock.mockReturnValue(start + 10);
+  evidence.subject = "external-B";
+  evidence.balance = "0.00";
+  await collect("local-B");
+  clock.mockReturnValue(start + 60_000);
+  expect(requests.getBalanceSummary()).toMatchObject({
+    balance: "0.00",
+    included: 1,
+    total: 2,
+    accounts: [{ state: "stale", last: { observedAt: start } }, { state: "current" }],
+  });
+  evidence.subject = "external-A";
+  await collect(accountId);
+  expect(requests.getBalanceSummary()).toMatchObject({ balance: "0.00", included: 2, total: 2 });
+  expect(open().requests.getBalanceSummary()).toMatchObject({
+    balance: null,
+    included: 0,
+    total: 2,
+    accounts: [{ state: "stale" }, { state: "stale" }],
+  });
+});
 
 it.each([
   "wrong account",

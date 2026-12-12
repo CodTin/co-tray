@@ -4,7 +4,7 @@ import type { BalanceSourceStatus } from "../../shared/balanceSource.ts";
 import type { AccountSummary } from "../../shared/overview.ts";
 import type { Preferences } from "../../shared/preferences.ts";
 import type { RuntimeObservation } from "../../shared/runtimes.ts";
-import type { BalanceHistory } from "../../shared/usage.ts";
+import type { BalanceHistory, BalanceSummary } from "../../shared/usage.ts";
 
 export type DesktopSnapshot = {
   accounts: Array<AccountSummary>;
@@ -14,6 +14,7 @@ export type DesktopSnapshot = {
   runtimeResponses?: Record<string, Array<RuntimeObservation>>;
   updateBeforeRead?: Array<AccountSummary>;
   balancePages?: Record<string, Array<BalanceHistory>>;
+  balanceSummary?: BalanceSummary;
   balanceSource?: Exclude<BalanceSourceStatus, "disabled">;
 };
 
@@ -26,6 +27,7 @@ export function installDesktopHost(
     updateBeforeRead,
     runtimeResponses,
     balancePages,
+    balanceSummary,
     balanceSource = "unknown",
     authorization = "unconfigured",
   }: DesktopSnapshot,
@@ -80,6 +82,26 @@ export function installDesktopHost(
       if (method === "refreshRuntimes" && "params" in packet && typeof packet.params === "string") {
         const payload = runtimeResponses?.[packet.params]?.shift();
         bridge.receiveMessageFromHost?.({ type: "response", id, success: !!payload, payload });
+        return;
+      }
+      if (method === "getBalanceSummary") {
+        const payload: BalanceSummary = balanceSummary ?? {
+          balance: null,
+          expiresAt: null,
+          included: 0,
+          total: accounts.length,
+          accounts: accounts.map(({ id: accountId }) => ({
+            accountId,
+            state: "unobserved",
+            last: null,
+          })),
+        };
+        bridge.receiveMessageFromHost?.({
+          type: "response",
+          id,
+          success: true,
+          payload: structuredClone(payload),
+        });
         return;
       }
       if (method === "getBalanceHistory" && "params" in packet) {

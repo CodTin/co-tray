@@ -8,6 +8,7 @@ import type {
   BalanceQuery,
   BalanceReading,
   BalanceStatus,
+  BalanceSummary,
 } from "../shared/usage.ts";
 import { createBalanceSource } from "./balanceSource.ts";
 
@@ -25,9 +26,13 @@ function withDatabase<T>(path: string, run: (db: Database) => T) {
   }
 }
 
-export function createUsage(path: string, host: Parameters<typeof createBalanceSource>[0]) {
+type UsageHost = Parameters<typeof createBalanceSource>[0] & {
+  accounts: () => Array<{ id: string }>;
+};
+
+export function createUsage(path: string, host: UsageHost) {
   const source = createBalanceSource(host);
-  const current = new Map<string, number>();
+  const current = new Map<string, { observedAt: number; subject: string }>();
 
   const pending = new Map<string, symbol>();
 
@@ -41,12 +46,13 @@ export function createUsage(path: string, host: Parameters<typeof createBalanceS
   async function collect(accountId: string, signal?: AbortSignal) {
     const attempt = Symbol();
     pending.set(accountId, attempt);
+    const subject = currentSubject(accountId);
     const sample = await source.collect(accountId, signal);
     if (pending.get(accountId) !== attempt) {
       return;
     }
     pending.delete(accountId);
-    if (!sample || signal?.aborted) {
+    if (!sample || !subject || subject !== currentSubject(accountId) || signal?.aborted) {
       current.delete(accountId);
       return;
     }
@@ -57,13 +63,24 @@ export function createUsage(path: string, host: Parameters<typeof createBalanceS
       VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
         [sample.accountId, sample.observedAt, sample.source, sample.balance],
       );
-      if (changes && sample.observedAt > (current.get(accountId) ?? -1)) {
-        current.set(accountId, sample.observedAt);
+      if (changes && sample.observedAt > (current.get(accountId)?.observedAt ?? -1)) {
+        current.set(accountId, { observedAt: sample.observedAt, subject });
       }
     });
   }
 
-  function balanceStatus(db: Database, accountId: string): BalanceStatus {
+  function currentSubject(accountId: string) {
+    const grant = host.authorization(accountId);
+    return grant?.subject.trim() && grant.subject !== accountId && grant.isCurrent()
+      ? grant.subject
+      : null;
+  }
+
+  function balanceStatus(
+    db: Database,
+    accountId: string,
+    subject = currentSubject(accountId),
+  ): BalanceStatus {
     const last = db
       .query<BalanceReading, [string]>(`SELECT observed_at AS observedAt, source, balance
       FROM balance_history WHERE account_id = ? ORDER BY observed_at DESC LIMIT 1`)
@@ -72,12 +89,13 @@ export function createUsage(path: string, host: Parameters<typeof createBalanceS
       return { state: "unobserved", last: null };
     }
     const age = Date.now() - last.observedAt;
+    const verified = current.get(accountId);
     const fresh =
-      current.get(accountId) === last.observedAt &&
+      verified?.observedAt === last.observedAt &&
+      verified.subject === subject &&
       age >= 0 &&
       age < balanceIntervalMs &&
-      source.requests.getBalanceSource() === "ready" &&
-      host.authorization(accountId)?.isCurrent();
+      source.requests.getBalanceSource() === "ready";
     return { state: fresh ? "current" : "stale", last };
   }
 
@@ -106,5 +124,49 @@ export function createUsage(path: string, host: Parameters<typeof createBalanceS
     });
   }
 
-  return { collect, requests: { ...source.requests, setBalanceSourceEnabled, getBalanceHistory } };
+  function getBalanceSummary(): BalanceSummary {
+    const ids = new Set(host.accounts().map(({ id }) => id));
+    return withDatabase(path, (db) => {
+      const accounts: BalanceSummary["accounts"] = [];
+      const latest = new Map<string, BalanceSummary["accounts"][number]>();
+      for (const accountId of ids) {
+        const subject = currentSubject(accountId);
+        const entry = { accountId, ...balanceStatus(db, accountId, subject) };
+        // Unbound entries stay distinct, even if a local ID matches another account's subject.
+        const key = subject === null ? `local:${accountId}` : `verified:${subject}`;
+        const previous = latest.get(key);
+        if (previous) {
+          const time = entry.last?.observedAt ?? -1;
+          const previousTime = previous.last?.observedAt ?? -1;
+          const winsTie = entry.state === "current" && previous.state !== "current";
+          if (time < previousTime || (time === previousTime && !winsTie)) {
+            accounts.push({ ...entry, state: "duplicate" });
+            continue;
+          }
+          previous.state = "duplicate";
+        }
+        accounts.push(entry);
+        latest.set(key, entry);
+      }
+      let included = 0;
+      let hundredths = 0n;
+      let expiresAt: number | null = null;
+      for (const account of latest.values()) {
+        if (account.state === "current") {
+          included++;
+          expiresAt = Math.min(expiresAt ?? Infinity, account.last.observedAt + balanceIntervalMs);
+          // The verified source accepts exactly two decimal places.
+          hundredths += BigInt(account.last.balance.replace(".", ""));
+        }
+      }
+      const digits = hundredths.toString().padStart(3, "0");
+      const balance = included ? `${digits.slice(0, -2)}.${digits.slice(-2)}` : null;
+      return { balance, expiresAt, included, total: latest.size, accounts };
+    });
+  }
+
+  return {
+    collect,
+    requests: { ...source.requests, setBalanceSourceEnabled, getBalanceHistory, getBalanceSummary },
+  };
 }

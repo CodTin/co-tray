@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import type { AccountSummary } from "../shared/overview.ts";
-import type { BalanceHistory, BalanceReading } from "../shared/usage.ts";
+import type { BalanceHistory, BalanceReading, BalanceSummary } from "../shared/usage.ts";
 import { App } from "./App.tsx";
-import { desktop } from "./test/desktop.ts";
+import { desktop, desktopSnapshot } from "./test/desktop.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -82,6 +82,93 @@ it.each([
   },
 );
 
+it.each([
+  [
+    "en",
+    "Usage",
+    "Combined balance",
+    "Balance comparison",
+    "Included",
+    "Excluded: stale",
+    "Excluded: never observed",
+    "Excluded: duplicate account",
+    "Balances cannot be shared across accounts.",
+  ],
+  [
+    "zh-CN",
+    "用量",
+    "汇总余额",
+    "余额比较",
+    "已计入",
+    "未计入：已过期",
+    "未计入：从未观测",
+    "未计入：重复账号",
+    "账号之间不能共享额度。",
+  ],
+] as const)(
+  "pairs each balance with its observation time and explains coverage in %s",
+  async (language, page, title, comparison, included, stale, never, duplicate, notice) => {
+    const current = { ...last, observedAt: Date.now(), balance: "5.20" };
+    const other = { ...current, observedAt: current.observedAt - 1000, balance: "0.10" };
+    desktopSnapshot({
+      preferences: { language, appearance: "dark" },
+      accounts: [lab, ...["Team", "Past", "New", "Alias"].map((id) => ({ ...lab, id, label: id }))],
+      balancePages: {
+        lab: [
+          {
+            state: "current",
+            last: current,
+            history: [
+              current,
+              { ...last, balance: "7.00" },
+              { ...last, observedAt: last.observedAt - 1000, balance: "1.00" },
+            ],
+          },
+        ],
+      },
+      balanceSummary: {
+        balance: "5.30",
+        expiresAt: other.observedAt + 60_000,
+        included: 2,
+        total: 4,
+        accounts: [
+          { accountId: "lab", state: "current", last: current },
+          { accountId: "Team", state: "current", last: other },
+          { accountId: "Past", state: "stale", last },
+          { accountId: "New", state: "unobserved", last: null },
+          { accountId: "Alias", state: "duplicate", last: null },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: page }));
+    const summary = within(await screen.findByRole("region", { name: title }));
+    expect(summary.getByText("5.30 CU")).toBeVisible();
+    expect(summary.getByText(/2 \/ 4/)).toBeVisible();
+    expect(summary.getByText(notice)).toBeVisible();
+    const table = within(summary.getByRole("table", { name: comparison }));
+    for (const [label, reading, status] of [
+      ["Lab", current, included],
+      ["Team", other, included],
+      ["Past", last, stale],
+    ] as const) {
+      const row = within(table.getByRole("row", { name: new RegExp(label) }));
+      expect(row.getByText(`${reading.balance} CU`)).toBeVisible();
+      expect(row.getByRole("time")).toHaveAttribute(
+        "datetime",
+        new Date(reading.observedAt).toISOString(),
+      );
+      expect(row.getByText(status)).toBeVisible();
+    }
+    expect(table.getByRole("row", { name: /New/ })).toHaveTextContent(never);
+    expect(table.getByRole("row", { name: /Alias/ })).toHaveTextContent(duplicate);
+    expect(screen.getByText("7.00 CU")).toBeVisible();
+    expect(screen.getByText("1.00 CU")).toBeVisible();
+    expect(screen.queryByText(/consumption|prediction|GPU|消耗|预测/i)).not.toBeInTheDocument();
+  },
+);
+
 it("navigates older observations without treating them as the latest reading", async () => {
   const older = { ...last, observedAt: Date.UTC(2024, 0, 1), balance: "123.45" };
   desktop([lab], undefined, undefined, undefined, {
@@ -99,7 +186,54 @@ it("navigates older observations without treating them as the latest reading", a
     "0.00 CU",
   );
   await user.click(screen.getByRole("button", { name: "Newer" }));
-  expect(within(await screen.findByRole("table")).getByText("0.00 CU")).toBeVisible();
+  expect(
+    within(await screen.findByRole("table", { name: "Balance history" })).getByText("0.00 CU"),
+  ).toBeVisible();
+});
+
+function combinedBalance() {
+  return within(screen.getByRole("region", { name: "Combined balance" }));
+}
+
+it("refreshes coverage at each expiry and replaces an all-zero total with unknown", async () => {
+  const now = { ...last, observedAt: Date.now() };
+  const earlier = { ...now, observedAt: now.observedAt - 30_000 };
+  const summary: BalanceSummary = {
+    balance: "0.00",
+    expiresAt: earlier.observedAt + 60_000,
+    included: 2,
+    total: 2,
+    accounts: [
+      { accountId: "lab", state: "current", last: now },
+      { accountId: "team", state: "current", last: earlier },
+    ],
+  };
+  desktopSnapshot({
+    preferences: { language: "en", appearance: "dark" },
+    accounts: [lab, { ...lab, id: "team", label: "Team" }],
+    balancePages: { lab: [{ state: "current", last: now, history: [now] }] },
+    balanceSummary: summary,
+  });
+  render(<App />);
+  await screen.findByText("Lab");
+  vi.useFakeTimers();
+  await act(async () => screen.getByRole("button", { name: "Usage" }).click());
+  expect(combinedBalance().getByText(/2 \/ 2/)).toBeVisible();
+  expect(combinedBalance().getAllByText("0.00 CU")).toHaveLength(3);
+  summary.included = 1;
+  summary.expiresAt = now.observedAt + 60_000;
+  summary.accounts[1].state = "stale";
+  await act(() => vi.advanceTimersByTimeAsync(30_001));
+  expect(combinedBalance().getByText(/1 \/ 2/)).toBeVisible();
+  expect(combinedBalance().getByText("Excluded: stale")).toBeVisible();
+  summary.included = 0;
+  summary.balance = null;
+  summary.expiresAt = null;
+  summary.accounts[0].state = "stale";
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  expect(combinedBalance().getByText(/0 \/ 2/)).toBeVisible();
+  expect(combinedBalance().getByText("Unavailable")).toBeVisible();
+  expect(combinedBalance().getAllByText("0.00 CU")).toHaveLength(2);
 });
 
 it("stops showing a real zero CU as current when the next update is missed on an open page", async () => {
@@ -134,5 +268,7 @@ it("rechecks current status without losing verified history when the source is d
   expect(screen.getByRole("definition", { name: "Current balance" })).toHaveTextContent(
     "Unavailable",
   );
-  expect(within(screen.getByRole("table")).getByText("0.00 CU")).toBeVisible();
+  expect(
+    within(screen.getByRole("table", { name: "Balance history" })).getByText("0.00 CU"),
+  ).toBeVisible();
 });

@@ -54,7 +54,10 @@ const accounts = createAccounts(path, {
     void publish(() => rpc.send.overviewChanged(summary));
   },
 });
-const usage = createUsage(path, { authorization: accounts.balanceAuthorization });
+const usage = createUsage(path, {
+  accounts: accounts.requests.getOverview,
+  authorization: (id) => accounts.balanceAuthorization(id),
+});
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {

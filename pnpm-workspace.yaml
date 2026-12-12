@@ -18,7 +18,7 @@ catalog:
   "@vitejs/plugin-react": ^6.0.0
   "@vitest/coverage-v8": 5.1.2
   cn: ^0.5.2
-  concurrently: ^9.1.0
+  concurrently: ^10.1.0
   electrobun: ^2.0.6
   happy-dom: ^21.0.0
   react: ^19.2.0

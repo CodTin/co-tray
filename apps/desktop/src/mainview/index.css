@@ -1,1 +1,23 @@
 @import "@co-tray/tailwind-config/styles.css";
+
+@theme {
+  --color-canvas: #ffffff;
+  --color-panel: #f3f6f8;
+  --color-line: #dfe6eb;
+  --color-ink: #162b3c;
+  --color-muted: #526576;
+  --color-accent: #086b65;
+  --color-accent-hover: #055650;
+  --color-accent-soft: #d8eeea;
+}
+
+body {
+  color-scheme: light;
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+}
+
+button:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 3px;
+}

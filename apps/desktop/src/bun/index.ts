@@ -25,21 +25,7 @@ async function resolveMainViewUrl(): Promise<string> {
 }
 
 const rpc = BrowserView.defineRPC<DesktopRPC>({
-  handlers: {
-    requests: {
-      getRuntimeInfo: () => ({
-        appName: APP_NAME,
-        platform: process.platform,
-        arch: process.arch,
-        runtime: `Bun ${Bun.version}`,
-      }),
-    },
-    messages: {
-      logEvent: ({ event }) => {
-        console.log(`[desktop] ${event}`);
-      },
-    },
-  },
+  handlers: { requests: {}, messages: {} },
 });
 
 const mainViewUrl = await resolveMainViewUrl();

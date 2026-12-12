@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 
 import type { Authorization } from "../shared/accounts.ts";
 import type { AccountSummary } from "../shared/overview.ts";
-import { accountRequests, desktopClient } from "./accounts.ts";
+import { createAccounts, desktopClient } from "./accounts.ts";
 import { createAlerts } from "./alerts.ts";
 import type { RuntimeEnded } from "./runtimes.ts";
 
@@ -102,9 +102,10 @@ function fixture(configured = true, timeoutMs?: number) {
       updates.push(accounts);
     },
   };
-  const requests = accountRequests(path, host);
+  const { requests, balanceAuthorization } = createAccounts(path, host);
   return {
     requests: { ...requests, ...alerts.requests },
+    balanceAuthorization,
     ended,
     path,
     updates,
@@ -568,6 +569,15 @@ test("a rejected scope stops the grant with project guidance instead of exchangi
   expect(app.requests.getOverview()).toEqual([]);
 });
 
+test("a tier-only grant has no verified balance identity even with one connected account", async () => {
+  using app = fixture();
+  await fetch(await app.start());
+  expect(await app.finished.promise).toBe("connected");
+  const [account] = app.requests.getOverview();
+  expect(app.balanceAuthorization(account.id)).toBeUndefined();
+  expect(app.requests).not.toHaveProperty("balanceAuthorization");
+});
+
 test("an open desktop stops claiming a connection when the short-lived grant expires", async () => {
   using app = fixture();
   const send = app.host.send;
@@ -779,7 +789,7 @@ test("Accounts authorizes only Colab read access via the system browser and publ
   ]) {
     expect(output).not.toContain(sensitive);
   }
-  expect(accountRequests(app.path, app.host).getOverview()).toEqual([
+  expect(createAccounts(app.path, app.host).requests.getOverview()).toEqual([
     { ...accounts[0], authorization: "unverified" },
   ]);
 });

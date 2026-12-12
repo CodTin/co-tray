@@ -2,6 +2,7 @@ import type { RPCSchema } from "electrobun/bun";
 
 import type { Authorization } from "./accounts.ts";
 import type { AlertEvent } from "./alerts.ts";
+import type { BalanceSourceStatus } from "./balanceSource.ts";
 import type { AccountSummary } from "./overview.ts";
 import type { PreferenceChange, Preferences } from "./preferences.ts";
 import type { RuntimeObservation } from "./runtimes.ts";
@@ -13,6 +14,8 @@ export type DesktopRPC = {
       getAuthorization: { params: undefined; response: Authorization };
       startAuthorization: { params: undefined; response: Authorization };
       cancelAuthorization: { params: undefined; response: void };
+      getBalanceSource: { params: undefined; response: BalanceSourceStatus };
+      setBalanceSourceEnabled: { params: boolean; response: BalanceSourceStatus };
       refreshRuntimes: { params: string; response: RuntimeObservation };
       getOverview: { params: undefined; response: Array<AccountSummary> };
       getPreferences: { params: undefined; response: Preferences };

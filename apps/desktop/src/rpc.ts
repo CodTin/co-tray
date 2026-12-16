@@ -40,15 +40,17 @@ export type DesktopRPC = {
     requests: {}
     messages: {
       refreshed: {
-        balance: BalanceStatus
-        sessions: SessionResult
+        balance?: BalanceStatus
+        sessions?: SessionResult
       }
     }
   }
 }
 
 const children = new Set<ChildProcess>()
+let stopped = false
 export function stopQueries() {
+  stopped = true
   for (const child of children) child.kill()
 }
 
@@ -58,6 +60,7 @@ const authError =
   'Colab authentication is required. Run colab usage in Terminal to sign in, then retry.'
 
 function balance(retry = false): Promise<{ balance: number } | { error: string }> {
+  if (stopped) return Promise.resolve({ error: 'Stopped' })
   if (pendingBalance) return pendingBalance
   if (pendingSessions) return pendingSessions.then(() => balance(retry))
   const dir = join(homedir(), 'Library', 'Application Support', 'co-tray')
@@ -137,8 +140,10 @@ export const requests = {
   balance: () => balance(),
   retryBalance: () => balance(true),
   sessions: async (): Promise<{ sessions: Session[] } | { error: string }> => {
+    if (stopped) return { error: 'Stopped' }
     if (pendingSessions) return pendingSessions
     if (pendingBalance) await pendingBalance
+    if (stopped) return { error: 'Stopped' }
     if (pendingSessions) return pendingSessions
     const marker = join(
       homedir(),

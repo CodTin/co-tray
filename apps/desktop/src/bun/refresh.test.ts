@@ -12,7 +12,8 @@ test('refreshes every minute until stopped and merges concurrent requests', asyn
   expect(scheduler.refresh()).toBe(first)
   await first
   await vi.advanceTimersByTimeAsync(60_000)
-  expect(onUpdate).toHaveBeenCalledWith({ balance: 1, sessions: [] })
+  expect(onUpdate).toHaveBeenCalledWith({ balance: 1 })
+  expect(onUpdate).toHaveBeenCalledWith({ sessions: [] })
   expect(balance).toHaveBeenCalledTimes(2)
   expect(sessions).toHaveBeenCalledTimes(2)
   scheduler.stop()
@@ -27,4 +28,27 @@ test('manual refresh passes retry through one balance query', async () => {
   await scheduler.refresh(true)
   expect(balance).toHaveBeenCalledTimes(1)
   expect(balance).toHaveBeenCalledWith(true)
+})
+
+test('publishes partial results and preserves overlapping manual retry', async () => {
+  let release!: (value: number) => void
+  const balance = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          release = resolve
+        }),
+    )
+    .mockResolvedValue(2)
+  const updates = vi.fn()
+  const scheduler = createRefresh(balance, async () => ['ready'], updates)
+  const first = scheduler.refresh()
+  const retry = scheduler.refresh(true)
+  await Promise.resolve()
+  expect(updates).toHaveBeenCalledWith({ sessions: ['ready'] })
+  release(1)
+  await first
+  await retry
+  expect(balance).toHaveBeenLastCalledWith(true)
 })

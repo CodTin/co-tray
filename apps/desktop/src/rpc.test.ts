@@ -275,3 +275,31 @@ test('concurrent sessions calls share one CLI request and respect the auth gate'
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('stopping queries prevents a waiting session query from starting', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-stop-'))
+  const oldPath = process.env.PATH
+  const oldHome = process.env.HOME
+  try {
+    process.env.PATH = dir
+    process.env.HOME = dir
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\necho started >> "$HOME/calls"\nexec sleep 10\n',
+      { mode: 0o755 },
+    )
+    const { requests, stopQueries } = await import('./rpc')
+    const balance = requests.balance()
+    const sessions = requests.sessions()
+    stopQueries()
+    await balance
+    expect(await sessions).toEqual({ error: 'Stopped' })
+  } finally {
+    process.env.PATH = oldPath
+    process.env.HOME = oldHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

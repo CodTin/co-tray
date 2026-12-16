@@ -10,7 +10,7 @@ if (location.search === '?dashboard') {
   root.render(<main className="dashboard">CoTray</main>)
 } else {
   let onRefreshed:
-    | ((value: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => void)
+    | ((value: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => void)
     | undefined
   const rpc = Electroview.defineRPC<DesktopRPC>({
     handlers: { messages: { refreshed: (value) => onRefreshed?.(value) } },
@@ -32,9 +32,10 @@ if (location.search === '?dashboard') {
       const apply = ({
         balance: result,
         sessions: list,
-      }: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => {
+      }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
         if (!active) return
-        setBalance(result)
+        if (result) setBalance(result)
+        if (!list) return
         setSessionsLoaded(true)
         setSessions((previous) =>
           'sessions' in list

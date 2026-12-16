@@ -16,10 +16,13 @@ export type DesktopRPC = {
   webview: { requests: {}; messages: {} }
 }
 
+let pendingBalance: Promise<{ balance: number } | { error: string }> | undefined
+
 export const requests = {
   platform: () => process.platform,
-  balance: (): Promise<{ balance: number } | { error: string }> =>
-    new Promise((resolve) => {
+  balance: (): Promise<{ balance: number } | { error: string }> => {
+    if (pendingBalance) return pendingBalance
+    pendingBalance = new Promise<{ balance: number } | { error: string }>((resolve) => {
       const path = [
         process.env.PATH,
         `${homedir()}/.local/bin`,
@@ -60,5 +63,9 @@ export const requests = {
         },
       )
       child.stdin?.end()
-    }),
+    }).finally(() => {
+      pendingBalance = undefined
+    })
+    return pendingBalance
+  },
 }

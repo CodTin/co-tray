@@ -61,7 +61,10 @@ test('RPC reads the current balance from CLI output', async () => {
       },
       send: (packet) => receiveMain(packet),
     })
-    expect(await view.request.balance()).toEqual({ balance: 0 })
+    expect(await Promise.all([view.request.balance(), view.request.balance()])).toEqual([
+      { balance: 0 },
+      { balance: 0 },
+    ])
     writeFileSync(
       path.join(dir, 'colab'),
       '#!/bin/sh\nprintf "Current balance: 12.34 compute units\\nUsage rate: 99/hr\\n"\n',

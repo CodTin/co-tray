@@ -9,6 +9,7 @@ import { requests, type DesktopRPC } from '../rpc'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
+void requests.balance()
 setDockIconVisible(false)
 const tray = new Tray({ image: 'views://main/gpu.png', template: true })
 let panel: BrowserWindow | undefined

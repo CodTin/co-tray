@@ -1,12 +1,29 @@
 import { execFileSync } from 'node:child_process'
 import { strict as assert } from 'node:assert'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-const output = execFileSync('electrobun', ['run'], {
-  env: { ...process.env, CO_TRAY_SMOKE: '1', CO_TRAY_HMR: '0' },
-  shell: process.platform === 'win32',
-  timeout: 30000,
-  encoding: 'utf8',
+const dir = mkdtempSync(join(tmpdir(), 'co-tray-smoke-'))
+writeFileSync(join(dir, 'colab'), '#!/bin/sh\nprintf "Current balance: 0 compute units\\n"\n', {
+  mode: 0o755,
 })
+let output
+try {
+  output = execFileSync('electrobun', ['run'], {
+    env: {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH}`,
+      CO_TRAY_SMOKE: '1',
+      CO_TRAY_HMR: '0',
+    },
+    shell: process.platform === 'win32',
+    timeout: 30000,
+    encoding: 'utf8',
+  })
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}
 for (const marker of [
   'CO_TRAY_STARTED',
   'CO_TRAY_PANEL_OPEN',

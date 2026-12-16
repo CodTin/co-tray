@@ -29,7 +29,7 @@ function togglePanel() {
       url,
       rpc,
       titleBarStyle: 'hidden',
-      frame: { x: 0, y: 0, width: 320, height: 328 },
+      frame: { x: 0, y: 0, width: 320, height: 510 },
       hidden: true,
     })
     panel.on('blur', () => panel?.hide())

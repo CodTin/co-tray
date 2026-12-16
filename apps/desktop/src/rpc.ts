@@ -3,11 +3,14 @@ import { homedir } from 'node:os'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+type Session = { name: string; endpoint: string; hardware: string }
+
 export type DesktopRPC = {
   bun: {
     requests: {
       platform: { params: undefined; response: string }
       balance: { params: undefined; response: { balance: number } | { error: string } }
+      sessions: { params: undefined; response: { sessions: Session[] } | { error: string } }
       retryBalance: { params: undefined; response: { balance: number } | { error: string } }
       smoke: { params: undefined; response: boolean }
       openDashboard: { params: undefined; response: void }
@@ -99,4 +102,47 @@ export const requests = {
   platform: () => process.platform,
   balance: () => balance(),
   retryBalance: () => balance(true),
+  sessions: (): Promise<{ sessions: Session[] } | { error: string }> =>
+    new Promise((resolve) => {
+      const path = [
+        process.env.PATH,
+        `${homedir()}/.local/bin`,
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+      ]
+        .filter(Boolean)
+        .join(':')
+      const child = execFile(
+        'colab',
+        ['sessions'],
+        { env: { ...process.env, PATH: path }, timeout: 10000, maxBuffer: 1024 * 1024 },
+        (error, stdout) => {
+          const fail = {
+            error: 'Unable to read sessions. Run colab sessions in Terminal to check your CLI.',
+          }
+          if (error) return resolve(fail)
+          const output = stdout.trim()
+          if (output === '[colab] No active sessions found on server.')
+            return resolve({ sessions: [] })
+          const sessions: Session[] = []
+          for (const line of output.split('\n')) {
+            const match =
+              /^\[([^\]\n]+)\] (\S+) \| Hardware: ([^|\n]+) \| Shape: [^|\n]+ \| Variant: ([^|\n]+?)(?: \| Status: [^|\n]+)?$/.exec(
+                line,
+              )
+            if (!match) return resolve(fail)
+            const hardware = match[3]!.trim()
+            sessions.push({
+              name: match[1]!,
+              endpoint: match[2]!,
+              hardware: match[4]!.trim() === 'TPU' ? `TPU ${hardware}` : hardware,
+            })
+          }
+          resolve({ sessions })
+        },
+      )
+      child.stdin?.end()
+    }),
 }

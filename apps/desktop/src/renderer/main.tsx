@@ -14,11 +14,22 @@ if (location.search === '?dashboard') {
     const [balance, setBalance] = useState('Loading balance…')
     const [authRequired, setAuthRequired] = useState(false)
     const [retry, setRetry] = useState(0)
+    const [sessions, setSessions] = useState<Awaited<
+      ReturnType<typeof rpc.request.sessions>
+    > | null>(null)
     useEffect(() => {
       let sequence = 0
       function refresh(manual = false) {
         const current = ++sequence
         setBalance('Loading balance…')
+        void rpc.request
+          .sessions()
+          .then((result) => {
+            if (current === sequence) setSessions(result)
+          })
+          .catch(() => {
+            if (current === sequence) setSessions({ error: 'Unable to read sessions.' })
+          })
         void (manual ? rpc.request.retryBalance() : rpc.request.balance())
           .then((result) => {
             if (current !== sequence) return
@@ -58,8 +69,27 @@ if (location.search === '?dashboard') {
           )}
         </section>
         <section>
-          <h2>Sessions</h2>
-          <p>No session data</p>
+          <h2>
+            Sessions{sessions && 'sessions' in sessions ? ` (${sessions.sessions.length})` : ''}
+          </h2>
+          {!sessions ? (
+            <p>Loading sessions…</p>
+          ) : 'error' in sessions ? (
+            <p>{sessions.error}</p>
+          ) : sessions.sessions.length === 0 ? (
+            <p>No active sessions</p>
+          ) : (
+            <ul className="sessions">
+              {sessions.sessions.map((session) => (
+                <li key={session.endpoint} title={session.endpoint}>
+                  <div className="session-name">
+                    <b>{session.name}</b> <span>({session.endpoint})</span>
+                  </div>
+                  <div>{session.hardware}</div>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
         <footer>
           <button

@@ -118,3 +118,64 @@ test('RPC reads the current balance from CLI output', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('RPC reports sessions and rejects unrecognized CLI output', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-sessions-'))
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = dir
+    const output = (value: string) =>
+      writeFileSync(path.join(dir, 'colab'), `#!/bin/sh\ncat <<'OUTPUT'\n${value}\nOUTPUT\n`, {
+        mode: 0o755,
+      })
+    const main = defineElectrobunRPC<DesktopRPC, 'bun'>('bun', {
+      handlers: { requests, messages: { ready: () => {} } },
+    })
+    const view = defineElectrobunRPC<DesktopRPC, 'webview'>('webview', { handlers: {} })
+    let receiveMain: (packet: unknown) => void
+    let receiveView: (packet: unknown) => void
+    main.setTransport({
+      registerHandler: (handler) => {
+        receiveMain = handler
+      },
+      send: (packet) => receiveView(packet),
+    })
+    view.setTransport({
+      registerHandler: (handler) => {
+        receiveView = handler
+      },
+      send: (packet) => receiveMain(packet),
+    })
+    output('[colab] No active sessions found on server.')
+    expect(await view.request.sessions()).toEqual({ sessions: [] })
+    output(
+      '[same] endpoint-1 | Hardware: T4 | Shape: Standard | Variant: GPU\n[same] endpoint-2 | Hardware: CPU | Shape: Standard | Variant: DEFAULT\n[third] endpoint-3 | Hardware: V5E1 | Shape: Standard | Variant: TPU',
+    )
+    expect(await view.request.sessions()).toEqual({
+      sessions: [
+        { name: 'same', endpoint: 'endpoint-1', hardware: 'T4' },
+        { name: 'same', endpoint: 'endpoint-2', hardware: 'CPU' },
+        { name: 'third', endpoint: 'endpoint-3', hardware: 'TPU V5E1' },
+      ],
+    })
+    output(
+      Array.from(
+        { length: 6 },
+        (_, index) =>
+          `[long session name ${index}] endpoint-${index} | Hardware: T4 | Shape: Standard | Variant: GPU`,
+      ).join('\n'),
+    )
+    const six = await view.request.sessions()
+    expect('sessions' in six && six.sessions).toHaveLength(6)
+    output('unexpected output')
+    expect(await view.request.sessions()).toEqual({
+      error: expect.stringContaining('Unable to read sessions'),
+    })
+  } finally {
+    process.env.PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -46,6 +46,36 @@ p {
   color: #888;
   margin: 0;
 }
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.sessions li {
+  height: 40px;
+  min-width: 0;
+}
+.session-name {
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+}
+.session-name b {
+  font-weight: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.session-name span {
+  color: #888;
+}
 footer {
   border-top: 1px solid #e8e8e8;
   padding-top: 9px;

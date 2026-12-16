@@ -12,15 +12,19 @@ if (location.search === '?dashboard') {
   new Electroview({ rpc })
   function Panel() {
     const [balance, setBalance] = useState('Loading balance…')
+    const [authRequired, setAuthRequired] = useState(false)
+    const [retry, setRetry] = useState(0)
     useEffect(() => {
       let sequence = 0
-      function refresh() {
+      function refresh(manual = false) {
         const current = ++sequence
         setBalance('Loading balance…')
-        void rpc.request
-          .balance()
+        void (manual ? rpc.request.retryBalance() : rpc.request.balance())
           .then((result) => {
             if (current !== sequence) return
+            setAuthRequired(
+              'error' in result && result.error.includes('authentication is required'),
+            )
             setBalance(
               'balance' in result
                 ? `${result.balance.toFixed(2)} CU`
@@ -32,13 +36,14 @@ if (location.search === '?dashboard') {
               setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
           })
       }
-      refresh()
-      window.addEventListener('focus', refresh)
+      refresh(retry > 0)
+      const onFocus = () => refresh()
+      window.addEventListener('focus', onFocus)
       return () => {
         sequence++
-        window.removeEventListener('focus', refresh)
+        window.removeEventListener('focus', onFocus)
       }
-    }, [])
+    }, [retry])
     return (
       <main className="panel">
         <header>
@@ -48,6 +53,9 @@ if (location.search === '?dashboard') {
         <section>
           <h2>Compute units</h2>
           <p>{balance}</p>
+          {authRequired && (
+            <button onClick={() => setRetry((value) => value + 1)}>Retry balance</button>
+          )}
         </section>
         <section>
           <h2>Sessions</h2>

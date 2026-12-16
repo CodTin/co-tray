@@ -83,12 +83,23 @@ test('RPC reads the current balance from CLI output', async () => {
       { mode: 0o755 },
     )
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
+    expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "Current balance: 5 compute units\\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
+    expect(await view.request.retryBalance()).toEqual({ balance: 5 })
+    expect(await view.request.balance()).toEqual({ balance: 5 })
     writeFileSync(
       path.join(dir, 'colab'),
       '#!/bin/sh\nprintf "service unavailable\n" >&2\nexit 1\n',
       { mode: 0o755 },
     )
-    expect(await view.request.balance()).toEqual({ error: expect.not.stringContaining('sign in') })
+    expect(await view.request.balance()).toEqual({
+      error: expect.not.stringContaining('sign in'),
+    })
     writeFileSync(path.join(dir, 'colab'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('colab usage') })
     rmSync(path.join(dir, 'colab'))

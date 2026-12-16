@@ -1,0 +1,27 @@
+{
+  "name": "@co-tray/desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "electrobun sync",
+    "build": "electrobun sync && electrobun build",
+    "dev": "electrobun sync && node scripts/dev.mjs",
+    "dev:watch": "electrobun sync && electrobun dev --watch",
+    "test:startup": "electrobun sync && electrobun build && node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@co-tray/ui": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@types/bun": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "electrobun": "catalog:",
+    "tailwindcss": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

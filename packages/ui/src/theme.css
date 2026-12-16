@@ -1,0 +1,10 @@
+@import 'tailwindcss';
+@source './';
+@theme {
+  --color-paper: #f7f8fa;
+  --color-ink: #18213a;
+  --color-accent: #4057cf;
+}
+body {
+  @apply bg-paper text-ink antialiased;
+}

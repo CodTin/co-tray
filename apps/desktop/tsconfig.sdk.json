@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noCheck": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".hutch/devkit/api",
+    "outDir": ".sdk-types"
+  },
+  "files": [
+    ".hutch/devkit/api/browser/index.ts",
+    ".hutch/devkit/api/config/ElectrobunConfig.ts",
+    ".hutch/devkit/api/sdks/main/entries/browser-view.ts",
+    ".hutch/devkit/api/sdks/main/entries/browser-window.ts",
+    ".hutch/devkit/api/sdks/main/entries/rpc.ts",
+    ".hutch/devkit/api/sdks/main/entries/updater.ts",
+    ".hutch/devkit/api/sdks/main/entries/utils.ts"
+  ]
+}

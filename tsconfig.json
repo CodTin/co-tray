@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node", "vite-plus/client"],
+    "allowJs": true,
+    "checkJs": true
+  },
+  "include": [
+    "apps/*/src",
+    "packages/*/src",
+    "*.ts",
+    "apps/*/*.ts",
+    "e2e",
+    "scripts/**/*",
+    "*.mjs"
+  ],
+  "exclude": ["apps/desktop"]
+}

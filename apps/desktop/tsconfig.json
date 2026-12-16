@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun", "vite-plus/client"],
+    "paths": {
+      "electrobun": ["./.sdk-types/config/ElectrobunConfig.d.ts"],
+      "electrobun/view": ["./.sdk-types/browser/index.d.ts"],
+      "electrobun/rpc": ["./.sdk-types/sdks/main/entries/rpc.d.ts"],
+      "electrobun/main/*": ["./.sdk-types/sdks/main/entries/*"]
+    },
+    "allowJs": true,
+    "checkJs": true
+  },
+  "include": ["src", "*.ts", "scripts/**/*", "*.mjs"],
+  "exclude": ["node_modules", "dist", "build", "artifacts"]
+}

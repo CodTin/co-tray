@@ -1,0 +1,20 @@
+{
+  "name": "@co-tray/ui",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./theme.css": "./src/theme.css",
+    "./env": "./src/env.ts"
+  },
+  "dependencies": {
+    "@t3-oss/env-core": "catalog:",
+    "cn": "catalog:",
+    "react": "catalog:",
+    "tailwindcss": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:"
+  }
+}

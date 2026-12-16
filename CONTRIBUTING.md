@@ -1,0 +1,19 @@
+# 参与开发
+
+使用仓库固定的 Node.js、pnpm 和 Bun 版本。首次运行请参阅 [README](README.md)。在根目录执行 `pnpm install --frozen-lockfile`，安装后 Git 会自动使用 Vite+ 提交钩子。
+
+## 代码规则
+
+- TS、JS、TSX、JSX、CSS 和 HTML 源文件中禁止写注释，包括文档注释、工具豁免指令和 JSX 注释。说明设计取舍时更新文档或 PR 描述。测试环境在 Vitest 项目配置中指定。
+- `packages/` 下的共享包不能依赖应用、Bun 或 Electrobun。Web 不能导入桌面代码、Bun 或 Electrobun。跨端逻辑应下沉到共享包。
+- 外部依赖在 `pnpm-workspace.yaml` 的 Catalog 中维护，包清单使用 `catalog:`。内部包使用 `workspace:*`。依赖变动后执行 `pnpm install` 并一并提交锁文件。
+- 仅在各应用的本地环境文件中设置环境变量。客户端变量不得包含密钥。修改环境变量时同步更新示例、校验逻辑和测试。
+
+## 提交与验证
+
+1. 执行 `pnpm check` 和 `pnpm test:coverage`。在 `coverage/index.html` 查看 Vitest 报告。独立运行的 Playwright 和桌面启动测试不计入该报告。
+2. Web 变更执行 `pnpm test:e2e`。桌面变更在图形环境中执行 `pnpm test:desktop`。共享组件变更验证两端。
+3. 提交消息采用 Conventional Commits，例如 `fix(web): 修正空标题校验`。提交钩子会检查暂存文件、工作区和提交消息。
+4. 在 PR 中列明变更目的、影响范围、验证结果与尚未验证的平台。界面变更请附截图。
+
+CI 会检查 PR 的提交记录、依赖安全、代码规范、测试及各平台构建。高危及以上依赖漏洞会阻止检查通过。覆盖率报告保留 14 天。

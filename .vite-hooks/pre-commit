@@ -1,0 +1,2 @@
+#!/bin/sh
+node scripts/check-source.ts --staged && pnpm check

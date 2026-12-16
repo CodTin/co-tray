@@ -21,9 +21,12 @@ if (location.search === '?dashboard') {
       Awaited<ReturnType<typeof rpc.request.refreshPanel>>['balance'] | null
     >(null)
     const [retry, setRetry] = useState(0)
-    const [sessions, setSessions] = useState<Awaited<
-      ReturnType<typeof rpc.request.sessions>
-    > | null>(null)
+    const [sessions, setSessions] = useState<{
+      list: Extract<Awaited<ReturnType<typeof rpc.request.sessions>>, { sessions: unknown }> | null
+      updatedAt: number | null
+      error: string | null
+    }>({ list: null, updatedAt: null, error: null })
+    const [sessionsLoaded, setSessionsLoaded] = useState(false)
     useEffect(() => {
       let active = true
       const apply = ({
@@ -32,15 +35,23 @@ if (location.search === '?dashboard') {
       }: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => {
         if (!active) return
         setBalance(result)
-        setSessions(list)
+        setSessionsLoaded(true)
+        setSessions((previous) =>
+          'sessions' in list
+            ? { list, updatedAt: list.updatedAt ?? Date.now(), error: list.error ?? null }
+            : { ...previous, error: list.error },
+        )
       }
       onRefreshed = apply
       void rpc.request
         .refreshPanel({ manual: retry > 0 })
         .then(apply)
         .catch(() => {
-          if (active)
+          if (active) {
             setBalance((previous) => ({ ...previous, error: 'Unable to refresh. Try again.' }))
+            setSessionsLoaded(true)
+            setSessions((previous) => ({ ...previous, error: 'Unable to refresh sessions.' }))
+          }
         })
       return () => {
         active = false
@@ -74,25 +85,34 @@ if (location.search === '?dashboard') {
           <button onClick={() => setRetry((value) => value + 1)}>Refresh</button>
         </section>
         <section>
-          <h2>
-            Sessions{sessions && 'sessions' in sessions ? ` (${sessions.sessions.length})` : ''}
-          </h2>
-          {!sessions ? (
+          <h2>Sessions{sessions.list ? ` (${sessions.list.sessions.length})` : ''}</h2>
+          {sessions.updatedAt !== null && (
+            <p>Updated: {new Date(sessions.updatedAt).toLocaleString()}</p>
+          )}
+          {sessions.error && (
+            <p>
+              {sessions.list ? 'Stale. ' : 'No data. '}
+              {sessions.error}
+            </p>
+          )}
+          {!sessionsLoaded ? (
             <p>Loading sessions…</p>
-          ) : 'error' in sessions ? (
-            <p>{sessions.error}</p>
-          ) : sessions.sessions.length === 0 ? (
+          ) : !sessions.list ? null : sessions.list.sessions.length === 0 ? (
             <p>No active sessions</p>
           ) : (
             <ul className="sessions">
-              {sessions.sessions.map((session) => (
+              {sessions.list.sessions.map((session) => (
                 <li key={session.endpoint} title={session.endpoint}>
                   <div className="session-name">
                     <b>{session.name}</b> <span>({session.endpoint})</span>
                   </div>
                   <div className="session-details">
                     <span>{session.hardware}</span>
-                    <Duration createdAt={session.createdAt} estimated={session.estimated} />
+                    <Duration
+                      createdAt={session.createdAt}
+                      estimated={session.estimated}
+                      frozenAt={sessions.error ? (sessions.updatedAt ?? undefined) : undefined}
+                    />
                   </div>
                 </li>
               ))}

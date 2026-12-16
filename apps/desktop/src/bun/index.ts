@@ -11,6 +11,12 @@ import { createRefresh } from './refresh'
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
 let lastBalance: { balance: number; updatedAt: string } | undefined
+let lastSessions:
+  | {
+      sessions: Awaited<ReturnType<typeof requests.sessions>> & { sessions: unknown[] }
+      updatedAt: number
+    }
+  | undefined
 const refresh = createRefresh(
   async (manual) => {
     const result = await (manual ? requests.retryBalance() : requests.balance())
@@ -20,7 +26,16 @@ const refresh = createRefresh(
     }
     return { ...lastBalance, error: result.error }
   },
-  requests.sessions,
+  async () => {
+    const result = await requests.sessions()
+    if ('sessions' in result) {
+      lastSessions = { sessions: result, updatedAt: Date.now() }
+      return { ...result, updatedAt: lastSessions.updatedAt }
+    }
+    return lastSessions
+      ? { ...lastSessions.sessions, updatedAt: lastSessions.updatedAt, error: result.error }
+      : result
+  },
   (value) => {
     if (panel) rpc.send.refreshed(value)
   },

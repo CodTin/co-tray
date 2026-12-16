@@ -33,6 +33,57 @@ test('retry refreshes sessions after balance clears the authentication gate', as
   await waitFor(() => expect(screen.getByText('No active sessions')).toBeTruthy())
   expect(screen.getByText('5.00 CU')).toBeTruthy()
   expect(requests.refreshPanel).toHaveBeenCalledTimes(2)
+
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T01:00:00Z'))
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { balance: 4 },
+    sessions: {
+      sessions: [
+        { name: 'Notebook', endpoint: 'host', hardware: 'GPU', createdAt: '2026-01-01T00:00:00Z' },
+      ],
+    },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByText('01:00:00')
+  now.mockReturnValue(Date.parse('2026-01-01T01:01:00Z'))
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { balance: 3 },
+    sessions: { error: 'Offline' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByText(/Offline/)
+  expect(screen.getByText('Notebook')).toBeTruthy()
+  expect(screen.getByText('3.00 CU')).toBeTruthy()
+  expect(screen.getByText('01:00:00')).toBeTruthy()
+  expect(screen.getByText(/Stale/)).toBeTruthy()
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { error: 'Balance offline' },
+    sessions: { error: 'Offline' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByText('Balance offline')
+  expect(screen.getByText('Notebook')).toBeTruthy()
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { balance: 2 },
+    sessions: { error: 'Offline' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByText('2.00 CU')
+  expect(screen.getByText('01:00:00')).toBeTruthy()
+  now.mockReturnValue(Date.parse('2026-01-01T01:02:00Z'))
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { error: 'Balance offline' },
+    sessions: {
+      sessions: [
+        { name: 'Notebook', endpoint: 'host', hardware: 'GPU', createdAt: '2026-01-01T00:00:00Z' },
+      ],
+    },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  await screen.findByText('Balance offline')
+  await waitFor(() => expect(screen.getByText('01:02:00')).toBeTruthy())
+  expect(screen.queryByText(/Stale/)).toBeNull()
+  now.mockRestore()
 })
 
 test('keeps the last successful balance and time through failures and recovers independently', async () => {

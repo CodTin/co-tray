@@ -6,10 +6,13 @@ import { panelPosition, panelSize } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
 import { quit, setDockIconVisible, isDockIconVisible } from 'electrobun/main/utils'
 import { requests, type DesktopRPC } from '../rpc'
+import { createRefresh } from './refresh'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
-void requests.balance()
+const refresh = createRefresh(requests.balance, requests.sessions)
+refresh.start()
+void refresh.refresh()
 setDockIconVisible(false)
 const tray = new Tray({ image: 'views://main/gpu.png', template: true })
 let panel: BrowserWindow | undefined
@@ -22,6 +25,7 @@ function togglePanel() {
     panel.hide()
     return
   }
+  void refresh.refresh()
   const bounds = tray.getBounds()
   if (!panel) {
     panel = new BrowserWindow({
@@ -90,6 +94,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         console.log('CO_TRAY_DASHBOARD_REOPENED')
       },
       quitApp: () => {
+        refresh.stop()
         if (smoke) console.log('CO_TRAY_QUIT')
         setTimeout(() => quit(0), 50)
       },

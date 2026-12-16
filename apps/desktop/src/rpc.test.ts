@@ -84,6 +84,7 @@ test('RPC reads the current balance from CLI output', async () => {
     )
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
+    expect(await view.request.sessions()).toEqual({ error: expect.stringContaining('sign in') })
     writeFileSync(
       path.join(dir, 'colab'),
       '#!/bin/sh\nprintf "Current balance: 5 compute units\\n"\n',
@@ -125,8 +126,10 @@ test('RPC reports sessions and rejects unrecognized CLI output', async () => {
   const path = await import('node:path')
   const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-sessions-'))
   const oldPath = process.env.PATH
+  const oldHome = process.env.HOME
   try {
     process.env.PATH = dir
+    process.env.HOME = dir
     const output = (value: string) =>
       writeFileSync(path.join(dir, 'colab'), `#!/bin/sh\ncat <<'OUTPUT'\n${value}\nOUTPUT\n`, {
         mode: 0o755,
@@ -176,6 +179,7 @@ test('RPC reports sessions and rejects unrecognized CLI output', async () => {
     })
   } finally {
     process.env.PATH = oldPath
+    process.env.HOME = oldHome
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -198,16 +202,23 @@ test('RPC matches ready events by endpoint, not session name', async () => {
         event_type: 'session_created',
         endpoint: 'endpoint-2',
         timestamp: '2026-01-01T00:00:00Z',
-      }) + '\n',
+      }) +
+        '\n' +
+        JSON.stringify({
+          event_type: 'session_created',
+          endpoint: 'endpoint-1',
+          timestamp: '2026-01-02T00:00:00Z',
+        }) +
+        '\n',
     )
     writeFileSync(
       path.join(dir, 'colab'),
-      '#!/bin/sh\nprintf "[same] endpoint-1 | Hardware: T4 | Shape: Standard | Variant: GPU\\n[same] endpoint-2 | Hardware: T4 | Shape: Standard | Variant: GPU\\n"\n',
+      '#!/bin/sh\nprintf "[same] endpoint-1 | Hardware: T4 | Shape: Standard | Variant: GPU | Created: 2025-12-01T00:00:00Z\\n[same] endpoint-2 | Hardware: T4 | Shape: Standard | Variant: GPU\\n"\n',
       { mode: 0o755 },
     )
     expect(await requests.sessions()).toEqual({
       sessions: [
-        { name: 'same', endpoint: 'endpoint-1', hardware: 'T4' },
+        { name: 'same', endpoint: 'endpoint-1', hardware: 'T4', createdAt: '2025-12-01T00:00:00Z' },
         {
           name: 'same',
           endpoint: 'endpoint-2',

@@ -28,12 +28,14 @@ export type DesktopRPC = {
   webview: { requests: {}; messages: {} }
 }
 
+let pendingSessions: Promise<{ sessions: Session[] } | { error: string }> | undefined
 let pendingBalance: Promise<{ balance: number } | { error: string }> | undefined
 const authError =
   'Colab authentication is required. Run colab usage in Terminal to sign in, then retry.'
 
 function balance(retry = false): Promise<{ balance: number } | { error: string }> {
   if (pendingBalance) return pendingBalance
+  if (pendingSessions) return pendingSessions.then(() => balance(retry))
   const dir = join(homedir(), 'Library', 'Application Support', 'co-tray')
   const marker = join(dir, 'auth-check-pending')
   if (!retry && existsSync(marker)) return Promise.resolve({ error: authError })
@@ -108,8 +110,23 @@ export const requests = {
   platform: () => process.platform,
   balance: () => balance(),
   retryBalance: () => balance(true),
-  sessions: (): Promise<{ sessions: Session[] } | { error: string }> =>
-    new Promise((resolve) => {
+  sessions: async (): Promise<{ sessions: Session[] } | { error: string }> => {
+    if (pendingBalance) await pendingBalance
+    const marker = join(
+      homedir(),
+      'Library',
+      'Application Support',
+      'co-tray',
+      'auth-check-pending',
+    )
+    if (existsSync(marker)) return { error: authError }
+    try {
+      mkdirSync(join(homedir(), 'Library', 'Application Support', 'co-tray'), { recursive: true })
+      writeFileSync(marker, '')
+    } catch {
+      return { error: 'Unable to save authentication state. Check access to Application Support.' }
+    }
+    const operation = new Promise<{ sessions: Session[] } | { error: string }>((resolve) => {
       const path = [
         process.env.PATH,
         `${homedir()}/.local/bin`,
@@ -124,7 +141,32 @@ export const requests = {
         'colab',
         ['sessions'],
         { env: { ...process.env, PATH: path }, timeout: 10000, maxBuffer: 1024 * 1024 },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
+          if (
+            /To authorize colab-cli|Enter the authorization code|No valid default credentials found/i.test(
+              stderr + stdout,
+            ) ||
+            error?.killed
+          ) {
+            try {
+              mkdirSync(join(homedir(), 'Library', 'Application Support', 'co-tray'), {
+                recursive: true,
+              })
+              writeFileSync(marker, '')
+            } catch {
+              return resolve({
+                error: 'Unable to save authentication state. Check access to Application Support.',
+              })
+            }
+            return resolve({ error: authError })
+          }
+          try {
+            rmSync(marker, { force: true })
+          } catch {
+            return resolve({
+              error: 'Unable to save authentication state. Check access to Application Support.',
+            })
+          }
           const fail = {
             error: 'Unable to read sessions. Run colab sessions in Terminal to check your CLI.',
           }
@@ -135,15 +177,25 @@ export const requests = {
           const sessions: Session[] = []
           for (const line of output.split('\n')) {
             const match =
-              /^\[([^\]\n]+)\] (\S+) \| Hardware: ([^|\n]+) \| Shape: [^|\n]+ \| Variant: ([^|\n]+?)(?: \| Status: [^|\n]+)?$/.exec(
+              /^\[([^\]\n]+)\] (\S+) \| Hardware: ([^|\n]+) \| Shape: [^|\n]+ \| Variant: ([^|\n]+?)(?: \| Status: [^|\n]+)?(?: \| Created: ([^|\n]+))?$/.exec(
                 line,
               )
             if (!match) return resolve(fail)
             const hardware = match[3]!.trim()
+            const createdAt = match[5]?.trim()
+            if (
+              createdAt &&
+              (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+                createdAt,
+              ) ||
+                !Number.isFinite(Date.parse(createdAt)))
+            )
+              return resolve(fail)
             sessions.push({
               name: match[1]!,
               endpoint: match[2]!,
               hardware: match[4]!.trim() === 'TPU' ? `TPU ${hardware}` : hardware,
+              ...(createdAt ? { createdAt } : {}),
             })
           }
           try {
@@ -164,7 +216,8 @@ export const requests = {
                     if (
                       session &&
                       (!session.createdAt ||
-                        Date.parse(event.timestamp) > Date.parse(session.createdAt))
+                        (session.estimated &&
+                          Date.parse(event.timestamp) > Date.parse(session.createdAt)))
                     ) {
                       session.createdAt = event.timestamp
                       session.estimated = true
@@ -178,5 +231,12 @@ export const requests = {
         },
       )
       child.stdin?.end()
-    }),
+    })
+    pendingSessions = operation
+    try {
+      return await operation
+    } finally {
+      pendingSessions = undefined
+    }
+  },
 }

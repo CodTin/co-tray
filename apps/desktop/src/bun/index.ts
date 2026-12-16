@@ -2,7 +2,7 @@ import { BrowserWindow } from 'electrobun/main/browser-window'
 import { BrowserView } from 'electrobun/main/browser-view'
 import { Tray } from 'electrobun/main/tray'
 import { Screen } from 'electrobun/main/native'
-import { panelPosition } from './panel-position'
+import { panelPosition, panelSize } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
 import { quit, setDockIconVisible, isDockIconVisible } from 'electrobun/main/utils'
 import { requests, type DesktopRPC } from '../rpc'
@@ -29,7 +29,7 @@ function togglePanel() {
       url,
       rpc,
       titleBarStyle: 'hidden',
-      frame: { x: 0, y: 0, width: 320, height: 510 },
+      frame: { x: 0, y: 0, ...panelSize },
       hidden: true,
     })
     panel.on('blur', () => panel?.hide())

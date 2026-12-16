@@ -24,3 +24,10 @@ test('places macOS tray panel below the menu bar', () => {
     ),
   ).toEqual({ x: 600, y: 32 })
 })
+
+test('keeps the full panel on screen near the bottom edge', () => {
+  expect(panelPosition({ x: 500, y: 780, width: 20, height: 20 }, [display])).toEqual({
+    x: 350,
+    y: 290,
+  })
+})

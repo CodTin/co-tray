@@ -1,5 +1,7 @@
 type Rectangle = { x: number; y: number; width: number; height: number }
 
+export const panelSize = { width: 320, height: 510 }
+
 export function panelPosition(tray: Rectangle, displays: Rectangle[], primaryHeight?: number) {
   if (primaryHeight !== undefined) tray = { ...tray, y: primaryHeight - tray.y - tray.height }
   const center = { x: tray.x + tray.width / 2, y: tray.y + tray.height / 2 }
@@ -14,11 +16,11 @@ export function panelPosition(tray: Rectangle, displays: Rectangle[], primaryHei
       (nearest, bounds) => (!nearest || distance(bounds) < distance(nearest) ? bounds : nearest),
       undefined,
     )
-  const x = Math.round(center.x - 160)
+  const x = Math.round(center.x - panelSize.width / 2)
   const y = Math.round(tray.y + tray.height)
   if (!display) return { x, y }
   return {
-    x: Math.max(display.x, Math.min(x, display.x + display.width - 320)),
-    y: Math.max(display.y, Math.min(y, display.y + display.height - 328)),
+    x: Math.max(display.x, Math.min(x, display.x + display.width - panelSize.width)),
+    y: Math.max(display.y, Math.min(y, display.y + display.height - panelSize.height)),
   }
 }

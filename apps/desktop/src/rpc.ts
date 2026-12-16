@@ -18,6 +18,13 @@ export type DesktopRPC = {
       balance: { params: undefined; response: { balance: number } | { error: string } }
       sessions: { params: undefined; response: { sessions: Session[] } | { error: string } }
       retryBalance: { params: undefined; response: { balance: number } | { error: string } }
+      refreshPanel: {
+        params: { manual: boolean }
+        response: {
+          balance: { balance: number } | { error: string }
+          sessions: { sessions: Session[] } | { error: string }
+        }
+      }
       smoke: { params: undefined; response: boolean }
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
@@ -25,7 +32,15 @@ export type DesktopRPC = {
     }
     messages: { ready: string }
   }
-  webview: { requests: {}; messages: {} }
+  webview: {
+    requests: {}
+    messages: {
+      refreshed: {
+        balance: { balance: number } | { error: string }
+        sessions: { sessions: Session[] } | { error: string }
+      }
+    }
+  }
 }
 
 const children = new Set<ChildProcess>()

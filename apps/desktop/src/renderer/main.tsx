@@ -9,7 +9,12 @@ const root = createRoot(document.getElementById('root')!)
 if (location.search === '?dashboard') {
   root.render(<main className="dashboard">CoTray</main>)
 } else {
-  const rpc = Electroview.defineRPC<DesktopRPC>({ handlers: {} })
+  let onRefreshed:
+    | ((value: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => void)
+    | undefined
+  const rpc = Electroview.defineRPC<DesktopRPC>({
+    handlers: { messages: { refreshed: (value) => onRefreshed?.(value) } },
+  })
   new Electroview({ rpc })
   function Panel() {
     const [balance, setBalance] = useState('Loading balance…')
@@ -19,40 +24,30 @@ if (location.search === '?dashboard') {
       ReturnType<typeof rpc.request.sessions>
     > | null>(null)
     useEffect(() => {
-      let sequence = 0
-      function refresh(manual = false) {
-        const current = ++sequence
-        setBalance('Loading balance…')
-        void (async () => {
-          try {
-            const result = await (manual ? rpc.request.retryBalance() : rpc.request.balance())
-            if (current !== sequence) return
-            setAuthRequired(
-              'error' in result && result.error.includes('authentication is required'),
-            )
-            setBalance(
-              'balance' in result
-                ? `${result.balance.toFixed(2)} CU`
-                : `Balance unknown. ${result.error}`,
-            )
-          } catch {
-            if (current !== sequence) return
-            setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
-          }
-          try {
-            const result = await rpc.request.sessions()
-            if (current === sequence) setSessions(result)
-          } catch {
-            if (current === sequence) setSessions({ error: 'Unable to read sessions.' })
-          }
-        })()
+      let active = true
+      const apply = ({
+        balance: result,
+        sessions: list,
+      }: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => {
+        if (!active) return
+        setAuthRequired('error' in result && result.error.includes('authentication is required'))
+        setBalance(
+          'balance' in result
+            ? `${result.balance.toFixed(2)} CU`
+            : `Balance unknown. ${result.error}`,
+        )
+        setSessions(list)
       }
-      refresh(retry > 0)
-      const onFocus = () => refresh()
-      window.addEventListener('focus', onFocus)
+      onRefreshed = apply
+      void rpc.request
+        .refreshPanel({ manual: retry > 0 })
+        .then(apply)
+        .catch(() => {
+          if (active) setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
+        })
       return () => {
-        sequence++
-        window.removeEventListener('focus', onFocus)
+        active = false
+        onRefreshed = undefined
       }
     }, [retry])
     return (

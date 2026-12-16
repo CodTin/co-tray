@@ -13,7 +13,7 @@
     "lint:fix": "pnpm check:source && vp lint --fix",
     "fmt": "vp fmt --write",
     "fmt:check": "vp fmt --check",
-    "check": "pnpm check:source && vp check && pnpm typecheck",
+    "check": "pnpm sdk && pnpm check:source && vp check && pnpm typecheck",
     "check:fix": "pnpm check:source && vp check --fix && pnpm typecheck",
     "test": "vp test run",
     "test:e2e": "playwright test",

@@ -15,6 +15,7 @@
     ".hutch/devkit/api/sdks/main/entries/browser-view.ts",
     ".hutch/devkit/api/sdks/main/entries/browser-window.ts",
     ".hutch/devkit/api/sdks/main/entries/rpc.ts",
+    ".hutch/devkit/api/sdks/main/entries/native.ts",
     ".hutch/devkit/api/sdks/main/entries/tray.ts",
     ".hutch/devkit/api/sdks/main/entries/updater.ts",
     ".hutch/devkit/api/sdks/main/entries/utils.ts"

@@ -1,0 +1,23 @@
+type Rectangle = { x: number; y: number; width: number; height: number }
+
+export function panelPosition(tray: Rectangle, displays: Rectangle[]) {
+  const center = { x: tray.x + tray.width / 2, y: tray.y + tray.height / 2 }
+  const distance = (bounds: Rectangle) => {
+    const dx = Math.max(bounds.x - center.x, 0, center.x - bounds.x - bounds.width)
+    const dy = Math.max(bounds.y - center.y, 0, center.y - bounds.y - bounds.height)
+    return dx * dx + dy * dy
+  }
+  const display = displays
+    .filter((bounds) => bounds.width > 0 && bounds.height > 0)
+    .reduce<Rectangle | undefined>(
+      (nearest, bounds) => (!nearest || distance(bounds) < distance(nearest) ? bounds : nearest),
+      undefined,
+    )
+  const x = Math.round(center.x - 160)
+  const y = Math.round(tray.y + tray.height)
+  if (!display) return { x, y }
+  return {
+    x: Math.max(display.x, Math.min(x, display.x + display.width - 320)),
+    y: Math.max(display.y, Math.min(y, display.y + display.height - 328)),
+  }
+}

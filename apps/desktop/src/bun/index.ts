@@ -1,6 +1,8 @@
 import { BrowserWindow } from 'electrobun/main/browser-window'
 import { BrowserView } from 'electrobun/main/browser-view'
 import { Tray } from 'electrobun/main/tray'
+import { Screen } from 'electrobun/main/native'
+import { panelPosition } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
 import { quit, setDockIconVisible, isDockIconVisible } from 'electrobun/main/utils'
 import { requests, type DesktopRPC } from '../rpc'
@@ -31,10 +33,11 @@ function togglePanel() {
     })
     panel.on('blur', () => panel?.hide())
   }
-  panel.setPosition(
-    Math.round(bounds.x + bounds.width / 2 - 160),
-    Math.round(bounds.y + bounds.height),
+  const position = panelPosition(
+    bounds,
+    Screen.getAllDisplays().map((display) => display.bounds),
   )
+  panel.setPosition(position.x, position.y)
   panel.show()
 }
 
@@ -69,7 +72,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         console.log('CO_TRAY_DASHBOARD_OPEN')
         openDashboard()
         if (dashboard !== first || !dashboard.isVisible()) throw new Error('Dashboard was replaced')
-        console.log('CO_TRAY_DASHBOARD_FOCUSED')
+        console.log('CO_TRAY_DASHBOARD_REUSED')
         await new Promise<void>((resolve) => {
           first.on('close', () => resolve())
           first.close()

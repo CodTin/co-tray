@@ -1,0 +1,96 @@
+:root {
+  color-scheme: light dark;
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  color: #242424;
+  background: #fafafa;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+.panel {
+  padding: 18px;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 16px;
+}
+header strong {
+  font-size: 15px;
+}
+.mark {
+  color: #e6a234;
+  font-size: 12px;
+}
+.status {
+  margin-left: auto;
+  color: #777;
+  font-size: 11px;
+}
+section {
+  border-top: 1px solid #e8e8e8;
+  padding: 14px 0;
+}
+h2 {
+  font-size: 12px;
+  margin: 0 0 7px;
+}
+p {
+  color: #888;
+  margin: 0;
+}
+footer {
+  border-top: 1px solid #e8e8e8;
+  padding-top: 9px;
+  display: grid;
+  gap: 2px;
+}
+button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  padding: 8px;
+  cursor: pointer;
+}
+button:hover,
+button:focus-visible {
+  background: #ededed;
+}
+button span {
+  float: right;
+  color: #888;
+}
+.dashboard {
+  height: 100vh;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #ededed;
+    background: #202020;
+  }
+  section,
+  footer {
+    border-color: #3a3a3a;
+  }
+  .status,
+  p {
+    color: #aaa;
+  }
+  button:hover,
+  button:focus-visible {
+    background: #383838;
+  }
+}

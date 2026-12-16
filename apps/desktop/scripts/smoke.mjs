@@ -7,5 +7,13 @@ const output = execFileSync('electrobun', ['run'], {
   timeout: 30000,
   encoding: 'utf8',
 })
+for (const marker of [
+  'CO_TRAY_STARTED',
+  'CO_TRAY_PANEL_OPEN',
+  'CO_TRAY_PANEL_CLOSED',
+  'CO_TRAY_QUIT',
+]) {
+  assert.ok(output.includes(marker), output)
+}
 assert.ok(output.includes('CO_TRAY_READY=' + process.platform), output)
 console.log('Desktop RPC OK:', process.platform)

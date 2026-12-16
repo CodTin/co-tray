@@ -20,3 +20,11 @@ test('refreshes every minute until stopped and merges concurrent requests', asyn
   expect(balance).toHaveBeenCalledTimes(2)
   vi.useRealTimers()
 })
+
+test('manual refresh passes retry through one balance query', async () => {
+  const balance = vi.fn(async (_manual: boolean) => 1)
+  const scheduler = createRefresh(balance, async () => [])
+  await scheduler.refresh(true)
+  expect(balance).toHaveBeenCalledTimes(1)
+  expect(balance).toHaveBeenCalledWith(true)
+})

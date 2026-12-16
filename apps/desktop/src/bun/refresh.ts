@@ -1,13 +1,13 @@
 export function createRefresh<T, U>(
-  balance: () => Promise<T>,
+  balance: (manual: boolean) => Promise<T>,
   sessions: () => Promise<U>,
   onUpdate: (value: { balance: T; sessions: U }) => void = () => {},
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
   let timer: ReturnType<typeof setInterval> | undefined
-  const refresh = () => {
+  const refresh = (manual = false) => {
     if (!pending) {
-      pending = Promise.all([balance(), sessions()])
+      pending = Promise.all([balance(manual), sessions()])
         .then(([balance, sessions]) => {
           const value = { balance, sessions }
           onUpdate(value)

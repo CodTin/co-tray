@@ -10,9 +10,13 @@ import { createRefresh } from './refresh'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
-const refresh = createRefresh(requests.balance, requests.sessions, (value) => {
-  if (panel) rpc.send.refreshed(value)
-})
+const refresh = createRefresh(
+  (manual) => (manual ? requests.retryBalance() : requests.balance()),
+  requests.sessions,
+  (value) => {
+    if (panel) rpc.send.refreshed(value)
+  },
+)
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
@@ -72,10 +76,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
       ...requests,
-      refreshPanel: async ({ manual }) => {
-        if (manual) await requests.retryBalance()
-        return refresh.refresh()
-      },
+      refreshPanel: ({ manual }) => refresh.refresh(manual),
       smoke: () => smoke,
       openDashboard: () => {
         openDashboard()

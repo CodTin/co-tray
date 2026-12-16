@@ -38,22 +38,49 @@ function togglePanel() {
   panel.show()
 }
 
+function openDashboard() {
+  panel?.hide()
+  if (dashboard) {
+    dashboard.activate()
+    return dashboard
+  }
+  dashboard = new BrowserWindow({
+    title: 'CoTray',
+    url: `${url}?dashboard`,
+    frame: { width: 880, height: 600 },
+  })
+  dashboard.on('close', () => {
+    dashboard = undefined
+  })
+  return dashboard
+}
+
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
       ...requests,
       smoke: () => smoke,
       openDashboard: () => {
-        panel?.hide()
-        if (dashboard) return dashboard.activate()
-        dashboard = new BrowserWindow({
-          title: 'CoTray',
-          url: `${url}?dashboard`,
-          frame: { width: 880, height: 600 },
+        openDashboard()
+      },
+      smokeDashboard: async () => {
+        if (!smoke || !dashboard?.isVisible()) throw new Error('Dashboard did not open')
+        const first = dashboard
+        console.log('CO_TRAY_DASHBOARD_OPEN')
+        openDashboard()
+        if (dashboard !== first || !dashboard.isVisible()) throw new Error('Dashboard was replaced')
+        console.log('CO_TRAY_DASHBOARD_FOCUSED')
+        await new Promise<void>((resolve) => {
+          first.on('close', () => resolve())
+          first.close()
         })
-        dashboard.on('close', () => {
-          dashboard = undefined
-        })
+        if (dashboard) throw new Error('Dashboard did not close')
+        console.log('CO_TRAY_DASHBOARD_CLOSED')
+        const reopened = openDashboard()
+        if (reopened === first || !reopened.isVisible()) {
+          throw new Error('Dashboard did not reopen')
+        }
+        console.log('CO_TRAY_DASHBOARD_REOPENED')
       },
       quitApp: () => {
         if (smoke) console.log('CO_TRAY_QUIT')

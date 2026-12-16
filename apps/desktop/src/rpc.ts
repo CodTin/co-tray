@@ -4,6 +4,7 @@ export type DesktopRPC = {
       platform: { params: undefined; response: string }
       smoke: { params: undefined; response: boolean }
       openDashboard: { params: undefined; response: void }
+      smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
     }
     messages: { ready: string }

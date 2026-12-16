@@ -11,6 +11,10 @@ for (const marker of [
   'CO_TRAY_STARTED',
   'CO_TRAY_PANEL_OPEN',
   'CO_TRAY_PANEL_CLOSED',
+  'CO_TRAY_DASHBOARD_OPEN',
+  'CO_TRAY_DASHBOARD_FOCUSED',
+  'CO_TRAY_DASHBOARD_CLOSED',
+  'CO_TRAY_DASHBOARD_REOPENED',
   'CO_TRAY_QUIT',
 ]) {
   assert.ok(output.includes(marker), output)

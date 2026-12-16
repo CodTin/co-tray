@@ -46,6 +46,8 @@ if (location.search === '?dashboard') {
     const platform = await rpc.request.platform()
     await rpc.send.ready(platform)
     if (await rpc.request.smoke()) {
+      await rpc.request.openDashboard()
+      await rpc.request.smokeDashboard()
       await rpc.request.quitApp()
     }
   })()

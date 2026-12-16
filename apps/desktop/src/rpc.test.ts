@@ -27,3 +27,55 @@ test('WebView 读取主进程平台并回传就绪消息', async () => {
   await view.send.ready(platform)
   expect(ready).toHaveBeenCalledWith(platform)
 })
+
+test('RPC reads the current balance from CLI output', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-cli-'))
+  const oldPath = process.env.PATH
+  try {
+    process.env.PATH = dir
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "Usage rate: 99/hr\\nCurrent balance: 0 compute units\\nExtra: yes\\n"\n',
+      { mode: 0o755 },
+    )
+    const main = defineElectrobunRPC<DesktopRPC, 'bun'>('bun', {
+      handlers: { requests, messages: { ready: () => {} } },
+    })
+    const view = defineElectrobunRPC<DesktopRPC, 'webview'>('webview', { handlers: {} })
+    let receiveMain: (packet: unknown) => void
+    let receiveView: (packet: unknown) => void
+    main.setTransport({
+      registerHandler: (handler) => {
+        receiveMain = handler
+      },
+      send: (packet) => receiveView(packet),
+    })
+    view.setTransport({
+      registerHandler: (handler) => {
+        receiveView = handler
+      },
+      send: (packet) => receiveMain(packet),
+    })
+    expect(await view.request.balance()).toEqual({ balance: 0 })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "Current balance: 12.34 compute units\\nUsage rate: 99/hr\\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.balance()).toEqual({ balance: 12.34 })
+    writeFileSync(path.join(dir, 'colab'), '#!/bin/sh\nprintf "Usage rate: 99/hr\\n"\n', {
+      mode: 0o755,
+    })
+    expect(await view.request.balance()).toEqual({
+      error: expect.stringContaining('Unable to read balance'),
+    })
+    writeFileSync(path.join(dir, 'colab'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    expect(await view.request.balance()).toEqual({ error: expect.stringContaining('colab usage') })
+  } finally {
+    process.env.PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

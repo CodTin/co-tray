@@ -1,6 +1,7 @@
 type Rectangle = { x: number; y: number; width: number; height: number }
 
-export function panelPosition(tray: Rectangle, displays: Rectangle[]) {
+export function panelPosition(tray: Rectangle, displays: Rectangle[], primaryHeight?: number) {
+  if (primaryHeight !== undefined) tray = { ...tray, y: primaryHeight - tray.y - tray.height }
   const center = { x: tray.x + tray.width / 2, y: tray.y + tray.height / 2 }
   const distance = (bounds: Rectangle) => {
     const dx = Math.max(bounds.x - center.x, 0, center.x - bounds.x - bounds.width)

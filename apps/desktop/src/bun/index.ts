@@ -33,9 +33,12 @@ function togglePanel() {
     })
     panel.on('blur', () => panel?.hide())
   }
+  const displays = Screen.getAllDisplays()
+  const primary = displays.find((display) => display.isPrimary)
   const position = panelPosition(
     bounds,
-    Screen.getAllDisplays().map((display) => display.bounds),
+    displays.map((display) => display.bounds),
+    process.platform === 'darwin' ? primary?.bounds.height : undefined,
   )
   panel.setPosition(position.x, position.y)
   panel.show()

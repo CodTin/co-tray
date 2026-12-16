@@ -14,3 +14,13 @@ test('clamps the panel to the display nearest the tray', () => {
 test('preserves tray positioning when display information is unavailable', () => {
   expect(panelPosition({ x: 400, y: 0, width: 20, height: 24 }, [])).toEqual({ x: 250, y: 24 })
 })
+
+test('places macOS tray panel below the menu bar', () => {
+  expect(
+    panelPosition(
+      { x: 728, y: 1048, width: 64, height: 22 },
+      [{ x: 0, y: 0, width: 1920, height: 1080 }],
+      1080,
+    ),
+  ).toEqual({ x: 600, y: 32 })
+})

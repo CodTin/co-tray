@@ -35,7 +35,6 @@ test-results/
 /.mcp.json
 /opencode.jsonc
 /skills-lock.json
-/AGENTS.md
 /GEMINI.md
 
 .idea/

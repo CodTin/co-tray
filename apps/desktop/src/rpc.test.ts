@@ -234,3 +234,38 @@ test('RPC matches ready events by endpoint, not session name', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('concurrent sessions calls share one CLI request and respect the auth gate', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-concurrent-'))
+  const oldPath = process.env.PATH
+  const oldHome = process.env.HOME
+  try {
+    process.env.PATH = dir
+    process.env.HOME = dir
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\necho call >> "$HOME/calls"\nsleep 0.1\nprintf "[colab] No active sessions found on server.\\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await Promise.all([requests.sessions(), requests.sessions()])).toEqual([
+      { sessions: [] },
+      { sessions: [] },
+    ])
+    expect(readFileSync(path.join(dir, 'calls'), 'utf8')).toBe('call\n')
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\necho call >> "$HOME/calls"\necho "To authorize colab-cli" >&2\nexit 1\n',
+      { mode: 0o755 },
+    )
+    expect(await requests.sessions()).toEqual({ error: expect.stringContaining('sign in') })
+    expect(await requests.sessions()).toEqual({ error: expect.stringContaining('sign in') })
+    expect(readFileSync(path.join(dir, 'calls'), 'utf8')).toBe('call\ncall\n')
+  } finally {
+    process.env.PATH = oldPath
+    process.env.HOME = oldHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

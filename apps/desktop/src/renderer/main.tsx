@@ -23,16 +23,9 @@ if (location.search === '?dashboard') {
       function refresh(manual = false) {
         const current = ++sequence
         setBalance('Loading balance…')
-        void rpc.request
-          .sessions()
-          .then((result) => {
-            if (current === sequence) setSessions(result)
-          })
-          .catch(() => {
-            if (current === sequence) setSessions({ error: 'Unable to read sessions.' })
-          })
-        void (manual ? rpc.request.retryBalance() : rpc.request.balance())
-          .then((result) => {
+        void (async () => {
+          try {
+            const result = await (manual ? rpc.request.retryBalance() : rpc.request.balance())
             if (current !== sequence) return
             setAuthRequired(
               'error' in result && result.error.includes('authentication is required'),
@@ -42,11 +35,17 @@ if (location.search === '?dashboard') {
                 ? `${result.balance.toFixed(2)} CU`
                 : `Balance unknown. ${result.error}`,
             )
-          })
-          .catch(() => {
-            if (current === sequence)
-              setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
-          })
+          } catch {
+            if (current !== sequence) return
+            setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
+          }
+          try {
+            const result = await rpc.request.sessions()
+            if (current === sequence) setSessions(result)
+          } catch {
+            if (current === sequence) setSessions({ error: 'Unable to read sessions.' })
+          }
+        })()
       }
       refresh(retry > 0)
       const onFocus = () => refresh()

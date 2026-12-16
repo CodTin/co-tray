@@ -111,7 +111,9 @@ export const requests = {
   balance: () => balance(),
   retryBalance: () => balance(true),
   sessions: async (): Promise<{ sessions: Session[] } | { error: string }> => {
+    if (pendingSessions) return pendingSessions
     if (pendingBalance) await pendingBalance
+    if (pendingSessions) return pendingSessions
     const marker = join(
       homedir(),
       'Library',

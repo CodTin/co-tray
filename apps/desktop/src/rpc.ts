@@ -11,6 +11,8 @@ type Session = {
   estimated?: boolean
 }
 
+type BalanceStatus = { balance?: number; updatedAt?: string; error?: string }
+
 export type DesktopRPC = {
   bun: {
     requests: {
@@ -21,7 +23,7 @@ export type DesktopRPC = {
       refreshPanel: {
         params: { manual: boolean }
         response: {
-          balance: { balance: number } | { error: string }
+          balance: BalanceStatus
           sessions: { sessions: Session[] } | { error: string }
         }
       }
@@ -36,7 +38,7 @@ export type DesktopRPC = {
     requests: {}
     messages: {
       refreshed: {
-        balance: { balance: number } | { error: string }
+        balance: BalanceStatus
         sessions: { sessions: Session[] } | { error: string }
       }
     }

@@ -17,8 +17,9 @@ if (location.search === '?dashboard') {
   })
   new Electroview({ rpc })
   function Panel() {
-    const [balance, setBalance] = useState('Loading balance…')
-    const [authRequired, setAuthRequired] = useState(false)
+    const [balance, setBalance] = useState<
+      Awaited<ReturnType<typeof rpc.request.refreshPanel>>['balance'] | null
+    >(null)
     const [retry, setRetry] = useState(0)
     const [sessions, setSessions] = useState<Awaited<
       ReturnType<typeof rpc.request.sessions>
@@ -30,12 +31,7 @@ if (location.search === '?dashboard') {
         sessions: list,
       }: Awaited<ReturnType<typeof rpc.request.refreshPanel>>) => {
         if (!active) return
-        setAuthRequired('error' in result && result.error.includes('authentication is required'))
-        setBalance(
-          'balance' in result
-            ? `${result.balance.toFixed(2)} CU`
-            : `Balance unknown. ${result.error}`,
-        )
+        setBalance(result)
         setSessions(list)
       }
       onRefreshed = apply
@@ -43,7 +39,8 @@ if (location.search === '?dashboard') {
         .refreshPanel({ manual: retry > 0 })
         .then(apply)
         .catch(() => {
-          if (active) setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
+          if (active)
+            setBalance((previous) => ({ ...previous, error: 'Unable to refresh. Try again.' }))
         })
       return () => {
         active = false
@@ -58,10 +55,23 @@ if (location.search === '?dashboard') {
         </header>
         <section>
           <h2>Compute units</h2>
-          <p>{balance}</p>
-          <button onClick={() => setRetry((value) => value + 1)}>
-            {authRequired ? 'Retry balance' : 'Refresh'}
-          </button>
+          <p>
+            {!balance
+              ? 'Loading balance…'
+              : balance.balance === undefined
+                ? 'Balance unknown.'
+                : `${balance.balance.toFixed(2)} CU`}
+          </p>
+          {balance?.updatedAt && (
+            <p>Last updated: {new Date(balance.updatedAt).toLocaleString()}</p>
+          )}
+          {balance?.error && (
+            <p>
+              {balance.balance !== undefined ? 'Stale. ' : ''}
+              {balance.error}
+            </p>
+          )}
+          <button onClick={() => setRetry((value) => value + 1)}>Refresh</button>
         </section>
         <section>
           <h2>

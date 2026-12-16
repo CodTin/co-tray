@@ -10,8 +10,16 @@ import { createRefresh } from './refresh'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
+let lastBalance: { balance: number; updatedAt: string } | undefined
 const refresh = createRefresh(
-  (manual) => (manual ? requests.retryBalance() : requests.balance()),
+  async (manual) => {
+    const result = await (manual ? requests.retryBalance() : requests.balance())
+    if ('balance' in result) {
+      lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
+      return lastBalance
+    }
+    return { ...lastBalance, error: result.error }
+  },
   requests.sessions,
   (value) => {
     if (panel) rpc.send.refreshed(value)

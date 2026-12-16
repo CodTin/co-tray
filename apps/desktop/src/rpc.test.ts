@@ -101,6 +101,12 @@ test('RPC reads the current balance from CLI output', async () => {
     expect(await view.request.balance()).toEqual({
       error: expect.not.stringContaining('sign in'),
     })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "[colab] No active sessions found on server.\\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.sessions()).toEqual({ sessions: [] })
     writeFileSync(path.join(dir, 'colab'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('colab usage') })
     rmSync(path.join(dir, 'colab'))

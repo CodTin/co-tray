@@ -179,3 +179,47 @@ test('RPC reports sessions and rejects unrecognized CLI output', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('RPC matches ready events by endpoint, not session name', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-time-'))
+  const oldPath = process.env.PATH
+  const oldHome = process.env.HOME
+  try {
+    process.env.PATH = dir
+    process.env.HOME = dir
+    const history = path.join(dir, '.config/colab-cli/history')
+    mkdirSync(history, { recursive: true })
+    writeFileSync(
+      path.join(history, 'same.jsonl'),
+      JSON.stringify({
+        event_type: 'session_created',
+        endpoint: 'endpoint-2',
+        timestamp: '2026-01-01T00:00:00Z',
+      }) + '\n',
+    )
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "[same] endpoint-1 | Hardware: T4 | Shape: Standard | Variant: GPU\\n[same] endpoint-2 | Hardware: T4 | Shape: Standard | Variant: GPU\\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await requests.sessions()).toEqual({
+      sessions: [
+        { name: 'same', endpoint: 'endpoint-1', hardware: 'T4' },
+        {
+          name: 'same',
+          endpoint: 'endpoint-2',
+          hardware: 'T4',
+          createdAt: '2026-01-01T00:00:00Z',
+          estimated: true,
+        },
+      ],
+    })
+  } finally {
+    process.env.PATH = oldPath
+    process.env.HOME = oldHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

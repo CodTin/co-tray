@@ -1,9 +1,15 @@
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-type Session = { name: string; endpoint: string; hardware: string }
+type Session = {
+  name: string
+  endpoint: string
+  hardware: string
+  createdAt?: string
+  estimated?: boolean
+}
 
 export type DesktopRPC = {
   bun: {
@@ -140,6 +146,34 @@ export const requests = {
               hardware: match[4]!.trim() === 'TPU' ? `TPU ${hardware}` : hardware,
             })
           }
+          try {
+            const dir = join(homedir(), '.config', 'colab-cli', 'history')
+            for (const file of readdirSync(dir).filter((name) => name.endsWith('.jsonl'))) {
+              try {
+                for (const line of readFileSync(join(dir, file), 'utf8').split('\n')) {
+                  try {
+                    const event = JSON.parse(line)
+                    if (
+                      event.event_type !== 'session_created' ||
+                      typeof event.endpoint !== 'string' ||
+                      typeof event.timestamp !== 'string' ||
+                      !Number.isFinite(Date.parse(event.timestamp))
+                    )
+                      continue
+                    const session = sessions.find((item) => item.endpoint === event.endpoint)
+                    if (
+                      session &&
+                      (!session.createdAt ||
+                        Date.parse(event.timestamp) > Date.parse(session.createdAt))
+                    ) {
+                      session.createdAt = event.timestamp
+                      session.estimated = true
+                    }
+                  } catch {}
+                }
+              } catch {}
+            }
+          } catch {}
           resolve({ sessions })
         },
       )

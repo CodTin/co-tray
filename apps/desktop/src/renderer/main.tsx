@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Electroview } from 'electrobun/view'
 import './panel.css'
 import type { DesktopRPC } from '../rpc'
+import { Duration } from './duration'
 
 const root = createRoot(document.getElementById('root')!)
 if (location.search === '?dashboard') {
@@ -85,7 +86,10 @@ if (location.search === '?dashboard') {
                   <div className="session-name">
                     <b>{session.name}</b> <span>({session.endpoint})</span>
                   </div>
-                  <div>{session.hardware}</div>
+                  <div className="session-details">
+                    <span>{session.hardware}</span>
+                    <Duration createdAt={session.createdAt} estimated={session.estimated} />
+                  </div>
                 </li>
               ))}
             </ul>

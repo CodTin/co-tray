@@ -19,6 +19,6 @@ export default defineConfig({
     },
   ],
   resolve: { alias: electrobunViteAliases(resolve(import.meta.dirname, '.hutch/devkit')) },
-  test: { name: 'desktop', include: ['src/**/*.test.{ts,tsx}'] },
+  test: { name: 'desktop', environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
   server: { host: '127.0.0.1', port: 5174, strictPort: true },
 })

@@ -57,6 +57,11 @@ p {
   height: 40px;
   min-width: 0;
 }
+.session-details {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
 .session-name {
   display: flex;
   gap: 4px;

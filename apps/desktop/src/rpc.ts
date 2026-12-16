@@ -34,11 +34,17 @@ export const requests = {
         'colab',
         ['usage'],
         { env: { ...process.env, PATH: path }, timeout: 10000, maxBuffer: 1024 * 1024 },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
           if (error) {
             resolve({
               error:
-                'Unable to read balance. Check that the Colab CLI is installed and run colab usage in Terminal to sign in.',
+                error.code === 'ENOENT'
+                  ? 'Colab CLI not found. Install it in Terminal with: uv tool install google-colab-cli'
+                  : /To authorize colab-cli|Enter the authorization code|No valid default credentials found/i.test(
+                        stderr,
+                      )
+                    ? 'Colab authentication is required. Run colab usage in Terminal to sign in.'
+                    : 'Unable to read balance. Run colab usage in Terminal to check the error.',
             })
             return
           }

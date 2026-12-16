@@ -34,8 +34,10 @@ test('RPC reads the current balance from CLI output', async () => {
   const path = await import('node:path')
   const dir = mkdtempSync(path.join(tmpdir(), 'co-tray-cli-'))
   const oldPath = process.env.PATH
+  const oldHome = process.env.HOME
   try {
     process.env.PATH = dir
+    process.env.HOME = dir
     writeFileSync(
       path.join(dir, 'colab'),
       '#!/bin/sh\nprintf "Usage rate: 99/hr\\nCurrent balance: 0 compute units\\nExtra: yes\\n"\n',
@@ -72,10 +74,33 @@ test('RPC reads the current balance from CLI output', async () => {
     expect(await view.request.balance()).toEqual({
       error: expect.stringContaining('Unable to read balance'),
     })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "To authorize colab-cli, visit this URL in any browser:\n" >&2\nexit 1\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.balance()).toEqual({ error: expect.stringContaining('sign in') })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "service unavailable\n" >&2\nexit 1\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.balance()).toEqual({ error: expect.not.stringContaining('sign in') })
     writeFileSync(path.join(dir, 'colab'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     expect(await view.request.balance()).toEqual({ error: expect.stringContaining('colab usage') })
+    rmSync(path.join(dir, 'colab'))
+    expect(await view.request.balance()).toEqual({
+      error: expect.stringContaining('uv tool install google-colab-cli'),
+    })
+    writeFileSync(
+      path.join(dir, 'colab'),
+      '#!/bin/sh\nprintf "Current balance: 7.25 compute units\n"\n',
+      { mode: 0o755 },
+    )
+    expect(await view.request.balance()).toEqual({ balance: 7.25 })
   } finally {
     process.env.PATH = oldPath
+    process.env.HOME = oldHome
     rmSync(dir, { recursive: true, force: true })
   }
 })

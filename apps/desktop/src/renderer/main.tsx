@@ -13,23 +13,37 @@ if (location.search === '?dashboard') {
   function Panel() {
     const [balance, setBalance] = useState('Loading balance…')
     useEffect(() => {
-      void rpc.request
-        .balance()
-        .then((result) => {
-          setBalance(
-            'balance' in result
-              ? `${result.balance.toFixed(2)} CU`
-              : `Balance unknown. ${result.error}`,
-          )
-        })
-        .catch(() => setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.'))
+      let sequence = 0
+      function refresh() {
+        const current = ++sequence
+        setBalance('Loading balance…')
+        void rpc.request
+          .balance()
+          .then((result) => {
+            if (current !== sequence) return
+            setBalance(
+              'balance' in result
+                ? `${result.balance.toFixed(2)} CU`
+                : `Balance unknown. ${result.error}`,
+            )
+          })
+          .catch(() => {
+            if (current === sequence)
+              setBalance('Balance unknown. Run colab usage in Terminal to check your CLI.')
+          })
+      }
+      refresh()
+      window.addEventListener('focus', refresh)
+      return () => {
+        sequence++
+        window.removeEventListener('focus', refresh)
+      }
     }, [])
     return (
       <main className="panel">
         <header>
           <span className="mark">●</span>
           <strong>CoTray</strong>
-          <span className="status">Not connected</span>
         </header>
         <section>
           <h2>Compute units</h2>

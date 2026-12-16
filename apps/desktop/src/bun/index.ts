@@ -5,7 +5,7 @@ import { Screen } from 'electrobun/main/native'
 import { panelPosition, panelSize } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
 import { quit, setDockIconVisible, isDockIconVisible } from 'electrobun/main/utils'
-import { requests, type DesktopRPC } from '../rpc'
+import { requests, stopQueries, type DesktopRPC } from '../rpc'
 import { createRefresh } from './refresh'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
@@ -95,6 +95,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       },
       quitApp: () => {
         refresh.stop()
+        stopQueries()
         if (smoke) console.log('CO_TRAY_QUIT')
         setTimeout(() => quit(0), 50)
       },

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { existsSync, mkdirSync, rmSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,6 +26,11 @@ export type DesktopRPC = {
     messages: { ready: string }
   }
   webview: { requests: {}; messages: {} }
+}
+
+const children = new Set<ChildProcess>()
+export function stopQueries() {
+  for (const child of children) child.kill()
 }
 
 let pendingSessions: Promise<{ sessions: Session[] } | { error: string }> | undefined
@@ -99,6 +104,8 @@ function balance(retry = false): Promise<{ balance: number } | { error: string }
         )
       },
     )
+    children.add(child)
+    child.once('exit', () => children.delete(child))
     child.stdin?.end()
   }).finally(() => {
     pendingBalance = undefined
@@ -232,6 +239,8 @@ export const requests = {
           resolve({ sessions })
         },
       )
+      children.add(child)
+      child.once('exit', () => children.delete(child))
       child.stdin?.end()
     })
     pendingSessions = operation

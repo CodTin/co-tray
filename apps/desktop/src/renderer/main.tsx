@@ -64,9 +64,9 @@ if (location.search === '?dashboard') {
         <section>
           <h2>Compute units</h2>
           <p>{balance}</p>
-          {authRequired && (
-            <button onClick={() => setRetry((value) => value + 1)}>Retry balance</button>
-          )}
+          <button onClick={() => setRetry((value) => value + 1)}>
+            {authRequired ? 'Retry balance' : 'Refresh'}
+          </button>
         </section>
         <section>
           <h2>

@@ -20,7 +20,9 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         signal,
       })
       if (!response.ok) throw new Error('request failed')
-      return JSON.parse((await response.text()).replace(/^\)\]\}'\n/, '')) as unknown
+      const text = await response.text()
+      signal.throwIfAborted()
+      return JSON.parse(text.replace(/^\)\]\}'\n/, '')) as unknown
     }
   }
   return {

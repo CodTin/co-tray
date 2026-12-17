@@ -14,7 +14,7 @@ test('shares token refresh across independent balance and session queries', asyn
   vi.stubGlobal('fetch', fetchMock)
   const service = createOAuthService(
     'client',
-    { load: async () => 'refresh', save: async () => {} },
+    { load: async () => 'refresh', save: async () => {}, delete: async () => {} },
     async () => {},
   )
   expect(await Promise.all([service.balance(), service.sessions()])).toEqual([
@@ -24,4 +24,48 @@ test('shares token refresh across independent balance and session queries', asyn
   expect(
     fetchMock.mock.calls.filter(([url]) => url.includes('oauth2.googleapis.com')),
   ).toHaveLength(1)
+})
+
+test('sign out waits for in-flight writes and discards stale refresh', async () => {
+  let release!: () => void
+  let started!: () => void
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let saved: string | undefined = 'old'
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ access_token: 'access', expires_in: 3600, refresh_token: 'new' }),
+        ),
+    ),
+  )
+  const service = createOAuthService(
+    'client',
+    {
+      load: async () => saved,
+      save: async (token) => {
+        started()
+        await waiting
+        saved = token
+      },
+      delete: async () => {
+        saved = undefined
+      },
+    },
+    async () => {},
+  )
+  const query = service.balance()
+  await began
+  const logout = service.signOut()
+  release()
+  await logout
+  await query
+  expect(saved).toBeUndefined()
+  expect(await service.balance()).toEqual({ error: 'Unable to read balance.' })
 })

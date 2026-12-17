@@ -1,0 +1,41 @@
+export async function requestOAuthToken(
+  params: URLSearchParams,
+  send: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+) {
+  let response: Response
+  try {
+    response = await send('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params,
+      signal: AbortSignal.timeout(10_000),
+    })
+  } catch {
+    throw new Error('Unable to contact the OAuth server')
+  }
+  if (!response.ok) throw new Error('OAuth token request failed')
+  let value: unknown
+  try {
+    value = await response.json()
+  } catch {
+    throw new Error('Invalid OAuth token response')
+  }
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('access_token' in value) ||
+    typeof value.access_token !== 'string' ||
+    !value.access_token ||
+    !('expires_in' in value) ||
+    typeof value.expires_in !== 'number' ||
+    !Number.isFinite(value.expires_in) ||
+    value.expires_in <= 0 ||
+    ('refresh_token' in value && typeof value.refresh_token !== 'string')
+  )
+    throw new Error('Invalid OAuth token response')
+  return {
+    access_token: value.access_token,
+    expires_in: value.expires_in,
+    ...('refresh_token' in value ? { refresh_token: value.refresh_token as string } : {}),
+  }
+}

@@ -6,7 +6,14 @@ afterEach(() => vi.unstubAllGlobals())
 test('shares token refresh across independent balance and session queries', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url.includes('oauth2.googleapis.com'))
-      return new Response(JSON.stringify({ access_token: 'access', expires_in: 3600 }))
+      return new Response(
+        JSON.stringify({
+          access_token: 'access',
+          expires_in: 3600,
+          scope:
+            'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
+        }),
+      )
     return new Response(
       JSON.stringify(url.includes('ccu-info') ? { currentBalance: 0 } : { assignments: [] }),
     )
@@ -41,7 +48,13 @@ test('sign out waits for in-flight writes and discards stale refresh', async () 
     vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ access_token: 'access', expires_in: 3600, refresh_token: 'new' }),
+          JSON.stringify({
+            access_token: 'access',
+            expires_in: 3600,
+            scope:
+              'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
+            refresh_token: 'new',
+          }),
         ),
     ),
   )
@@ -105,6 +118,8 @@ test('signing in again replaces the cached access token', async () => {
             JSON.stringify({
               access_token: 'new-access',
               expires_in: 3600,
+              scope:
+                'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
               refresh_token: 'new-refresh',
             }),
           )
@@ -113,6 +128,8 @@ test('signing in again replaces the cached access token', async () => {
             access_token:
               params.get('refresh_token') === 'old-refresh' ? 'old-access' : 'new-access',
             expires_in: 3600,
+            scope:
+              'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
           }),
         )
       }

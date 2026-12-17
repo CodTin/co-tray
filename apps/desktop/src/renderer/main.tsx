@@ -23,10 +23,12 @@ if (location.search === '?dashboard') {
     const [retry, setRetry] = useState(0)
     const generation = useRef(0)
     const [clientId, setClientId] = useState('')
+    const [configured, setConfigured] = useState(false)
     const [authError, setAuthError] = useState('')
     const [clientSecret, setClientSecret] = useState('')
     useEffect(() => {
       void rpc.request.oauthClientId().then(setClientId)
+      void rpc.request.oauthConfigured().then(setConfigured)
     }, [])
     const [sessions, setSessions] = useState<{
       list: Extract<Awaited<ReturnType<typeof rpc.request.sessions>>, { sessions: unknown }> | null
@@ -74,18 +76,21 @@ if (location.search === '?dashboard') {
           <strong>CoTray</strong>
         </header>
         <section>
-          <label>
-            Google OAuth client ID
-            <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
-          </label>
-          <label>
-            Google OAuth client secret
-            <input
-              type="password"
-              value={clientSecret}
-              onChange={(event) => setClientSecret(event.target.value)}
-            />
-          </label>
+          <details open={!configured}>
+            <summary>OAuth configuration</summary>
+            <label>
+              Google OAuth client ID
+              <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
+            </label>
+            <label>
+              Google OAuth client secret
+              <input
+                type="password"
+                value={clientSecret}
+                onChange={(event) => setClientSecret(event.target.value)}
+              />
+            </label>
+          </details>
           <button
             onClick={() => {
               generation.current++
@@ -98,7 +103,10 @@ if (location.search === '?dashboard') {
                 .then((result) => {
                   setClientSecret('')
                   if (result.error) setAuthError(result.error)
-                  else setRetry((value) => value + 1)
+                  else {
+                    setConfigured(true)
+                    setRetry((value) => value + 1)
+                  }
                 })
                 .catch(() =>
                   setAuthError('Unable to sign in. Check your OAuth client configuration.'),

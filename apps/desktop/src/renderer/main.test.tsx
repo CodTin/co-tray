@@ -5,6 +5,7 @@ const { requests } = vi.hoisted(() => ({
   requests: {
     refreshPanel: vi.fn(),
     oauthClientId: vi.fn().mockResolvedValue(''),
+    oauthConfigured: vi.fn().mockResolvedValue(false),
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue('test'),

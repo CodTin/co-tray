@@ -36,6 +36,13 @@ export async function requestOAuthToken(
     ('refresh_token' in value && typeof value.refresh_token !== 'string')
   )
     throw new Error('Invalid OAuth token response')
+  if (
+    !('scope' in value) ||
+    typeof value.scope !== 'string' ||
+    !value.scope.split(' ').includes('https://www.googleapis.com/auth/colaboratory') ||
+    !value.scope.split(' ').includes('https://www.googleapis.com/auth/userinfo.email')
+  )
+    throw new Error('Colab permission not granted')
   return {
     access_token: value.access_token,
     expires_in: value.expires_in,

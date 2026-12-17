@@ -6,7 +6,13 @@ test('exchanges tokens in the request body', async () => {
     expect(url).toBe('https://oauth2.googleapis.com/token')
     expect(init?.method).toBe('POST')
     expect(init?.body).toBeInstanceOf(URLSearchParams)
-    return Response.json({ access_token: 'access', expires_in: 3600, refresh_token: 'refresh' })
+    return Response.json({
+      access_token: 'access',
+      expires_in: 3600,
+      refresh_token: 'refresh',
+      scope:
+        'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
+    })
   }
   await expect(requestOAuthToken(new URLSearchParams({ code: 'code' }), send)).resolves.toEqual({
     access_token: 'access',
@@ -27,4 +33,16 @@ test('rejects malformed and failed responses without exposing server content', a
       throw new Error('secret')
     }),
   ).rejects.toThrow('Unable to contact the OAuth server')
+})
+
+test('rejects tokens without the Colab permission', async () => {
+  await expect(
+    requestOAuthToken(new URLSearchParams(), async () =>
+      Response.json({
+        access_token: 'access',
+        expires_in: 3600,
+        scope: 'openid https://www.googleapis.com/auth/userinfo.email',
+      }),
+    ),
+  ).rejects.toThrow('Colab permission not granted')
 })

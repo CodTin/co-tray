@@ -3,6 +3,8 @@ import { enrichSessions } from './session-metadata'
 type Assignment = { endpoint: string; accelerator: string; variant: number }
 
 function failure(error: unknown, item: string) {
+  if (error instanceof Error && error.message === 'Colab permission not granted')
+    return 'Sign in again and select the Colab access permission on Google.'
   if (
     error instanceof Error &&
     (error.message === 'Sign in required' || error.message === 'OAuth token request failed')

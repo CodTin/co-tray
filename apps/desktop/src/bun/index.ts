@@ -35,8 +35,11 @@ const oauth = createOAuthService(
     if (!openExternal(url)) throw new Error('Unable to open browser')
   },
 )
+let hasClientSecret = false
 try {
-  oauth.setClientSecret(await loadClientSecret())
+  const secret = await loadClientSecret()
+  oauth.setClientSecret(secret)
+  hasClientSecret = Boolean(secret)
 } catch {}
 let authGeneration = 0
 let lastBalance: { balance: number; updatedAt: string } | undefined
@@ -140,6 +143,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       platform: requests.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       oauthClientId: () => clientId,
+      oauthConfigured: () => Boolean(clientId && hasClientSecret),
       signIn: async ({ clientId: next, clientSecret }) => {
         const value = next.trim()
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
@@ -150,6 +154,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
           await oauth.changeClientId(value)
           await deleteClientSecret()
           oauth.setClientSecret(undefined)
+          hasClientSecret = false
           mkdirSync(configDir, { recursive: true })
           writeFileSync(configFile, value, { mode: 0o600 })
           clientId = value
@@ -158,6 +163,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
           if (clientSecret) {
             await saveClientSecret(clientSecret)
             oauth.setClientSecret(clientSecret)
+            hasClientSecret = true
           }
           await oauth.signIn()
           void refresh.refresh()
@@ -180,6 +186,8 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
               error:
                 'Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry.',
             }
+          if (message === 'Colab permission not granted')
+            return { error: 'Sign in again and select the Colab access permission on Google.' }
           if (message === 'Unable to contact the OAuth server')
             return { error: 'Unable to contact the OAuth server. Check your connection and retry.' }
           return { error: 'Unable to sign in. Try again.' }

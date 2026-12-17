@@ -120,3 +120,18 @@ test('keeps the last successful balance and time through failures and recovers i
   expect(screen.getByText(/Sessions unavailable/)).toBeTruthy()
   expect(screen.getByText(/Last updated/).textContent).not.toBe(time)
 })
+
+test('successful sign in handles an empty RPC response', async () => {
+  requests.signIn.mockClear().mockResolvedValueOnce(undefined)
+  requests.refreshPanel
+    .mockClear()
+    .mockResolvedValue({ balance: { balance: 5 }, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import('./main')
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+  await waitFor(() => expect(requests.signIn).toHaveBeenCalled())
+  await screen.findByText('5.00 CU')
+  await waitFor(() => expect(requests.refreshPanel).toHaveBeenCalledTimes(2))
+  expect(screen.queryByText(/Unable to sign in/)).toBeNull()
+})

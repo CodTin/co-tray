@@ -102,7 +102,7 @@ if (location.search === '?dashboard') {
                 .signIn({ clientId, clientSecret })
                 .then((result) => {
                   setClientSecret('')
-                  if (result.error) setAuthError(result.error)
+                  if (result?.error) setAuthError(result.error)
                   else {
                     setConfigured(true)
                     setRetry((value) => value + 1)

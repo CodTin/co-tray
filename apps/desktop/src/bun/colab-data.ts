@@ -1,3 +1,5 @@
+import { enrichSessions } from './session-metadata'
+
 type Assignment = { endpoint: string; accelerator: string; variant: number }
 
 export function createColabData(getToken: () => Promise<string>, timeout = 10000) {
@@ -57,7 +59,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
                   : item.accelerator,
           }
         })
-        return { sessions }
+        return { sessions: enrichSessions(sessions) }
       } catch {
         return { error: 'Unable to read sessions.' }
       }

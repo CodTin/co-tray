@@ -1,6 +1,7 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
-import { existsSync, mkdirSync, rmSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { enrichSessions } from './bun/session-metadata'
 import { join } from 'node:path'
 
 type Session = {
@@ -231,35 +232,7 @@ export const requests = {
               ...(createdAt ? { createdAt } : {}),
             })
           }
-          try {
-            const dir = join(homedir(), '.config', 'colab-cli', 'history')
-            for (const file of readdirSync(dir).filter((name) => name.endsWith('.jsonl'))) {
-              try {
-                for (const line of readFileSync(join(dir, file), 'utf8').split('\n')) {
-                  try {
-                    const event = JSON.parse(line)
-                    if (
-                      event.event_type !== 'session_created' ||
-                      typeof event.endpoint !== 'string' ||
-                      typeof event.timestamp !== 'string' ||
-                      !Number.isFinite(Date.parse(event.timestamp))
-                    )
-                      continue
-                    const session = sessions.find((item) => item.endpoint === event.endpoint)
-                    if (
-                      session &&
-                      (!session.createdAt ||
-                        (session.estimated &&
-                          Date.parse(event.timestamp) > Date.parse(session.createdAt)))
-                    ) {
-                      session.createdAt = event.timestamp
-                      session.estimated = true
-                    }
-                  } catch {}
-                }
-              } catch {}
-            }
-          } catch {}
+          enrichSessions(sessions, false)
           resolve({ sessions })
         },
       )

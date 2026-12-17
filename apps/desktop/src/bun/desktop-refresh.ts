@@ -33,7 +33,7 @@ export function createDesktopRefresh(
   )`)
     const columns = db.query('PRAGMA table_info(session_history)').all() as { name: string }[]
     if (!columns.some((column) => column.name === 'active'))
-      db.run('ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
+      db.run('ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT -1')
     if (!columns.some((column) => column.name === 'ended_at'))
       db.run('ALTER TABLE session_history ADD COLUMN ended_at TEXT')
     saveSession = db.prepare(`INSERT INTO session_history

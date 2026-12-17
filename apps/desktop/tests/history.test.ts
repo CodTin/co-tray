@@ -143,6 +143,32 @@ test('unverified session lists do not change activity across restarts', async ()
   }
 })
 
+test('migrating observations without activity evidence leaves activity unknown', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-migration-'))
+  const path = join(dir, 'history.sqlite')
+  try {
+    const old = new Database(path)
+    old.run(`CREATE TABLE session_history (endpoint TEXT PRIMARY KEY, name TEXT NOT NULL,
+      hardware TEXT NOT NULL, created_at TEXT, created_at_source TEXT,
+      first_observed_at TEXT NOT NULL, last_observed_at TEXT NOT NULL)`)
+    old.run("INSERT INTO session_history VALUES ('one', 'one', 'CPU', NULL, NULL, 'first', 'last')")
+    old.close()
+    const desktop = createDesktopRefresh(
+      { balance: async () => ({ balance: 0 }), sessions: async () => ({ sessions: [] }) },
+      path,
+    )
+    desktop.close()
+    const migrated = new Database(path, { readonly: true })
+    expect(migrated.query('SELECT active, ended_at FROM session_history').get()).toEqual({
+      active: -1,
+      ended_at: null,
+    })
+    migrated.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('history failures do not stop monitoring or overwrite corrupt data', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-tray-corrupt-'))
   const path = join(dir, 'history.sqlite')

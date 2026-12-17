@@ -1,4 +1,5 @@
-import { cn } from 'cn'
+import { cn } from "cn"
+
 export function App({ title, platform }: { title: string; platform?: string }) {
   return (
     <main className="grid min-h-dvh place-content-center gap-4 px-6 text-center">
@@ -20,8 +21,8 @@ export function App({ title, platform }: { title: string; platform?: string }) {
         </svg>
       </div>
       <h1 className="text-4xl font-semibold tracking-tight">{title}</h1>
-      <p className={cn('text-sm', platform ? 'text-accent' : 'text-ink/70')}>
-        {platform ?? '欢迎使用 co-tray。'}
+      <p className={cn("text-sm", platform ? "text-accent" : "text-ink/70")}>
+        {platform ?? "欢迎使用 co-tray。"}
       </p>
     </main>
   )

@@ -1,30 +1,31 @@
-import { test, expect } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { Database } from 'bun:sqlite'
-import { createColabData } from '../src/bun/colab-data'
-import { createDesktopRefresh } from '../src/bun/desktop-refresh'
+import { Database } from "bun:sqlite"
+import { test, expect } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
-test('refresh persists valid balances across restarts without sensitive responses', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-history-'))
-  const path = join(dir, 'history.sqlite')
+import { createColabData } from "../src/bun/colab-data"
+import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+
+test("refresh persists valid balances across restarts without sensitive responses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-history-"))
+  const path = join(dir, "history.sqlite")
   const original = globalThis.fetch
   let balance: unknown = 0
   globalThis.fetch = Object.assign(
     async (input: string | URL | Request) => {
-      if ((input instanceof Request ? input.url : input.toString()).includes('ccu-info'))
-        return Response.json({ currentBalance: balance, secret: 'raw-secret-marker' })
-      return new Response('private-session-marker', { status: 500 })
+      if ((input instanceof Request ? input.url : input.toString()).includes("ccu-info"))
+        return Response.json({ currentBalance: balance, secret: "raw-secret-marker" })
+      return new Response("private-session-marker", { status: 500 })
     },
     { preconnect: original.preconnect },
   )
   try {
-    const data = createColabData(async () => 'credential-marker')
+    const data = createColabData(async () => "credential-marker")
     let desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     await desktop.refresh()
-    balance = 'invalid'
+    balance = "invalid"
     await desktop.refresh()
     desktop.close()
     balance = 4.5
@@ -32,15 +33,15 @@ test('refresh persists valid balances across restarts without sensitive response
     await desktop.refresh()
     desktop.close()
     const db = new Database(path, { readonly: true })
-    const rows = db.query('SELECT * FROM balance_history ORDER BY rowid').all() as {
+    const rows = db.query("SELECT * FROM balance_history ORDER BY rowid").all() as {
       balance: number
       collected_at: string
     }[]
     db.close()
     expect(rows.map((row) => row.balance)).toEqual([0, 0, 4.5])
     for (const row of rows) expect(new Date(row.collected_at).toISOString()).toBe(row.collected_at)
-    const bytes = readFileSync(path).toString('latin1')
-    for (const marker of ['raw-secret-marker', 'private-session-marker', 'credential-marker'])
+    const bytes = readFileSync(path).toString("latin1")
+    for (const marker of ["raw-secret-marker", "private-session-marker", "credential-marker"])
       expect(bytes).not.toContain(marker)
   } finally {
     globalThis.fetch = original
@@ -48,49 +49,49 @@ test('refresh persists valid balances across restarts without sensitive response
   }
 })
 
-test('refresh retains sessions by endpoint across restarts even when balance fails', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-sessions-'))
-  const path = join(dir, 'history.sqlite')
+test("refresh retains sessions by endpoint across restarts even when balance fails", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-sessions-"))
+  const path = join(dir, "history.sqlite")
   let sessions = [
     {
-      endpoint: 'one',
-      name: 'same',
-      hardware: 'T4',
-      createdAt: '2025-01-01T00:00:00Z',
+      endpoint: "one",
+      name: "same",
+      hardware: "T4",
+      createdAt: "2025-01-01T00:00:00Z",
       estimated: true,
     },
-    { endpoint: 'two', name: 'same', hardware: 'CPU', raw: 'session-secret-marker' },
+    { endpoint: "two", name: "same", hardware: "CPU", raw: "session-secret-marker" },
   ]
   const data = {
-    balance: async () => ({ error: 'unavailable' }),
+    balance: async () => ({ error: "unavailable" }),
     sessions: async () => ({ sessions, complete: true }),
   }
   try {
     let desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     desktop.close()
-    sessions = [{ ...sessions[0]!, hardware: 'A100' }, sessions[1]!]
+    sessions = [{ ...sessions[0]!, hardware: "A100" }, sessions[1]!]
     desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     desktop.close()
     const db = new Database(path, { readonly: true })
-    const rows = db.query('SELECT * FROM session_history ORDER BY endpoint').all() as any[]
+    const rows = db.query("SELECT * FROM session_history ORDER BY endpoint").all() as any[]
     db.close()
     expect(rows).toHaveLength(2)
     expect(rows[0]).toMatchObject({
-      endpoint: 'one',
-      name: 'same',
-      hardware: 'A100',
-      created_at: '2025-01-01T00:00:00.000Z',
-      created_at_source: 'estimated',
+      endpoint: "one",
+      name: "same",
+      hardware: "A100",
+      created_at: "2025-01-01T00:00:00.000Z",
+      created_at_source: "estimated",
     })
     expect(rows[1]).toMatchObject({
-      endpoint: 'two',
-      name: 'same',
+      endpoint: "two",
+      name: "same",
       created_at: null,
       created_at_source: null,
     })
-    expect(readFileSync(path).toString('latin1')).not.toContain('session-secret-marker')
+    expect(readFileSync(path).toString("latin1")).not.toContain("session-secret-marker")
     for (const row of rows) {
       expect(new Date(row.first_observed_at).toISOString()).toBe(row.first_observed_at)
       expect(new Date(row.last_observed_at).toISOString()).toBe(row.last_observed_at)
@@ -101,17 +102,17 @@ test('refresh retains sessions by endpoint across restarts even when balance fai
   }
 })
 
-test('unverified session lists do not change activity across restarts', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-activity-'))
-  const path = join(dir, 'history.sqlite')
+test("unverified session lists do not change activity across restarts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-activity-"))
+  const path = join(dir, "history.sqlite")
   let result: any = {
-    sessions: [{ endpoint: 'one', name: 'one', hardware: 'CPU' }],
+    sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }],
     complete: true,
   }
-  const data = { balance: async () => ({ error: 'offline' }), sessions: async () => result }
+  const data = { balance: async () => ({ error: "offline" }), sessions: async () => result }
   const rows = () => {
     const db = new Database(path, { readonly: true })
-    const records = db.query('SELECT * FROM session_history ORDER BY endpoint').all() as any[]
+    const records = db.query("SELECT * FROM session_history ORDER BY endpoint").all() as any[]
     db.close()
     return records
   }
@@ -119,9 +120,9 @@ test('unverified session lists do not change activity across restarts', async ()
     let desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
-    result = { error: 'offline' }
+    result = { error: "offline" }
     await desktop.refresh()
-    result = { sessions: [], error: 'incomplete' }
+    result = { sessions: [], error: "incomplete" }
     await desktop.refresh()
     expect(rows()[0].active).toBe(1)
     result = { sessions: [] }
@@ -129,23 +130,23 @@ test('unverified session lists do not change activity across restarts', async ()
     expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
     desktop.close()
     desktop = createDesktopRefresh(data, path)
-    result = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'T4' }], complete: true }
+    result = { sessions: [{ endpoint: "one", name: "one", hardware: "T4" }], complete: true }
     await desktop.refresh()
     desktop.close()
     expect(rows()).toHaveLength(1)
     expect(rows()[0]).toMatchObject({
       active: 1,
       ended_at: null,
-      hardware: 'T4',
+      hardware: "T4",
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('migrating observations without activity evidence leaves activity unknown', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-migration-'))
-  const path = join(dir, 'history.sqlite')
+test("migrating observations without activity evidence leaves activity unknown", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-migration-"))
+  const path = join(dir, "history.sqlite")
   try {
     const old = new Database(path)
     old.run(`CREATE TABLE session_history (endpoint TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -159,7 +160,7 @@ test('migrating observations without activity evidence leaves activity unknown',
     )
     desktop.close()
     const migrated = new Database(path, { readonly: true })
-    expect(migrated.query('SELECT active, ended_at FROM session_history').get()).toEqual({
+    expect(migrated.query("SELECT active, ended_at FROM session_history").get()).toEqual({
       active: -1,
       ended_at: null,
     })
@@ -169,30 +170,30 @@ test('migrating observations without activity evidence leaves activity unknown',
   }
 })
 
-test('history failures do not stop monitoring or overwrite corrupt data', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-corrupt-'))
-  const path = join(dir, 'history.sqlite')
-  writeFileSync(path, 'corrupt history')
+test("history failures do not stop monitoring or overwrite corrupt data", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-corrupt-"))
+  const path = join(dir, "history.sqlite")
+  writeFileSync(path, "corrupt history")
   const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
   try {
     const desktop = createDesktopRefresh(data, path)
     expect((await desktop.refresh()).balance).toMatchObject({ balance: 2 })
     desktop.close()
-    expect(readFileSync(path, 'utf8')).toBe('corrupt history')
+    expect(readFileSync(path, "utf8")).toBe("corrupt history")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('new history database is private', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-private-'))
-  const path = join(dir, 'private', 'history.sqlite')
+test("new history database is private", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-private-"))
+  const path = join(dir, "private", "history.sqlite")
   const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
   try {
     const desktop = createDesktopRefresh(data, path)
-    if (process.platform !== 'win32') {
+    if (process.platform !== "win32") {
       expect(statSync(path).mode & 0o077).toBe(0)
-      expect(statSync(join(dir, 'private')).mode & 0o077).toBe(0)
+      expect(statSync(join(dir, "private")).mode & 0o077).toBe(0)
     }
     desktop.close()
   } finally {
@@ -200,23 +201,23 @@ test('new history database is private', () => {
   }
 })
 
-test('unverified assignment responses do not mark missing sessions inactive', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-complete-'))
-  const path = join(dir, 'history.sqlite')
+test("unverified assignment responses do not mark missing sessions inactive", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-complete-"))
+  const path = join(dir, "history.sqlite")
   const original = globalThis.fetch
   let body = '{"assignments":[{"endpoint":"one","accelerator":"","variant":0}]}'
   globalThis.fetch = Object.assign(async () => new Response(body), {
     preconnect: original.preconnect,
   })
   const desktop = createDesktopRefresh(
-    createColabData(async () => 'mock'),
+    createColabData(async () => "mock"),
     path,
   )
   const row = () => {
     const db = new Database(path, { readonly: true })
     const value = db
-      .query('SELECT active, ended_at FROM session_history WHERE endpoint = ?')
-      .get('one')
+      .query("SELECT active, ended_at FROM session_history WHERE endpoint = ?")
+      .get("one")
     db.close()
     return value
   }
@@ -232,11 +233,11 @@ test('unverified assignment responses do not mark missing sessions inactive', as
       '{"assignments":',
     ]) {
       await desktop.refresh()
-      expect(row()).toEqual({ active: 1, ended_at: '2025-01-01T00:00:00.000Z' })
+      expect(row()).toEqual({ active: 1, ended_at: "2025-01-01T00:00:00.000Z" })
     }
     body = '{"assignments":[]}'
     await desktop.refresh()
-    expect(row()).toEqual({ active: 1, ended_at: '2025-01-01T00:00:00.000Z' })
+    expect(row()).toEqual({ active: 1, ended_at: "2025-01-01T00:00:00.000Z" })
   } finally {
     desktop.close()
     globalThis.fetch = original
@@ -244,12 +245,12 @@ test('unverified assignment responses do not mark missing sessions inactive', as
   }
 })
 
-test('incomplete lists cannot reactivate inactive sessions', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-incomplete-'))
-  const path = join(dir, 'history.sqlite')
-  let result = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'CPU' }], complete: true }
+test("incomplete lists cannot reactivate inactive sessions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-incomplete-"))
+  const path = join(dir, "history.sqlite")
+  let result = { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }], complete: true }
   const desktop = createDesktopRefresh(
-    { balance: async () => ({ error: 'offline' }), sessions: async () => result },
+    { balance: async () => ({ error: "offline" }), sessions: async () => result },
     path,
   )
   try {
@@ -258,8 +259,8 @@ test('incomplete lists cannot reactivate inactive sessions', async () => {
     await desktop.refresh()
     result = {
       sessions: [
-        { endpoint: 'one', name: 'one', hardware: 'T4' },
-        { endpoint: 'two', name: 'two', hardware: 'CPU' },
+        { endpoint: "one", name: "one", hardware: "T4" },
+        { endpoint: "two", name: "two", hardware: "CPU" },
       ],
       complete: false,
     }
@@ -267,25 +268,25 @@ test('incomplete lists cannot reactivate inactive sessions', async () => {
     desktop.close()
     const db = new Database(path, { readonly: true })
     expect(
-      db.query('SELECT endpoint, hardware, active FROM session_history ORDER BY endpoint').all(),
+      db.query("SELECT endpoint, hardware, active FROM session_history ORDER BY endpoint").all(),
     ).toEqual([
-      { endpoint: 'one', hardware: 'T4', active: 0 },
-      { endpoint: 'two', hardware: 'CPU', active: -1 },
+      { endpoint: "one", hardware: "T4", active: 0 },
+      { endpoint: "two", hardware: "CPU", active: -1 },
     ])
     db.close()
-    result = { sessions: [{ endpoint: 'two', name: 'two', hardware: 'CPU' }], complete: true }
+    result = { sessions: [{ endpoint: "two", name: "two", hardware: "CPU" }], complete: true }
     const reopened = createDesktopRefresh(
-      { balance: async () => ({ error: 'offline' }), sessions: async () => result },
+      { balance: async () => ({ error: "offline" }), sessions: async () => result },
       path,
     )
     await reopened.refresh()
     reopened.close()
     const verified = new Database(path, { readonly: true })
     expect(
-      verified.query('SELECT endpoint, active FROM session_history ORDER BY endpoint').all(),
+      verified.query("SELECT endpoint, active FROM session_history ORDER BY endpoint").all(),
     ).toEqual([
-      { endpoint: 'one', active: 0 },
-      { endpoint: 'two', active: 1 },
+      { endpoint: "one", active: 0 },
+      { endpoint: "two", active: 1 },
     ])
     verified.close()
   } finally {
@@ -294,9 +295,9 @@ test('incomplete lists cannot reactivate inactive sessions', async () => {
   }
 })
 
-test('closing prevents late writes and future refreshes', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'co-tray-close-'))
-  const path = join(dir, 'history.sqlite')
+test("closing prevents late writes and future refreshes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-close-"))
+  const path = join(dir, "history.sqlite")
   let release!: (value: { balance: number }) => void
   const updates: unknown[] = []
   const desktop = createDesktopRefresh(
@@ -316,9 +317,9 @@ test('closing prevents late writes and future refreshes', async () => {
     release({ balance: 1 })
     await pending
     expect(updates).toEqual([])
-    await expect(desktop.refresh()).rejects.toThrow('Refresh closed')
+    await expect(desktop.refresh()).rejects.toThrow("Refresh closed")
     const db = new Database(path, { readonly: true })
-    expect(db.query('SELECT count(*) as count FROM balance_history').get()).toEqual({ count: 0 })
+    expect(db.query("SELECT count(*) as count FROM balance_history").get()).toEqual({ count: 0 })
     db.close()
   } finally {
     desktop.close()

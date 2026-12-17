@@ -14,7 +14,7 @@ export function createRefresh<T, U>(
       const currentGeneration = generation
       manualPending ??= pending
         .then(() => {
-          if (currentGeneration !== generation) throw new Error('Refresh cancelled')
+          if (currentGeneration !== generation) throw new Error("Refresh cancelled")
           return refresh(true)
         })
         .finally(() => {

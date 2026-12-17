@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState } from "react"
 
 export function Duration({
   createdAt,
@@ -19,11 +19,11 @@ export function Duration({
   if (!Number.isFinite(start) || start > current) return <span>Unknown</span>
   const seconds = Math.floor((current - start) / 1000)
   const time = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
-    .map((part) => String(part).padStart(2, '0'))
-    .join(':')
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":")
   return (
     <span>
-      {estimated ? 'Estimated ' : ''}
+      {estimated ? "Estimated " : ""}
       {time}
     </span>
   )

@@ -1,7 +1,7 @@
-import { createOAuth } from './oauth'
-import { createColabData } from './colab-data'
-import { oauthLogin } from './oauth-login'
-import { requestOAuthToken } from './oauth-token'
+import { createColabData } from "./colab-data"
+import { createOAuth } from "./oauth"
+import { oauthLogin } from "./oauth-login"
+import { requestOAuthToken } from "./oauth-token"
 
 type Store = {
   load: () => Promise<string | undefined>
@@ -33,7 +33,7 @@ export function createOAuthService(
       save: (token: string) => {
         const write = writes.then(async () => {
           if (current !== generation || shutdown.signal.aborted)
-            throw new Error('Sign in cancelled')
+            throw new Error("Sign in cancelled")
           await store.save(token)
         })
         writes = write.catch(() => {})
@@ -58,7 +58,7 @@ export function createOAuthService(
       invalidate()
     },
     async signOut() {
-      if (changing) throw new Error('Service unavailable')
+      if (changing) throw new Error("Service unavailable")
       invalidate()
       const current = generation
       const deletion = writes.then(() => store.delete())
@@ -70,12 +70,12 @@ export function createOAuthService(
       clientSecret = value
     },
     signIn: async () => {
-      if (closed || changing || signingIn) throw new Error('Service unavailable')
+      if (closed || changing || signingIn) throw new Error("Service unavailable")
       signingIn = true
       try {
         const current = generation
         await oauthLogin({ ...session.options, open })
-        if (current !== generation || closed) throw new Error('Sign in cancelled')
+        if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()
         session = makeSession()
       } finally {
@@ -83,7 +83,7 @@ export function createOAuthService(
       }
     },
     async changeClientId(next: string) {
-      if (closed || changing) throw new Error('Service unavailable')
+      if (closed || changing) throw new Error("Service unavailable")
       if (next === clientId) return
       changing = true
       try {
@@ -91,7 +91,7 @@ export function createOAuthService(
         const deletion = writes.then(() => store.delete())
         writes = deletion.catch(() => {})
         await deletion
-        if (closed) throw new Error('Service stopped')
+        if (closed) throw new Error("Service stopped")
         clientId = next
         session = makeSession()
       } finally {
@@ -99,8 +99,8 @@ export function createOAuthService(
       }
     },
     balance: () =>
-      changing ? Promise.resolve({ error: 'Service unavailable' }) : session.data.balance(),
+      changing ? Promise.resolve({ error: "Service unavailable" }) : session.data.balance(),
     sessions: (names: Record<string, string> = {}) =>
-      changing ? Promise.resolve({ error: 'Service unavailable' }) : session.data.sessions(names),
+      changing ? Promise.resolve({ error: "Service unavailable" }) : session.data.sessions(names),
   }
 }

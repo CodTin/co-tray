@@ -20,6 +20,8 @@
     "*.ts",
     "apps/*/*.ts",
     "e2e",
+    "tests/unit",
+    "packages/*/tests/unit",
     "scripts/**/*",
     "*.mjs"
   ],

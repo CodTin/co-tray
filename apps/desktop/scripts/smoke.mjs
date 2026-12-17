@@ -1,40 +1,40 @@
-import { execFileSync } from 'node:child_process'
-import { strict as assert } from 'node:assert'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { strict as assert } from "node:assert"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
-const dir = mkdtempSync(join(tmpdir(), 'co-tray-smoke-'))
-writeFileSync(join(dir, 'colab'), '#!/bin/sh\nprintf "Current balance: 0 compute units\\n"\n', {
+const dir = mkdtempSync(join(tmpdir(), "co-tray-smoke-"))
+writeFileSync(join(dir, "colab"), '#!/bin/sh\nprintf "Current balance: 0 compute units\\n"\n', {
   mode: 0o755,
 })
 let output
 try {
-  output = execFileSync('electrobun', ['run'], {
+  output = execFileSync("electrobun", ["run"], {
     env: {
       ...process.env,
       PATH: `${dir}:${process.env.PATH}`,
-      CO_TRAY_SMOKE: '1',
-      CO_TRAY_HMR: '0',
+      CO_TRAY_SMOKE: "1",
+      CO_TRAY_HMR: "0",
     },
-    shell: process.platform === 'win32',
+    shell: process.platform === "win32",
     timeout: 30000,
-    encoding: 'utf8',
+    encoding: "utf8",
   })
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
 for (const marker of [
-  'CO_TRAY_STARTED',
-  'CO_TRAY_PANEL_OPEN',
-  'CO_TRAY_PANEL_CLOSED',
-  'CO_TRAY_DASHBOARD_OPEN',
-  'CO_TRAY_DASHBOARD_REUSED',
-  'CO_TRAY_DASHBOARD_CLOSED',
-  'CO_TRAY_DASHBOARD_REOPENED',
-  'CO_TRAY_QUIT',
+  "CO_TRAY_STARTED",
+  "CO_TRAY_PANEL_OPEN",
+  "CO_TRAY_PANEL_CLOSED",
+  "CO_TRAY_DASHBOARD_OPEN",
+  "CO_TRAY_DASHBOARD_REUSED",
+  "CO_TRAY_DASHBOARD_CLOSED",
+  "CO_TRAY_DASHBOARD_REOPENED",
+  "CO_TRAY_QUIT",
 ]) {
   assert.ok(output.includes(marker), output)
 }
-assert.ok(output.includes('CO_TRAY_READY=' + process.platform), output)
-console.log('Desktop RPC OK:', process.platform)
+assert.ok(output.includes("CO_TRAY_READY=" + process.platform), output)
+console.log("Desktop RPC OK:", process.platform)

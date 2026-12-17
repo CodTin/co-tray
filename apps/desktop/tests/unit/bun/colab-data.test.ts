@@ -1,0 +1,99 @@
+import { afterEach, expect, test, vi } from "vite-plus/test"
+
+import { createColabData } from "../../../src/bun/colab-data"
+
+afterEach(() => vi.unstubAllGlobals())
+
+test("reads zero and sessions without exposing proxy tokens", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(
+            url.includes("ccu-info")
+              ? { currentBalance: 0 }
+              : {
+                  assignments: [
+                    {
+                      endpoint: "a",
+                      accelerator: "T4",
+                      variant: 1,
+                      runtimeProxyInfo: { token: "secret" },
+                    },
+                  ],
+                },
+          ),
+        ),
+    ),
+  )
+  const api = createColabData(async () => "secret")
+  expect(await api.balance()).toEqual({ balance: 0 })
+  expect(await api.sessions({ a: "model" })).toEqual({
+    sessions: [{ endpoint: "a", name: "model", hardware: "T4" }],
+    complete: false,
+  })
+})
+
+test("returns a sanitized error for failed responses", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("secret", { status: 401 })),
+  )
+  expect(await createColabData(async () => "secret").balance()).toEqual({
+    error: "Sign in required. Please sign in again.",
+  })
+})
+
+test("a timed out balance request does not delay sessions", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init: RequestInit) => {
+      if (url.includes("assignments")) return Promise.resolve(new Response('{"assignments":[]}'))
+      return new Promise<Response>((_resolve, reject) =>
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+      )
+    }),
+  )
+  const api = createColabData(async () => "secret", 20)
+  const pending = api.balance()
+  expect(await api.sessions()).toEqual({ sessions: [], complete: false })
+  expect(await pending).toEqual({ error: "Balance request timed out." })
+})
+
+test("reports safe status, invalid response and network failures without response content", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("private", { status: 403 })),
+  )
+  const api = createColabData(async () => "secret")
+  expect(await api.balance()).toEqual({ error: "Balance request failed (Colab API HTTP 403)." })
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("private")),
+  )
+  expect(await api.sessions()).toEqual({
+    error: "Unable to read sessions: invalid server response.",
+  })
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new Error("secret")
+    }),
+  )
+  expect(await api.balance()).toEqual({
+    error: "Unable to contact Colab for balance. Check your network.",
+  })
+})
+
+test("bounds token acquisition and stops subsequent requests", async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal("fetch", fetchMock)
+  const api = createColabData(() => new Promise(() => {}), 20)
+  expect(await api.balance()).toEqual({ error: "Balance request timed out." })
+  const pending = api.sessions()
+  api.stop()
+  expect(await pending).toEqual({ error: "Unable to read sessions." })
+  expect(await api.balance()).toEqual({ error: "Unable to read balance." })
+  expect(fetchMock).not.toHaveBeenCalled()
+})

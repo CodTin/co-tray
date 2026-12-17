@@ -1,24 +1,24 @@
-import { dlopen, FFIType, ptr, toArrayBuffer } from 'bun:ffi'
+import { dlopen, FFIType, ptr, toArrayBuffer } from "bun:ffi"
 
-const keychain = dlopen('/System/Library/Frameworks/Security.framework/Security', {
+const keychain = dlopen("/System/Library/Frameworks/Security.framework/Security", {
   SecKeychainFindGenericPassword: {
-    args: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'ptr', 'ptr', 'ptr'],
-    returns: 'i32',
+    args: ["ptr", "u32", "ptr", "u32", "ptr", "ptr", "ptr", "ptr"],
+    returns: "i32",
   },
   SecKeychainAddGenericPassword: {
-    args: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32', 'ptr', 'ptr'],
-    returns: 'i32',
+    args: ["ptr", "u32", "ptr", "u32", "ptr", "u32", "ptr", "ptr"],
+    returns: "i32",
   },
-  SecKeychainItemModifyAttributesAndData: { args: ['ptr', 'ptr', 'u32', 'ptr'], returns: 'i32' },
-  SecKeychainItemFreeContent: { args: ['ptr', 'ptr'], returns: 'i32' },
-  SecKeychainItemDelete: { args: ['ptr'], returns: 'i32' },
+  SecKeychainItemModifyAttributesAndData: { args: ["ptr", "ptr", "u32", "ptr"], returns: "i32" },
+  SecKeychainItemFreeContent: { args: ["ptr", "ptr"], returns: "i32" },
+  SecKeychainItemDelete: { args: ["ptr"], returns: "i32" },
 })
-const core = dlopen('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation', {
+const core = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", {
   CFRelease: { args: [FFIType.ptr], returns: FFIType.void },
 })
-const service = Buffer.from('CoTray OAuth')
-const refreshAccount = Buffer.from('refresh-token')
-const secretAccount = Buffer.from('client-secret')
+const service = Buffer.from("CoTray OAuth")
+const refreshAccount = Buffer.from("refresh-token")
+const secretAccount = Buffer.from("client-secret")
 const notFound = -25300
 
 function find(account: Buffer) {
@@ -36,10 +36,10 @@ function find(account: Buffer) {
     ptr(item),
   )
   if (status === notFound) return undefined
-  if (status !== 0) throw new Error('Unable to access Keychain')
+  if (status !== 0) throw new Error("Unable to access Keychain")
   try {
     return {
-      value: Buffer.from(toArrayBuffer(data[0]!, 0, size[0])).toString('utf8'),
+      value: Buffer.from(toArrayBuffer(data[0]!, 0, size[0])).toString("utf8"),
       item: item[0]!,
     }
   } catch (error) {
@@ -58,7 +58,7 @@ async function load(account: Buffer) {
 }
 
 async function save(account: Buffer, value: string) {
-  if (!value) throw new Error('Invalid refresh token')
+  if (!value) throw new Error("Invalid refresh token")
   const bytes = Buffer.from(value)
   const existing = find(account)
   let status: number
@@ -90,7 +90,7 @@ async function save(account: Buffer, value: string) {
       bytes.fill(0)
     }
   }
-  if (status !== 0) throw new Error('Unable to save token in Keychain')
+  if (status !== 0) throw new Error("Unable to save token in Keychain")
 }
 
 async function remove(account: Buffer) {
@@ -98,7 +98,7 @@ async function remove(account: Buffer) {
   if (!existing) return
   try {
     if (keychain.symbols.SecKeychainItemDelete(existing.item) !== 0)
-      throw new Error('Unable to delete token from Keychain')
+      throw new Error("Unable to delete token from Keychain")
   } finally {
     core.symbols.CFRelease(existing.item)
   }

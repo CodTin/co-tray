@@ -1,8 +1,9 @@
-import { expect, test } from 'vite-plus/test'
-import { panelPosition } from './panel-position'
+import { expect, test } from "vite-plus/test"
+
+import { panelPosition } from "../../../src/bun/panel-position"
 
 const display = { x: 0, y: 0, width: 1000, height: 800 }
-test('clamps the panel to the display nearest the tray', () => {
+test("clamps the panel to the display nearest the tray", () => {
   expect(panelPosition({ x: 980, y: 0, width: 20, height: 24 }, [display])).toEqual({
     x: 680,
     y: 24,
@@ -11,11 +12,11 @@ test('clamps the panel to the display nearest the tray', () => {
     panelPosition({ x: -995, y: 0, width: 20, height: 24 }, [{ ...display, x: -1000 }, display]),
   ).toEqual({ x: -1000, y: 24 })
 })
-test('preserves tray positioning when display information is unavailable', () => {
+test("preserves tray positioning when display information is unavailable", () => {
   expect(panelPosition({ x: 400, y: 0, width: 20, height: 24 }, [])).toEqual({ x: 250, y: 24 })
 })
 
-test('places macOS tray panel below the menu bar', () => {
+test("places macOS tray panel below the menu bar", () => {
   expect(
     panelPosition(
       { x: 728, y: 1048, width: 64, height: 22 },
@@ -25,7 +26,7 @@ test('places macOS tray panel below the menu bar', () => {
   ).toEqual({ x: 600, y: 32 })
 })
 
-test('keeps the full panel on screen near the bottom edge', () => {
+test("keeps the full panel on screen near the bottom edge", () => {
   expect(panelPosition({ x: 500, y: 780, width: 20, height: 20 }, [display])).toEqual({
     x: 350,
     y: 290,

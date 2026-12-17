@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
-import { Electroview } from 'electrobun/view'
-import './panel.css'
-import type { DesktopRPC } from '../rpc'
-import { Duration } from './duration'
+import { Electroview } from "electrobun/view"
+import { useEffect, useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
 
-const root = createRoot(document.getElementById('root')!)
-if (location.search === '?dashboard') {
+import "./panel.css"
+import type { DesktopRPC } from "../rpc"
+import { Duration } from "./duration"
+
+const root = createRoot(document.getElementById("root")!)
+if (location.search === "?dashboard") {
   root.render(<main className="dashboard">CoTray</main>)
 } else {
   let onRefreshed:
@@ -18,16 +19,16 @@ if (location.search === '?dashboard') {
   new Electroview({ rpc })
   function Panel() {
     const [balance, setBalance] = useState<
-      Awaited<ReturnType<typeof rpc.request.refreshPanel>>['balance'] | null
+      Awaited<ReturnType<typeof rpc.request.refreshPanel>>["balance"] | null
     >(null)
     const [retry, setRetry] = useState(0)
     const generation = useRef(0)
-    const [clientId, setClientId] = useState('')
+    const [clientId, setClientId] = useState("")
     const [configured, setConfigured] = useState(false)
     const [signedIn, setSignedIn] = useState<boolean | null>(null)
     const [signingIn, setSigningIn] = useState(false)
-    const [authError, setAuthError] = useState('')
-    const [clientSecret, setClientSecret] = useState('')
+    const [authError, setAuthError] = useState("")
+    const [clientSecret, setClientSecret] = useState("")
     useEffect(() => {
       void rpc.request.oauthClientId().then(setClientId)
       void rpc.request.oauthConfigured().then(setConfigured)
@@ -39,13 +40,16 @@ if (location.search === '?dashboard') {
         () => {
           if (current === generation.current) {
             setSignedIn(false)
-            setAuthError('Unable to access Keychain.')
+            setAuthError("Unable to access Keychain.")
           }
         },
       )
     }, [])
     const [sessions, setSessions] = useState<{
-      list: Extract<Awaited<ReturnType<typeof rpc.request.sessions>>, { sessions: unknown }> | null
+      list: Extract<
+        Awaited<ReturnType<typeof rpc.request.refreshPanel>>["sessions"],
+        { sessions: unknown }
+      > | null
       updatedAt: number | null
       error: string | null
     }>({ list: null, updatedAt: null, error: null })
@@ -58,13 +62,13 @@ if (location.search === '?dashboard') {
         sessions: list,
       }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
         if (!active || current !== generation.current) return
-        if (result?.error?.startsWith('Sign in ') || list?.error?.startsWith('Sign in '))
+        if (result?.error?.startsWith("Sign in ") || list?.error?.startsWith("Sign in "))
           setSignedIn(false)
         if (result) setBalance(result)
         if (!list) return
         setSessionsLoaded(true)
         setSessions((previous) =>
-          'sessions' in list
+          "sessions" in list
             ? { list, updatedAt: list.updatedAt ?? Date.now(), error: list.error ?? null }
             : { ...previous, error: list.error },
         )
@@ -75,9 +79,9 @@ if (location.search === '?dashboard') {
         .then(apply)
         .catch(() => {
           if (active && current === generation.current) {
-            setBalance((previous) => ({ ...previous, error: 'Unable to refresh. Try again.' }))
+            setBalance((previous) => ({ ...previous, error: "Unable to refresh. Try again." }))
             setSessionsLoaded(true)
-            setSessions((previous) => ({ ...previous, error: 'Unable to refresh sessions.' }))
+            setSessions((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
           }
         })
       return () => {
@@ -115,12 +119,12 @@ if (location.search === '?dashboard') {
                 setBalance(null)
                 setSessions({ list: null, updatedAt: null, error: null })
                 setSessionsLoaded(false)
-                setAuthError('')
+                setAuthError("")
                 void rpc.request
                   .signIn({ clientId, clientSecret })
                   .then((result) => {
                     if (current !== generation.current) return
-                    setClientSecret('')
+                    setClientSecret("")
                     if (result?.error) setAuthError(result.error)
                     else {
                       setSignedIn(true)
@@ -130,11 +134,11 @@ if (location.search === '?dashboard') {
                   })
                   .catch(() => {
                     if (current === generation.current)
-                      setAuthError('Unable to sign in. Check your OAuth client configuration.')
+                      setAuthError("Unable to sign in. Check your OAuth client configuration.")
                   })
                   .finally(() => {
                     if (current === generation.current) {
-                      setClientSecret('')
+                      setClientSecret("")
                       setSigningIn(false)
                     }
                   })
@@ -155,9 +159,9 @@ if (location.search === '?dashboard') {
                   .signOut()
                   .then(() => {
                     setSignedIn(false)
-                    setAuthError('')
+                    setAuthError("")
                   })
-                  .catch(() => setAuthError('Unable to sign out.'))
+                  .catch(() => setAuthError("Unable to sign out."))
               }}
             >
               Sign out
@@ -169,9 +173,9 @@ if (location.search === '?dashboard') {
           <h2>Compute units</h2>
           <p>
             {!balance
-              ? 'Loading balance…'
+              ? "Loading balance…"
               : balance.balance === undefined
-                ? 'Balance unknown.'
+                ? "Balance unknown."
                 : `${balance.balance.toFixed(2)} CU`}
           </p>
           {balance?.updatedAt && (
@@ -179,20 +183,20 @@ if (location.search === '?dashboard') {
           )}
           {balance?.error && (
             <p>
-              {balance.balance !== undefined ? 'Stale. ' : ''}
+              {balance.balance !== undefined ? "Stale. " : ""}
               {balance.error}
             </p>
           )}
           <button onClick={() => setRetry((value) => value + 1)}>Refresh</button>
         </section>
         <section>
-          <h2>Sessions{sessions.list ? ` (${sessions.list.sessions.length})` : ''}</h2>
+          <h2>Sessions{sessions.list ? ` (${sessions.list.sessions.length})` : ""}</h2>
           {sessions.updatedAt !== null && (
             <p>Updated: {new Date(sessions.updatedAt).toLocaleString()}</p>
           )}
           {sessions.error && (
             <p>
-              {sessions.list ? 'Stale. ' : 'No data. '}
+              {sessions.list ? "Stale. " : "No data. "}
               {sessions.error}
             </p>
           )}

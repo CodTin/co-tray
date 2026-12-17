@@ -4,6 +4,8 @@
 
 ## 代码规则
 
+- 使用双引号，导入语句按格式化工具排序，并在最后一条导入后留空行。Tailwind CSS 类名由格式化工具排序；执行 `pnpm fmt` 应用这些规则，`pnpm fmt:check` 检查格式和空行。
+- 单元测试放在所属应用或包的 `tests/unit/` 目录，按源代码目录组织；根目录脚本的单元测试放在根目录 `tests/unit/`。
 - TS、JS、TSX、JSX、CSS 和 HTML 源文件中禁止写注释，包括文档注释、工具豁免指令和 JSX 注释。说明设计取舍时更新文档或 PR 描述。测试环境在 Vitest 项目配置中指定。
 - `packages/` 下的共享包不能依赖应用、Bun 或 Electrobun。Web 不能导入桌面代码、Bun 或 Electrobun。跨端逻辑应下沉到共享包。
 - 外部依赖在 `pnpm-workspace.yaml` 的 Catalog 中维护，包清单使用 `catalog:`。内部包使用 `workspace:*`。依赖变动后执行 `pnpm install` 并一并提交锁文件。

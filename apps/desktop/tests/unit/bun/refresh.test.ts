@@ -1,7 +1,8 @@
-import { expect, test, vi } from 'vite-plus/test'
-import { createRefresh } from './refresh'
+import { expect, test, vi } from "vite-plus/test"
 
-test('refreshes every minute until stopped and merges concurrent requests', async () => {
+import { createRefresh } from "../../../src/bun/refresh"
+
+test("refreshes every minute until stopped and merges concurrent requests", async () => {
   vi.useFakeTimers()
   const balance = vi.fn(async () => 1)
   const sessions = vi.fn(async () => [])
@@ -22,7 +23,7 @@ test('refreshes every minute until stopped and merges concurrent requests', asyn
   vi.useRealTimers()
 })
 
-test('manual refresh passes retry through one balance query', async () => {
+test("manual refresh passes retry through one balance query", async () => {
   const balance = vi.fn(async (_manual: boolean) => 1)
   const scheduler = createRefresh(balance, async () => [])
   await scheduler.refresh(true)
@@ -30,7 +31,7 @@ test('manual refresh passes retry through one balance query', async () => {
   expect(balance).toHaveBeenCalledWith(true)
 })
 
-test('repeated manual refresh shares the in-flight request', async () => {
+test("repeated manual refresh shares the in-flight request", async () => {
   let release!: (value: number) => void
   const balance = vi.fn(
     () =>
@@ -46,7 +47,7 @@ test('repeated manual refresh shares the in-flight request', async () => {
   expect(balance).toHaveBeenCalledTimes(1)
 })
 
-test('publishes partial results and preserves overlapping manual retry', async () => {
+test("publishes partial results and preserves overlapping manual retry", async () => {
   let release!: (value: number) => void
   const balance = vi
     .fn()
@@ -58,18 +59,18 @@ test('publishes partial results and preserves overlapping manual retry', async (
     )
     .mockResolvedValue(2)
   const updates = vi.fn()
-  const scheduler = createRefresh(balance, async () => ['ready'], updates)
+  const scheduler = createRefresh(balance, async () => ["ready"], updates)
   const first = scheduler.refresh()
   const retry = scheduler.refresh(true)
   await Promise.resolve()
-  expect(updates).toHaveBeenCalledWith({ sessions: ['ready'] })
+  expect(updates).toHaveBeenCalledWith({ sessions: ["ready"] })
   release(1)
   await first
   await retry
   expect(balance).toHaveBeenLastCalledWith(true)
 })
 
-test('invalidating clears cached state and ignores old results', async () => {
+test("invalidating clears cached state and ignores old results", async () => {
   let release!: (value: number) => void
   const update = vi.fn()
   const reset = vi.fn()

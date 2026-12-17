@@ -21,12 +21,12 @@ export function createOAuth(options: OAuthOptions) {
         options.signal?.throwIfAborted()
         const refreshToken = await options.load()
         options.signal?.throwIfAborted()
-        if (!refreshToken) throw new Error('Sign in required')
+        if (!refreshToken) throw new Error("Sign in required")
         const response = await options.request(
           new URLSearchParams({
             client_id: options.clientId,
             ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
-            grant_type: 'refresh_token',
+            grant_type: "refresh_token",
             refresh_token: refreshToken,
           }),
         )
@@ -35,7 +35,7 @@ export function createOAuth(options: OAuthOptions) {
           !Number.isFinite(response.expires_in) ||
           response.expires_in <= 0
         )
-          throw new Error('Invalid token response')
+          throw new Error("Invalid token response")
         options.signal?.throwIfAborted()
         if (response.refresh_token) await options.save(response.refresh_token)
         accessToken = response.access_token

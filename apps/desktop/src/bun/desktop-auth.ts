@@ -170,6 +170,12 @@ export function createDesktopAuth(options: Options) {
             return {
               error: "Unable to contact the OAuth server. Check your connection and retry.",
             }
+          if (message === "OAuth login timed out")
+            return { error: "Browser authorization timed out. Sign in and complete it again." }
+          if (message === "OAuth authorization failed")
+            return { error: "Browser authorization was not completed. Sign in and try again." }
+          if (message === "Unable to open browser" || message === "Unable to start OAuth callback")
+            return { error: "Unable to start browser sign-in. Check your system and retry." }
           return { error: "Unable to sign in. Try again." }
         }
       } finally {

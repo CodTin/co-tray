@@ -42,6 +42,18 @@ test("sign in refreshes the panel and sign out invalidates it", async () => {
   expect(onSignedOut).toHaveBeenCalledOnce()
 })
 
+test.each([
+  ["OAuth login timed out", "Browser authorization timed out. Sign in and complete it again."],
+  ["OAuth authorization failed", "Browser authorization was not completed. Sign in and try again."],
+  ["Unable to open browser", "Unable to start browser sign-in. Check your system and retry."],
+])("reports actionable sign-in failure: %s", async (cause, message) => {
+  const { auth, oauth } = setup()
+  oauth.signIn.mockRejectedValueOnce(new Error(cause))
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({
+    error: message,
+  })
+})
+
 test("changing clients replaces the old secret and keeps the new secret out of the config file", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-"))
   try {

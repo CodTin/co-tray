@@ -13,6 +13,8 @@
 
 ## 提交与验证
 
+委派任务时，交接当前基准、已获授权的决策、完成标准和验证范围；任务结束时报告实际改动、检查结果及阻塞原因。已确认的范围无需重复向用户确认。
+
 1. 执行 `pnpm check` 和 `pnpm test:coverage`。在 `coverage/index.html` 查看 Vitest 报告。独立运行的 Playwright 和桌面启动测试不计入该报告。
 2. Web 变更执行 `pnpm test:e2e`。桌面变更在图形环境中执行 `pnpm test:desktop`。共享组件变更验证两端。
 3. 提交消息采用 Conventional Commits，例如 `fix(web): 修正空标题校验`。提交钩子会检查暂存文件、工作区和提交消息。

@@ -4,6 +4,19 @@ import { createColabData } from "../../../src/bun/colab-data"
 
 afterEach(() => vi.unstubAllGlobals())
 
+test.each([
+  [
+    "Unable to contact the OAuth server",
+    "Unable to contact the OAuth server. Check your connection and retry.",
+  ],
+  ["Unable to access Keychain", "Unable to access Keychain. Check Keychain access and retry."],
+])("reports token acquisition failure: %s", async (cause, message) => {
+  const data = createColabData(async () => {
+    throw new Error(cause)
+  })
+  expect(await data.balance()).toEqual({ error: message })
+})
+
 test("reads zero and sessions without exposing proxy tokens", async () => {
   vi.stubGlobal(
     "fetch",

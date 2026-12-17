@@ -1,6 +1,6 @@
 # co-tray
 
-基于 pnpm Workspace 和 Vite+ 的 TypeScript 工程。Web 提供默认页，桌面端通过 Electrobun RPC 显示主进程返回的系统平台。
+基于 pnpm Workspace 和 Vite+ 的 TypeScript 工程。桌面端通过 OAuth 读取 Colab 余额和会话，并在菜单栏显示状态。
 
 ## 本地启动
 
@@ -47,6 +47,8 @@ pnpm dev
 Web 产物位于 `apps/web/dist`，桌面开发包位于 `apps/desktop/build`。桌面端暂用标识符 `dev.cotray.app`，未配置应用图标、签名或发布。
 
 ## 协作
+
+真实账号验收步骤见[验收指南](docs/real-account-validation.md)。自动测试使用模拟服务，不能替代真实账号验证。
 
 源码禁止注释。依赖边界、提交规则和验证流程见 [贡献指南](CONTRIBUTING.md)。
 

@@ -5,6 +5,10 @@ type Assignment = { endpoint: string; accelerator: string; variant: number }
 function failure(error: unknown, item: string) {
   if (error instanceof Error && error.message === "Colab permission not granted")
     return "Sign in again and select the Colab access permission on Google."
+  if (error instanceof Error && error.message === "Unable to contact the OAuth server")
+    return "Unable to contact the OAuth server. Check your connection and retry."
+  if (error instanceof Error && error.message === "Unable to access Keychain")
+    return "Unable to access Keychain. Check Keychain access and retry."
   if (
     error instanceof Error &&
     (error.message === "Sign in required" || error.message === "OAuth token request failed")

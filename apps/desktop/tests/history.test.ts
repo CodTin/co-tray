@@ -100,3 +100,45 @@ test('refresh retains sessions by endpoint across restarts even when balance fai
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('only complete session lists change activity across restarts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-activity-'))
+  const path = join(dir, 'history.sqlite')
+  let result: any = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'CPU' }] }
+  const data = { balance: async () => ({ error: 'offline' }), sessions: async () => result }
+  const rows = () => {
+    const db = new Database(path, { readonly: true })
+    const records = db.query('SELECT * FROM session_history ORDER BY endpoint').all() as any[]
+    db.close()
+    return records
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
+    result = { error: 'offline' }
+    await desktop.refresh()
+    result = { sessions: [], error: 'incomplete' }
+    await desktop.refresh()
+    expect(rows()[0].active).toBe(1)
+    result = { sessions: [] }
+    await desktop.refresh()
+    expect(rows()[0]).toMatchObject({ active: 0, ended_at: null })
+    desktop.close()
+    const db = new Database(path)
+    db.run("UPDATE session_history SET ended_at = '2025-01-02T00:00:00.000Z'")
+    db.close()
+    desktop = createDesktopRefresh(data, path)
+    result = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'T4' }] }
+    await desktop.refresh()
+    desktop.close()
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toMatchObject({
+      active: 1,
+      ended_at: '2025-01-02T00:00:00.000Z',
+      hardware: 'T4',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

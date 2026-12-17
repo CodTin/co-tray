@@ -21,7 +21,14 @@ export function createDesktopRefresh(
     created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
     last_observed_at TEXT NOT NULL
   )`)
-  const saveSession = db.prepare(`INSERT INTO session_history VALUES (?, ?, ?, ?, ?, ?, ?)
+  const columns = db.query('PRAGMA table_info(session_history)').all() as { name: string }[]
+  if (!columns.some((column) => column.name === 'active'))
+    db.run('ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
+  if (!columns.some((column) => column.name === 'ended_at'))
+    db.run('ALTER TABLE session_history ADD COLUMN ended_at TEXT')
+  const saveSession = db.prepare(`INSERT INTO session_history
+    (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
     created_at = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
@@ -29,7 +36,7 @@ export function createDesktopRefresh(
     created_at_source = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at_source ELSE session_history.created_at_source END,
-    last_observed_at = excluded.last_observed_at`)
+    last_observed_at = excluded.last_observed_at, active = 1`)
   let generation = 0
   let lastBalance: { balance: number; updatedAt: string } | undefined
   let lastSessions:
@@ -62,11 +69,12 @@ export function createDesktopRefresh(
       const current = generation
       const result = await data.sessions()
       if (current !== generation) return { error: 'Signed out.' }
-      if ('sessions' in result && result.sessions) {
+      if ('sessions' in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         try {
           const observed = new Date(lastSessions.updatedAt).toISOString()
           db.transaction(() => {
+            db.run('UPDATE session_history SET active = 0 WHERE active = 1')
             for (const session of result.sessions!) {
               const created =
                 session.createdAt && Number.isFinite(Date.parse(session.createdAt))

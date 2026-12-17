@@ -7,6 +7,7 @@ test('uses PKCE and rejects invalid callback state before exchanging the code', 
   let challenge = ''
   await oauthLogin({
     clientId: 'client',
+    clientSecret: 'secret',
     open: async (address) => {
       const url = new URL(address)
       expect(url.searchParams.get('scope')).toContain(
@@ -24,6 +25,7 @@ test('uses PKCE and rejects invalid callback state before exchanging the code', 
     },
     request: async (params) => {
       expect(params.get('code')).toBe('code')
+      expect(params.get('client_secret')).toBe('secret')
       expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(
         challenge,
       )

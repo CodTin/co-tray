@@ -20,7 +20,7 @@ export type DesktopRPC = {
   bun: {
     requests: {
       oauthClientId: { params: undefined; response: string }
-      signIn: { params: { clientId: string }; response: { error?: string } }
+      signIn: { params: { clientId: string; clientSecret?: string }; response: { error?: string } }
       signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }
       balance: { params: undefined; response: { balance: number } | { error: string } }

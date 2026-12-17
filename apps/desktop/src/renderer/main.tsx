@@ -24,6 +24,7 @@ if (location.search === '?dashboard') {
     const generation = useRef(0)
     const [clientId, setClientId] = useState('')
     const [authError, setAuthError] = useState('')
+    const [clientSecret, setClientSecret] = useState('')
     useEffect(() => {
       void rpc.request.oauthClientId().then(setClientId)
     }, [])
@@ -77,6 +78,14 @@ if (location.search === '?dashboard') {
             Google OAuth client ID
             <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
           </label>
+          <label>
+            Google OAuth client secret
+            <input
+              type="password"
+              value={clientSecret}
+              onChange={(event) => setClientSecret(event.target.value)}
+            />
+          </label>
           <button
             onClick={() => {
               generation.current++
@@ -85,14 +94,16 @@ if (location.search === '?dashboard') {
               setSessionsLoaded(false)
               setAuthError('')
               void rpc.request
-                .signIn({ clientId })
+                .signIn({ clientId, clientSecret })
                 .then((result) => {
+                  setClientSecret('')
                   if (result.error) setAuthError(result.error)
                   else setRetry((value) => value + 1)
                 })
                 .catch(() =>
                   setAuthError('Unable to sign in. Check your OAuth client configuration.'),
                 )
+                .finally(() => setClientSecret(''))
             }}
           >
             Sign in

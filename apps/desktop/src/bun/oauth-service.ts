@@ -15,6 +15,7 @@ export function createOAuthService(
   open: (url: string) => Promise<void>,
 ) {
   let clientId = initialClientId
+  let clientSecret: string | undefined
   let changing = false
   let signingIn = false
   let writes = Promise.resolve()
@@ -25,6 +26,9 @@ export function createOAuthService(
     const shutdown = new AbortController()
     const options = {
       clientId,
+      get clientSecret() {
+        return clientSecret
+      },
       load: store.load,
       save: (token: string) => {
         const write = writes.then(async () => {
@@ -61,6 +65,9 @@ export function createOAuthService(
       writes = deletion.catch(() => {})
       await deletion
       if (!closed && current === generation) session = makeSession()
+    },
+    setClientSecret: (value: string | undefined) => {
+      clientSecret = value
     },
     signIn: async () => {
       if (closed || changing || signingIn) throw new Error('Service unavailable')

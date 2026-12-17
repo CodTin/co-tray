@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 
 type LoginOptions = {
   clientId: string
+  clientSecret?: string | undefined
   open: (url: string) => Promise<void>
   request: (params: URLSearchParams) => Promise<{ refresh_token?: string }>
   save: (token: string) => Promise<void>
@@ -81,6 +82,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
       const token = await options.request(
         new URLSearchParams({
           client_id: options.clientId,
+          ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
           code,
           code_verifier: verifier,
           grant_type: 'authorization_code',

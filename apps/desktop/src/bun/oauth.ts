@@ -2,6 +2,7 @@ type TokenResponse = { access_token: string; expires_in: number; refresh_token?:
 
 type OAuthOptions = {
   clientId: string
+  clientSecret?: string | undefined
   signal?: AbortSignal
   load: () => Promise<string | undefined>
   save: (refreshToken: string) => Promise<void>
@@ -24,6 +25,7 @@ export function createOAuth(options: OAuthOptions) {
         const response = await options.request(
           new URLSearchParams({
             client_id: options.clientId,
+            ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
             grant_type: 'refresh_token',
             refresh_token: refreshToken,
           }),

@@ -17,10 +17,11 @@ const core = dlopen('/System/Library/Frameworks/CoreFoundation.framework/CoreFou
   CFRelease: { args: [FFIType.ptr], returns: FFIType.void },
 })
 const service = Buffer.from('CoTray OAuth')
-const account = Buffer.from('refresh-token')
+const refreshAccount = Buffer.from('refresh-token')
+const secretAccount = Buffer.from('client-secret')
 const notFound = -25300
 
-function find() {
+function find(account: Buffer) {
   const size = new Uint32Array(1)
   const data = new BigUint64Array(1)
   const item = new BigUint64Array(1)
@@ -49,17 +50,17 @@ function find() {
   }
 }
 
-export async function loadRefreshToken() {
-  const result = find()
+async function load(account: Buffer) {
+  const result = find(account)
   if (!result) return undefined
   core.symbols.CFRelease(result.item)
   return result.value
 }
 
-export async function saveRefreshToken(value: string) {
+async function save(account: Buffer, value: string) {
   if (!value) throw new Error('Invalid refresh token')
   const bytes = Buffer.from(value)
-  const existing = find()
+  const existing = find(account)
   let status: number
   if (existing) {
     try {
@@ -92,8 +93,8 @@ export async function saveRefreshToken(value: string) {
   if (status !== 0) throw new Error('Unable to save token in Keychain')
 }
 
-export async function deleteRefreshToken() {
-  const existing = find()
+async function remove(account: Buffer) {
+  const existing = find(account)
   if (!existing) return
   try {
     if (keychain.symbols.SecKeychainItemDelete(existing.item) !== 0)
@@ -102,3 +103,10 @@ export async function deleteRefreshToken() {
     core.symbols.CFRelease(existing.item)
   }
 }
+
+export const loadRefreshToken = () => load(refreshAccount)
+export const saveRefreshToken = (value: string) => save(refreshAccount, value)
+export const deleteRefreshToken = () => remove(refreshAccount)
+export const loadClientSecret = () => load(secretAccount)
+export const saveClientSecret = (value: string) => save(secretAccount, value)
+export const deleteClientSecret = () => remove(secretAccount)

@@ -8,7 +8,14 @@ import { quit, setDockIconVisible, isDockIconVisible, openExternal } from 'elect
 import { requests, stopQueries, type DesktopRPC } from '../rpc'
 import { createRefresh } from './refresh'
 import { createOAuthService } from './oauth-service'
-import { loadRefreshToken, saveRefreshToken, deleteRefreshToken } from './keychain'
+import {
+  loadRefreshToken,
+  saveRefreshToken,
+  deleteRefreshToken,
+  loadClientSecret,
+  saveClientSecret,
+  deleteClientSecret,
+} from './keychain'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -28,6 +35,9 @@ const oauth = createOAuthService(
     if (!openExternal(url)) throw new Error('Unable to open browser')
   },
 )
+try {
+  oauth.setClientSecret(await loadClientSecret())
+} catch {}
 let authGeneration = 0
 let lastBalance: { balance: number; updatedAt: string } | undefined
 let lastSessions:
@@ -130,7 +140,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       platform: requests.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       oauthClientId: () => clientId,
-      signIn: async ({ clientId: next }) => {
+      signIn: async ({ clientId: next, clientSecret }) => {
         const value = next.trim()
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
           throw new Error('Invalid OAuth client ID')
@@ -138,11 +148,17 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         refresh.invalidate()
         if (value !== clientId) {
           await oauth.changeClientId(value)
+          await deleteClientSecret()
+          oauth.setClientSecret(undefined)
           mkdirSync(configDir, { recursive: true })
           writeFileSync(configFile, value, { mode: 0o600 })
           clientId = value
         }
         try {
+          if (clientSecret) {
+            await saveClientSecret(clientSecret)
+            oauth.setClientSecret(clientSecret)
+          }
           await oauth.signIn()
           void refresh.refresh()
           return {}

@@ -1,4 +1,4 @@
-type Session = {
+export type Session = {
   name: string
   endpoint: string
   hardware: string

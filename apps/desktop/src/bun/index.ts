@@ -66,6 +66,9 @@ refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
 const tray = new Tray({ image: "views://main/gpu.png", template: true })
+setTimeout(function compactTrayAfterLayout() {
+  tray.setTitle("")
+}, 0)
 let panel: BrowserWindow | undefined
 let dashboard: BrowserWindow | undefined
 const url =
@@ -84,6 +87,7 @@ function togglePanel() {
       url,
       rpc,
       titleBarStyle: "hidden",
+      transparent: true,
       frame: { x: 0, y: 0, ...panelSize },
       hidden: true,
     })

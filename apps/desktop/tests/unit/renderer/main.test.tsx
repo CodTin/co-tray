@@ -136,6 +136,7 @@ test("successful sign in handles an empty RPC response", async () => {
   await waitFor(() => expect(requests.refreshPanel).toHaveBeenCalledTimes(2))
   expect(screen.queryByText(/Unable to sign in/)).toBeNull()
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Account" }))
   expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy()
 })
 
@@ -145,6 +146,7 @@ test("restores sign-in controls from stored credentials and allows signing out",
   document.body.innerHTML = '<div id="root"></div>'
   vi.resetModules()
   await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
   fireEvent.click(await screen.findByRole("button", { name: "Sign out" }))
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
@@ -170,4 +172,35 @@ test("sign out ignores a late sign-in failure", async () => {
   rejectLogin(new Error("cancelled"))
   await waitFor(() => expect(requests.signOut).toHaveBeenCalled())
   expect(screen.queryByText(/Unable to sign in/)).toBeNull()
+})
+
+test("Dense counts only GPU sessions and sorts without moving unknown uptimes ahead of known ones", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { balance: 0 },
+    sessions: {
+      sessions: [
+        { name: "Alpha", endpoint: "one", hardware: "CPU" },
+        { name: "Beta", endpoint: "two", hardware: "TPU v5e", createdAt: "2025-01-02T00:00:00Z" },
+        { name: "Gamma", endpoint: "three", hardware: "A100", createdAt: "2025-01-01T00:00:00Z" },
+      ],
+    },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  await screen.findByRole("table")
+  expect(screen.getByText("GPUs").textContent).toBe("GPUs1")
+  const names = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("b")?.textContent)
+  expect(names()).toEqual(["Gamma", "Beta", "Alpha"])
+  fireEvent.click(screen.getByRole("button", { name: "Uptime" }))
+  expect(names()).toEqual(["Beta", "Gamma", "Alpha"])
+  fireEvent.click(screen.getByRole("button", { name: "Name" }))
+  expect(names()).toEqual(["Alpha", "Beta", "Gamma"])
+  fireEvent.click(screen.getByRole("button", { name: "Device" }))
+  expect(names()).toEqual(["Gamma", "Alpha", "Beta"])
 })

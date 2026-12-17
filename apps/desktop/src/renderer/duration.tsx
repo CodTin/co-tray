@@ -1,4 +1,28 @@
-import { useEffect, useState } from "react"
+import { useSyncExternalStore } from "react"
+
+let current = Date.now()
+let timer: ReturnType<typeof setInterval> | undefined
+const listeners = new Set<() => void>()
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  if (!timer) {
+    current = Date.now()
+    timer = setInterval(() => {
+      current = Date.now()
+      listeners.forEach((notify) => notify())
+    }, 1000)
+  }
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size && timer) {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+}
+function snapshot() {
+  return current
+}
 
 export function Duration({
   createdAt,
@@ -9,11 +33,7 @@ export function Duration({
   estimated?: boolean | undefined
   frozenAt?: number | undefined
 }) {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useSyncExternalStore(subscribe, snapshot, snapshot)
   const current = frozenAt ?? now
   const start = createdAt ? Date.parse(createdAt) : NaN
   if (!Number.isFinite(start) || start > current) return <span>Unknown</span>

@@ -4,22 +4,43 @@ import { Tray } from 'electrobun/main/tray'
 import { Screen } from 'electrobun/main/native'
 import { panelPosition, panelSize } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
-import { quit, setDockIconVisible, isDockIconVisible } from 'electrobun/main/utils'
+import { quit, setDockIconVisible, isDockIconVisible, openExternal } from 'electrobun/main/utils'
 import { requests, stopQueries, type DesktopRPC } from '../rpc'
 import { createRefresh } from './refresh'
+import { createOAuthService } from './oauth-service'
+import { loadRefreshToken, saveRefreshToken, deleteRefreshToken } from './keychain'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 const dev = (await Updater.localInfo.channel()) === 'dev'
 const smoke = dev && process.env.CO_TRAY_SMOKE === '1'
+const configDir = join(homedir(), 'Library', 'Application Support', 'co-tray')
+const configFile = join(configDir, 'oauth-client-id')
+let clientId = ''
+try {
+  clientId = readFileSync(configFile, 'utf8').trim()
+} catch {}
+const oauth = createOAuthService(
+  clientId,
+  { load: loadRefreshToken, save: saveRefreshToken, delete: deleteRefreshToken },
+  async (url) => {
+    if (!openExternal(url)) throw new Error('Unable to open browser')
+  },
+)
+let authGeneration = 0
 let lastBalance: { balance: number; updatedAt: string } | undefined
 let lastSessions:
   | {
-      sessions: Awaited<ReturnType<typeof requests.sessions>> & { sessions: unknown[] }
+      sessions: Extract<Awaited<ReturnType<typeof oauth.sessions>>, { sessions: unknown }>
       updatedAt: number
     }
   | undefined
 const refresh = createRefresh(
-  async (manual) => {
-    const result = await (manual ? requests.retryBalance() : requests.balance())
+  async (_manual) => {
+    const current = authGeneration
+    const result = await oauth.balance()
+    if (current !== authGeneration) return { error: 'Signed out.' }
     if ('balance' in result) {
       lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
       return lastBalance
@@ -27,17 +48,25 @@ const refresh = createRefresh(
     return { ...lastBalance, error: result.error }
   },
   async () => {
-    const result = await requests.sessions()
-    if ('sessions' in result) {
-      lastSessions = { sessions: result, updatedAt: Date.now() }
-      return { ...result, updatedAt: lastSessions.updatedAt }
+    const current = authGeneration
+    const result = await oauth.sessions()
+    if (current !== authGeneration) return { error: 'Signed out.' }
+    if ('sessions' in result && result.sessions) {
+      const updatedAt = Date.now()
+      lastSessions = { sessions: { sessions: result.sessions }, updatedAt }
+      return { sessions: result.sessions, updatedAt }
     }
+    const error = result.error ?? 'Unable to read sessions.'
     return lastSessions
-      ? { ...lastSessions.sessions, updatedAt: lastSessions.updatedAt, error: result.error }
-      : result
+      ? { ...lastSessions.sessions, updatedAt: lastSessions.updatedAt, error }
+      : { error }
   },
   (value) => {
     if (panel) rpc.send.refreshed(value)
+  },
+  () => {
+    lastBalance = undefined
+    lastSessions = undefined
   },
 )
 refresh.start()
@@ -100,6 +129,32 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
     requests: {
       ...requests,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
+      oauthClientId: () => clientId,
+      signIn: async ({ clientId: next }) => {
+        const value = next.trim()
+        if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
+          throw new Error('Invalid OAuth client ID')
+        if (value !== clientId) {
+          authGeneration++
+          refresh.invalidate()
+          await oauth.changeClientId(value)
+          mkdirSync(configDir, { recursive: true })
+          writeFileSync(configFile, value, { mode: 0o600 })
+          clientId = value
+        }
+        await oauth.signIn()
+        void refresh.refresh()
+      },
+      signOut: async () => {
+        authGeneration++
+        refresh.invalidate()
+        await oauth.signOut()
+        if (panel)
+          rpc.send.refreshed({
+            balance: { error: 'Signed out.' },
+            sessions: { error: 'Signed out.' },
+          })
+      },
       smoke: () => smoke,
       openDashboard: () => {
         openDashboard()
@@ -126,6 +181,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       quitApp: () => {
         refresh.stop()
         stopQueries()
+        oauth.stop()
         if (smoke) console.log('CO_TRAY_QUIT')
         setTimeout(() => quit(0), 50)
       },

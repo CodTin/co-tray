@@ -4,6 +4,9 @@ import { expect, test, vi } from 'vite-plus/test'
 const { requests } = vi.hoisted(() => ({
   requests: {
     refreshPanel: vi.fn(),
+    oauthClientId: vi.fn().mockResolvedValue(''),
+    signIn: vi.fn().mockResolvedValue(undefined),
+    signOut: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue('test'),
     smoke: vi.fn().mockResolvedValue(false),
   },

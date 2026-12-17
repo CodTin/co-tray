@@ -19,6 +19,9 @@ type SessionResult = { sessions: Session[]; updatedAt?: number; error?: string }
 export type DesktopRPC = {
   bun: {
     requests: {
+      oauthClientId: { params: undefined; response: string }
+      signIn: { params: { clientId: string }; response: void }
+      signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }
       balance: { params: undefined; response: { balance: number } | { error: string } }
       sessions: { params: undefined; response: { sessions: Session[] } | { error: string } }

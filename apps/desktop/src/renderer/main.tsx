@@ -21,6 +21,11 @@ if (location.search === '?dashboard') {
       Awaited<ReturnType<typeof rpc.request.refreshPanel>>['balance'] | null
     >(null)
     const [retry, setRetry] = useState(0)
+    const [clientId, setClientId] = useState('')
+    const [authError, setAuthError] = useState('')
+    useEffect(() => {
+      void rpc.request.oauthClientId().then(setClientId)
+    }, [])
     const [sessions, setSessions] = useState<{
       list: Extract<Awaited<ReturnType<typeof rpc.request.sessions>>, { sessions: unknown }> | null
       updatedAt: number | null
@@ -65,6 +70,34 @@ if (location.search === '?dashboard') {
           <span className="mark">●</span>
           <strong>CoTray</strong>
         </header>
+        <section>
+          <label>
+            Google OAuth client ID
+            <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
+          </label>
+          <button
+            onClick={() => {
+              setAuthError('')
+              void rpc.request
+                .signIn({ clientId })
+                .catch(() =>
+                  setAuthError('Unable to sign in. Check your OAuth client configuration.'),
+                )
+            }}
+          >
+            Sign in
+          </button>
+          <button
+            onClick={() => {
+              setBalance(null)
+              setSessions({ list: null, updatedAt: null, error: null })
+              void rpc.request.signOut().catch(() => setAuthError('Unable to sign out.'))
+            }}
+          >
+            Sign out
+          </button>
+          {authError && <p>{authError}</p>}
+        </section>
         <section>
           <h2>Compute units</h2>
           <p>

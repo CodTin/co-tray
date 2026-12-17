@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createRefresh } from './refresh'
 import type { DesktopRPC } from '../rpc'
@@ -10,23 +10,33 @@ export function createDesktopRefresh(
   path: string,
   onUpdate: (value: DesktopRPC['webview']['messages']['refreshed']) => void = () => {},
 ) {
-  mkdirSync(dirname(path), { recursive: true })
-  const db = new Database(path, { create: true })
-  db.run(
-    'CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)',
-  )
-  const insert = db.prepare('INSERT INTO balance_history (collected_at, balance) VALUES (?, ?)')
-  db.run(`CREATE TABLE IF NOT EXISTS session_history (
+  let db: Database | undefined
+  let insert: ReturnType<Database['prepare']> | undefined
+  let saveSession: ReturnType<Database['prepare']> | undefined
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    try {
+      closeSync(openSync(path, 'wx', 0o600))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    db = new Database(path, { create: true })
+    db.run('BEGIN')
+    db.run(
+      'CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)',
+    )
+    insert = db.prepare('INSERT INTO balance_history (collected_at, balance) VALUES (?, ?)')
+    db.run(`CREATE TABLE IF NOT EXISTS session_history (
     endpoint TEXT PRIMARY KEY, name TEXT NOT NULL, hardware TEXT NOT NULL,
     created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
     last_observed_at TEXT NOT NULL
   )`)
-  const columns = db.query('PRAGMA table_info(session_history)').all() as { name: string }[]
-  if (!columns.some((column) => column.name === 'active'))
-    db.run('ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
-  if (!columns.some((column) => column.name === 'ended_at'))
-    db.run('ALTER TABLE session_history ADD COLUMN ended_at TEXT')
-  const saveSession = db.prepare(`INSERT INTO session_history
+    const columns = db.query('PRAGMA table_info(session_history)').all() as { name: string }[]
+    if (!columns.some((column) => column.name === 'active'))
+      db.run('ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
+    if (!columns.some((column) => column.name === 'ended_at'))
+      db.run('ALTER TABLE session_history ADD COLUMN ended_at TEXT')
+    saveSession = db.prepare(`INSERT INTO session_history
     (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
@@ -37,6 +47,19 @@ export function createDesktopRefresh(
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at_source ELSE session_history.created_at_source END,
     last_observed_at = excluded.last_observed_at, active = 1`)
+    db.run('COMMIT')
+  } catch {
+    try {
+      db?.run('ROLLBACK')
+    } catch {}
+    try {
+      db?.close()
+    } catch {}
+    db = undefined
+    insert = undefined
+    saveSession = undefined
+    console.error('Unable to initialize history storage.')
+  }
   let generation = 0
   let lastBalance: { balance: number; updatedAt: string } | undefined
   let lastSessions:
@@ -57,7 +80,7 @@ export function createDesktopRefresh(
       ) {
         lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
         try {
-          insert.run(lastBalance.updatedAt, lastBalance.balance)
+          insert?.run(lastBalance.updatedAt, lastBalance.balance)
         } catch {
           console.error('Unable to save balance history.')
         }
@@ -73,14 +96,16 @@ export function createDesktopRefresh(
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         try {
           const observed = new Date(lastSessions.updatedAt).toISOString()
-          db.transaction(() => {
-            db.run('UPDATE session_history SET active = 0 WHERE active = 1')
+          if (!db || !saveSession) throw new Error('History unavailable')
+          const historyDb = db
+          const save = saveSession
+          historyDb.transaction(() => {
             for (const session of result.sessions!) {
               const created =
                 session.createdAt && Number.isFinite(Date.parse(session.createdAt))
                   ? new Date(session.createdAt).toISOString()
                   : null
-              saveSession.run(
+              save.run(
                 session.endpoint,
                 session.name,
                 session.hardware,
@@ -109,7 +134,7 @@ export function createDesktopRefresh(
     ...scheduler,
     close: () => {
       scheduler.stop()
-      db.close()
+      db?.close()
     },
   }
 }

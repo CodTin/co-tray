@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -101,7 +101,7 @@ test('refresh retains sessions by endpoint across restarts even when balance fai
   }
 })
 
-test('only complete session lists change activity across restarts', async () => {
+test('unverified session lists do not change activity across restarts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-tray-activity-'))
   const path = join(dir, 'history.sqlite')
   let result: any = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'CPU' }] }
@@ -123,11 +123,8 @@ test('only complete session lists change activity across restarts', async () => 
     expect(rows()[0].active).toBe(1)
     result = { sessions: [] }
     await desktop.refresh()
-    expect(rows()[0]).toMatchObject({ active: 0, ended_at: null })
+    expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
     desktop.close()
-    const db = new Database(path)
-    db.run("UPDATE session_history SET ended_at = '2025-01-02T00:00:00.000Z'")
-    db.close()
     desktop = createDesktopRefresh(data, path)
     result = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'T4' }] }
     await desktop.refresh()
@@ -135,9 +132,40 @@ test('only complete session lists change activity across restarts', async () => 
     expect(rows()).toHaveLength(1)
     expect(rows()[0]).toMatchObject({
       active: 1,
-      ended_at: '2025-01-02T00:00:00.000Z',
+      ended_at: null,
       hardware: 'T4',
     })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('history failures do not stop monitoring or overwrite corrupt data', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-corrupt-'))
+  const path = join(dir, 'history.sqlite')
+  writeFileSync(path, 'corrupt history')
+  const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
+  try {
+    const desktop = createDesktopRefresh(data, path)
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 2 })
+    desktop.close()
+    expect(readFileSync(path, 'utf8')).toBe('corrupt history')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('new history database is private', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-private-'))
+  const path = join(dir, 'private', 'history.sqlite')
+  const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
+  try {
+    const desktop = createDesktopRefresh(data, path)
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o077).toBe(0)
+      expect(statSync(join(dir, 'private')).mode & 0o077).toBe(0)
+    }
+    desktop.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

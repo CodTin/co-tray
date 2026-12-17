@@ -170,3 +170,48 @@ test('new history database is private', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('only complete assignment responses mark missing sessions inactive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-complete-'))
+  const path = join(dir, 'history.sqlite')
+  const original = globalThis.fetch
+  let body = '{"assignments":[{"endpoint":"one","accelerator":"","variant":0}]}'
+  globalThis.fetch = Object.assign(async () => new Response(body), {
+    preconnect: original.preconnect,
+  })
+  const desktop = createDesktopRefresh(
+    createColabData(async () => 'mock'),
+    path,
+  )
+  const row = () => {
+    const db = new Database(path, { readonly: true })
+    const value = db
+      .query('SELECT active, ended_at FROM session_history WHERE endpoint = ?')
+      .get('one')
+    db.close()
+    return value
+  }
+  try {
+    await desktop.refresh()
+    const seed = new Database(path)
+    seed.run(
+      "UPDATE session_history SET ended_at = '2025-01-01T00:00:00.000Z' WHERE endpoint = 'one'",
+    )
+    seed.close()
+    for (body of [
+      '{"assignments":[],"nextPageToken":"next"}',
+      '{"assignments":[{}]}',
+      '{"assignments":',
+    ]) {
+      await desktop.refresh()
+      expect(row()).toEqual({ active: 1, ended_at: '2025-01-01T00:00:00.000Z' })
+    }
+    body = '{"assignments":[]}'
+    await desktop.refresh()
+    expect(row()).toEqual({ active: 0, ended_at: '2025-01-01T00:00:00.000Z' })
+  } finally {
+    desktop.close()
+    globalThis.fetch = original
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

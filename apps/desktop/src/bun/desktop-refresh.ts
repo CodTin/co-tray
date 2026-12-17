@@ -100,6 +100,7 @@ export function createDesktopRefresh(
           const historyDb = db
           const save = saveSession
           historyDb.transaction(() => {
+            if (result.complete === true) historyDb.run('UPDATE session_history SET active = 0')
             for (const session of result.sessions!) {
               const created =
                 session.createdAt && Number.isFinite(Date.parse(session.createdAt))

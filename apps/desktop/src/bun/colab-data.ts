@@ -69,8 +69,8 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     },
     async sessions(names: Record<string, string> = {}) {
       try {
-        const body = (await query('assignments')) as { assignments?: unknown }
-        if (!Array.isArray(body.assignments)) throw new Error('Invalid Colab response')
+        const body = (await query('assignments')) as { assignments?: unknown } | null
+        if (!body || !Array.isArray(body.assignments)) throw new Error('Invalid Colab response')
         const sessions = body.assignments.map((item: Assignment) => {
           if (
             !item ||
@@ -91,7 +91,10 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
                   : item.accelerator,
           }
         })
-        return { sessions: enrichSessions(sessions) }
+        return {
+          sessions: enrichSessions(sessions),
+          complete: Object.keys(body).every((key) => key === 'assignments'),
+        }
       } catch (error) {
         return { error: failure(error, 'sessions') }
       }

@@ -1,0 +1,45 @@
+import { createHash } from 'node:crypto'
+import { expect, test } from 'vite-plus/test'
+import { oauthLogin } from './oauth-login'
+
+test('uses PKCE and rejects invalid callback state before exchanging the code', async () => {
+  let saved = ''
+  let challenge = ''
+  await oauthLogin({
+    clientId: 'client',
+    open: async (address) => {
+      const url = new URL(address)
+      challenge = url.searchParams.get('code_challenge')!
+      const callback = new URL(url.searchParams.get('redirect_uri')!)
+      callback.searchParams.set('code', 'code')
+      callback.searchParams.set('state', 'wrong')
+      expect((await fetch(callback)).status).toBe(400)
+      callback.searchParams.set('state', url.searchParams.get('state')!)
+      expect((await fetch(callback)).status).toBe(200)
+    },
+    request: async (params) => {
+      expect(params.get('code')).toBe('code')
+      expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(
+        challenge,
+      )
+      return { refresh_token: 'refresh' }
+    },
+    save: async (token) => {
+      saved = token
+    },
+  })
+  expect(saved).toBe('refresh')
+})
+
+test('cancels an outstanding login', async () => {
+  const controller = new AbortController()
+  await expect(
+    oauthLogin({
+      clientId: 'client',
+      open: async () => controller.abort(),
+      request: async () => ({}),
+      save: async () => {},
+      signal: controller.signal,
+    }),
+  ).rejects.toThrow('cancelled')
+})

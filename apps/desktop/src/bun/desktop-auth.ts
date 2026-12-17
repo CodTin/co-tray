@@ -1,4 +1,14 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 
 import type { DesktopRPC } from "../rpc"
 import type { createDesktopRefresh } from "./desktop-refresh"
@@ -17,6 +27,15 @@ type Options = {
   onSignedOut: () => void
 }
 
+export async function loadStableRefreshToken(
+  configFile: string,
+  load: () => Promise<string | undefined>,
+) {
+  if (existsSync(configFile + ".pending")) return undefined
+  const token = await load()
+  return existsSync(configFile + ".pending") ? undefined : token
+}
+
 export function createDesktopAuth(options: Options) {
   let { clientId, hasClientSecret } = options
   const {
@@ -31,10 +50,31 @@ export function createDesktopAuth(options: Options) {
   } = options
   let signingIn = false
   let authGeneration = 0
+  let credentialTransition: Promise<void> | undefined
+  const pendingFile = configFile + ".pending"
+  const pending = () => existsSync(pendingFile)
+  function markPending() {
+    mkdirSync(configDir, { recursive: true, mode: 0o700 })
+    const fd = openSync(pendingFile, "w", 0o600)
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+  function writeClientId(value: string) {
+    const temporary = configFile + "." + randomUUID() + ".tmp"
+    try {
+      writeFileSync(temporary, value, { mode: 0o600, flag: "wx", flush: true })
+      renameSync(temporary, configFile)
+    } finally {
+      rmSync(temporary, { force: true })
+    }
+  }
   return {
     oauthClientId: () => clientId,
-    oauthConfigured: () => Boolean(clientId && hasClientSecret),
-    oauthSignedIn: async () => Boolean(await loadRefreshToken()),
+    oauthConfigured: () => !pending() && Boolean(clientId && hasClientSecret),
+    oauthSignedIn: async () => Boolean(await loadStableRefreshToken(configFile, loadRefreshToken)),
     signIn: async ({
       clientId: next,
       clientSecret,
@@ -47,29 +87,66 @@ export function createDesktopAuth(options: Options) {
           throw new Error("Invalid OAuth client ID")
         const current = ++authGeneration
         refresh.invalidate()
-        if (value !== clientId) {
-          await oauth.changeClientId(value)
-          if (current !== authGeneration) return { error: "Sign in cancelled." }
-          await deleteClientSecret()
-          if (current !== authGeneration) return { error: "Sign in cancelled." }
-          oauth.setClientSecret(undefined)
-          hasClientSecret = false
-          mkdirSync(configDir, { recursive: true })
-          writeFileSync(configFile, value, { mode: 0o600 })
-          clientId = value
-        }
         try {
-          if (clientSecret) {
-            await saveClientSecret(clientSecret)
+          if (pending()) {
+            credentialTransition = (async () => {
+              await oauth.signOut()
+              await deleteClientSecret()
+              oauth.setClientSecret(undefined)
+              hasClientSecret = false
+              await oauth.changeClientId(clientId)
+              rmSync(pendingFile, { force: true })
+            })()
+            try {
+              await credentialTransition
+            } finally {
+              credentialTransition = undefined
+            }
             if (current !== authGeneration) return { error: "Sign in cancelled." }
-            oauth.setClientSecret(clientSecret)
-            hasClientSecret = true
+          }
+          if (value !== clientId) {
+            credentialTransition = (async () => {
+              markPending()
+              await oauth.changeClientId(value)
+              await deleteClientSecret()
+              oauth.setClientSecret(undefined)
+              hasClientSecret = false
+              writeClientId(value)
+              clientId = value
+              rmSync(pendingFile, { force: true })
+            })()
+            try {
+              await credentialTransition
+            } finally {
+              credentialTransition = undefined
+            }
+            if (current !== authGeneration) return { error: "Sign in cancelled." }
+          }
+          if (clientSecret) {
+            credentialTransition = (async () => {
+              markPending()
+              await oauth.signOut()
+              await saveClientSecret(clientSecret)
+              oauth.setClientSecret(clientSecret)
+              hasClientSecret = true
+              rmSync(pendingFile, { force: true })
+            })()
+            try {
+              await credentialTransition
+            } finally {
+              credentialTransition = undefined
+            }
+            if (current !== authGeneration) return { error: "Sign in cancelled." }
           }
           await oauth.signIn()
           if (current !== authGeneration) return { error: "Sign in cancelled." }
           void refresh.refresh()
           return {}
         } catch (error) {
+          if (pending())
+            return {
+              error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+            }
           const message = error instanceof Error ? error.message : ""
           if (
             message === "Unable to save token in Keychain" ||
@@ -102,6 +179,7 @@ export function createDesktopAuth(options: Options) {
     signOut: async () => {
       authGeneration++
       refresh.invalidate()
+      await credentialTransition?.catch(() => {})
       await oauth.signOut()
       onSignedOut()
     },

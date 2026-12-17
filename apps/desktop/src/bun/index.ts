@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -10,7 +10,7 @@ import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
 import type { DesktopRPC } from "../rpc"
-import { createDesktopAuth } from "./desktop-auth"
+import { createDesktopAuth, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
 import {
   loadRefreshToken,
@@ -33,14 +33,18 @@ try {
 } catch {}
 const oauth = createOAuthService(
   clientId,
-  { load: loadRefreshToken, save: saveRefreshToken, delete: deleteRefreshToken },
+  {
+    load: () => loadStableRefreshToken(configFile, loadRefreshToken),
+    save: saveRefreshToken,
+    delete: deleteRefreshToken,
+  },
   async (url) => {
     if (!openExternal(url)) throw new Error("Unable to open browser")
   },
 )
 let hasClientSecret = false
 try {
-  const secret = await loadClientSecret()
+  const secret = existsSync(configFile + ".pending") ? undefined : await loadClientSecret()
   oauth.setClientSecret(secret)
   hasClientSecret = Boolean(secret)
 } catch {}

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vite-plus/test"
 
-import { createDesktopAuth } from "../../../src/bun/desktop-auth"
-import type { createOAuthService } from "../../../src/bun/oauth-service"
+import { createDesktopAuth, loadStableRefreshToken } from "../../../src/bun/desktop-auth"
+import { createOAuthService } from "../../../src/bun/oauth-service"
 
 function setup(configDir = "/unused") {
   const oauth = {
@@ -74,6 +74,266 @@ test("sign out cancels an in-flight sign in without refreshing", async () => {
   expect(await pending).toEqual({ error: "Sign in cancelled." })
   expect(refresh.refresh).not.toHaveBeenCalled()
 })
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+test("sign out waits for a client switch to finish before cancelling login", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-race-"))
+  try {
+    const { auth, oauth, refresh, deleteClientSecret } = setup(dir)
+    let release!: () => void
+    let start!: () => void
+    const started = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    oauth.changeClientId.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+          start()
+        }),
+    )
+    const login = auth.signIn({ clientId: "other.apps.googleusercontent.com" })
+    await started
+    const logout = auth.signOut()
+    expect(oauth.signOut).not.toHaveBeenCalled()
+    release()
+    expect(await login).toEqual({ error: "Sign in cancelled." })
+    await logout
+    expect(auth.oauthClientId()).toBe("other.apps.googleusercontent.com")
+    expect(auth.oauthConfigured()).toBe(false)
+    expect(readFileSync(join(dir, "client"), "utf8")).toBe("other.apps.googleusercontent.com")
+    expect(deleteClientSecret).toHaveBeenCalledOnce()
+    expect(oauth.signIn).not.toHaveBeenCalled()
+    expect(refresh.refresh).not.toHaveBeenCalled()
+    expect(oauth.signOut).toHaveBeenCalledOnce()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("client switch and concurrent sign out keep OAuth, config and credentials consistent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-integration-"))
+  let release!: () => void
+  let started!: () => void
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let token: string | undefined = "old-token"
+  let secret: string | undefined = "old-secret"
+  let deletions = 0
+  const oauth = createOAuthService(
+    "old.apps.googleusercontent.com",
+    {
+      load: async () => token,
+      save: async (value) => {
+        token = value
+      },
+      delete: async () => {
+        if (++deletions === 1) {
+          started()
+          await gate
+        }
+        token = undefined
+      },
+    },
+    async () => {},
+  )
+  const refresh = { invalidate: vi.fn(), refresh: vi.fn().mockResolvedValue(undefined) }
+  const auth = createDesktopAuth({
+    clientId: "old.apps.googleusercontent.com",
+    hasClientSecret: true,
+    configDir: dir,
+    configFile: join(dir, "client"),
+    oauth,
+    refresh,
+    loadRefreshToken: async () => token,
+    saveClientSecret: async (value) => {
+      secret = value
+    },
+    deleteClientSecret: async () => {
+      secret = undefined
+    },
+    onSignedOut: vi.fn(),
+  })
+  try {
+    const login = auth.signIn({ clientId: "new.apps.googleusercontent.com" })
+    await began
+    const logout = auth.signOut()
+    release()
+    expect(await login).toEqual({ error: "Sign in cancelled." })
+    await expect(logout).resolves.toBeUndefined()
+    expect(auth.oauthClientId()).toBe("new.apps.googleusercontent.com")
+    expect(readFileSync(join(dir, "client"), "utf8")).toBe(auth.oauthClientId())
+    expect(auth.oauthConfigured()).toBe(false)
+    expect(secret).toBeUndefined()
+    expect(token).toBeUndefined()
+    expect(await oauth.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+    expect(refresh.refresh).not.toHaveBeenCalled()
+  } finally {
+    oauth.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("sign out waits for a pending client secret write", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-secret-"))
+  try {
+    const { auth, oauth, saveClientSecret } = setup(dir)
+    let release!: () => void
+    let started!: () => void
+    const began = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    saveClientSecret.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+          started()
+        }),
+    )
+    const login = auth.signIn({
+      clientId: "example.apps.googleusercontent.com",
+      clientSecret: "new-secret",
+    })
+    await began
+    const logout = auth.signOut()
+    expect(oauth.signOut).toHaveBeenCalledTimes(1)
+    release()
+    expect(await login).toEqual({ error: "Sign in cancelled." })
+    await logout
+    expect(oauth.setClientSecret).toHaveBeenCalledWith("new-secret")
+    expect(oauth.signIn).not.toHaveBeenCalled()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failed client secret deletion blocks credentials until the switch is safely recovered", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-recover-"))
+  try {
+    const { auth, oauth, deleteClientSecret } = setup(dir)
+    deleteClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
+    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual({
+      error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+    })
+    expect(await auth.oauthSignedIn()).toBe(false)
+    expect(auth.oauthConfigured()).toBe(false)
+    expect(oauth.signIn).not.toHaveBeenCalled()
+    expect(
+      await auth.signIn({
+        clientId: "other.apps.googleusercontent.com",
+        clientSecret: "new-secret",
+      }),
+    ).toEqual({})
+    expect(auth.oauthClientId()).toBe("other.apps.googleusercontent.com")
+    expect(auth.oauthConfigured()).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("unfinished switch survives restart and never reports old credentials as signed in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-restart-"))
+  try {
+    const first = setup(dir)
+    first.deleteClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
+    await first.auth.signIn({ clientId: "other.apps.googleusercontent.com" })
+    const restarted = setup(dir)
+    expect(await restarted.auth.oauthSignedIn()).toBe(false)
+    expect(restarted.auth.oauthConfigured()).toBe(false)
+    expect(await restarted.auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual(
+      {},
+    )
+    expect(restarted.oauth.signOut).toHaveBeenCalledOnce()
+    expect(restarted.deleteClientSecret).toHaveBeenCalled()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a token read started before an interrupted switch cannot escape the guard", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-read-"))
+  let release!: (token: string) => void
+  try {
+    const path = join(dir, "client")
+    const result = loadStableRefreshToken(
+      path,
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    )
+    writeFileSync(path + ".pending", "")
+    release("old-token")
+    expect(await result).toBeUndefined()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("config replacement failure retains the recovery marker and succeeds after retry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-config-"))
+  try {
+    mkdirSync(join(dir, "client"))
+    const { auth } = setup(dir)
+    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual({
+      error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+    })
+    expect(await auth.oauthSignedIn()).toBe(false)
+    expect(auth.oauthConfigured()).toBe(false)
+    rmSync(join(dir, "client"), { recursive: true })
+    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual({})
+    expect(readFileSync(join(dir, "client"), "utf8")).toBe("other.apps.googleusercontent.com")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failed secret update is left blocked and can be recovered", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-save-"))
+  try {
+    const { auth, oauth, saveClientSecret } = setup(dir)
+    saveClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
+    expect(
+      await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
+    ).toEqual({
+      error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+    })
+    expect(await auth.oauthSignedIn()).toBe(false)
+    expect(auth.oauthConfigured()).toBe(false)
+    expect(oauth.signIn).not.toHaveBeenCalled()
+    expect(
+      await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
+    ).toEqual({})
+    expect(auth.oauthConfigured()).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failed refresh token deletion leaves credential updates blocked", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-token-delete-"))
+  try {
+    const { auth, oauth, saveClientSecret } = setup(dir)
+    oauth.signOut.mockRejectedValueOnce(new Error("Keychain unavailable"))
+    expect(
+      await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
+    ).toEqual({
+      error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+    })
+    expect(auth.oauthConfigured()).toBe(false)
+    expect(await auth.oauthSignedIn()).toBe(false)
+    expect(saveClientSecret).not.toHaveBeenCalled()
+    expect(oauth.signIn).not.toHaveBeenCalled()
+    expect(
+      await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
+    ).toEqual({})
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

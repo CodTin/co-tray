@@ -6,6 +6,7 @@ import { join } from "node:path"
 
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+import { createHistory } from "../src/bun/history"
 
 test("refresh persists valid balances across restarts without sensitive responses", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-history-"))
@@ -323,6 +324,71 @@ test("closing prevents late writes and future refreshes", async () => {
     db.close()
   } finally {
     desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history keeps actual creation times when later observations are estimated", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-history-source-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordSessions(
+      [{ endpoint: "one", name: "one", hardware: "CPU", createdAt: "2025-01-01T00:00:00Z" }],
+      true,
+      Date.parse("2025-01-02T00:00:00Z"),
+    )
+    history.recordSessions(
+      [
+        {
+          endpoint: "one",
+          name: "one",
+          hardware: "T4",
+          createdAt: "2025-01-03T00:00:00Z",
+          estimated: true,
+        },
+      ],
+      false,
+      Date.parse("2025-01-04T00:00:00Z"),
+    )
+    history.close()
+    const db = new Database(path, { readonly: true })
+    expect(
+      db.query("SELECT created_at, created_at_source, hardware, active FROM session_history").get(),
+    ).toEqual({
+      created_at: "2025-01-01T00:00:00.000Z",
+      created_at_source: "actual",
+      hardware: "T4",
+      active: 1,
+    })
+    db.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history rolls back a complete observation if one session cannot be saved", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-history-transaction-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    const session = { endpoint: "one", name: "one", hardware: "CPU" }
+    history.recordSessions([session], true, Date.parse("2025-01-01T00:00:00Z"))
+    history.recordSessions(
+      [
+        { ...session, hardware: "T4" },
+        { ...session, endpoint: "two", name: null as unknown as string },
+      ],
+      true,
+      Date.parse("2025-01-02T00:00:00Z"),
+    )
+    history.close()
+    const db = new Database(path, { readonly: true })
+    expect(db.query("SELECT endpoint, hardware, active FROM session_history").all()).toEqual([
+      { endpoint: "one", hardware: "CPU", active: 1 },
+    ])
+    db.close()
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

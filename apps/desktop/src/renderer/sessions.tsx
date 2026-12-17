@@ -50,9 +50,9 @@ export function Sessions({
     return direction * (right - left)
   })
   return (
-    <div className="sessions mb-2 min-h-0 [scrollbar-width:thin] overflow-auto [@media(max-height:350px)]:max-h-[180px] [@media(max-height:350px)]:shrink-0 [@media(max-width:220px)]:max-h-[180px] [@media(max-width:220px)]:shrink-0">
+    <div className="sessions mb-2 min-h-0 scrollbar-thin overflow-auto [@media(max-height:350px)]:max-h-45 [@media(max-height:350px)]:shrink-0 [@media(max-width:220px)]:max-h-45 [@media(max-width:220px)]:shrink-0">
       <table
-        className="w-full table-fixed border-separate border-spacing-0 text-xs text-[#62646d] dark:text-[#b3b5bf] [&_tbody_tr+tr_td]:border-t [&_tbody_tr+tr_td]:border-[#1518291a] dark:[&_tbody_tr+tr_td]:border-[#ffffff1a] [&_td]:py-[9px] [&_td]:text-left [&_td]:[overflow-wrap:anywhere] [&_td_b]:font-[550] [&_td_small]:mt-[3px] [&_td_small]:block [&_td_small]:overflow-hidden [&_td_small]:text-[11px] [&_td_small]:text-ellipsis [&_td_small]:whitespace-nowrap [&_td:first-child]:pr-2 [&_td:last-child]:text-right [&_td:last-child]:font-mono [&_td:last-child]:text-xs [&_th]:sticky [&_th]:top-0 [&_th]:bg-[#f5f6f8] [&_th]:text-left [&_th]:text-[11px] [&_th]:font-normal dark:[&_th]:bg-[#202127] [&_th:first-child]:w-[45%] [&_th:last-child]:w-[30%]"
+        className="w-full table-fixed border-separate border-spacing-0 text-xs text-[#62646d] dark:text-[#b3b5bf] [&_tbody_tr+tr_td]:border-t [&_tbody_tr+tr_td]:border-[#1518291a] dark:[&_tbody_tr+tr_td]:border-[#ffffff1a] [&_td]:py-2.25 [&_td]:text-left [&_td]:wrap-anywhere [&_td_b]:font-[550] [&_td_small]:mt-0.75 [&_td_small]:block [&_td_small]:overflow-hidden [&_td_small]:text-[11px] [&_td_small]:text-ellipsis [&_td_small]:whitespace-nowrap [&_td:first-child]:pr-2 [&_td:last-child]:text-right [&_td:last-child]:font-mono [&_td:last-child]:text-xs [&_th]:sticky [&_th]:top-0 [&_th]:bg-[#f5f6f8] [&_th]:text-left [&_th]:text-[11px] [&_th]:font-normal dark:[&_th]:bg-[#202127] [&_th:first-child]:w-[45%] [&_th:last-child]:w-[30%]"
         aria-label="Sessions"
       >
         <thead>
@@ -66,7 +66,7 @@ export function Sessions({
                 }
               >
                 <button
-                  className="inline-flex w-full cursor-pointer items-center gap-[3px] rounded-[7px] bg-transparent p-1.5 px-0 py-1.5 text-inherit transition-[background-color,transform] duration-[140ms] ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+                  className="inline-flex w-full cursor-pointer items-center gap-0.75 rounded-[7px] bg-transparent p-1.5 px-0 py-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                   onClick={() => setSort({ key, ascending: key !== sort.key || !sort.ascending })}
                 >
                   {title}
@@ -82,7 +82,7 @@ export function Sessions({
               <tr className="session-row relative hover:bg-[#282b4010] dark:hover:bg-[#ffffff12]">
                 <td>
                   <button
-                    className="session-detail block w-full min-w-0 cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-[140ms] ease-out after:absolute after:inset-0 after:content-[''] hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] [&_b]:flex [&_b]:max-w-full [&_b]:overflow-hidden [&_b]:text-ellipsis [&_b]:whitespace-nowrap"
+                    className="session-detail block w-full min-w-0 cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-140 ease-out after:absolute after:inset-0 after:content-[''] hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] [&_b]:flex [&_b]:max-w-full [&_b]:overflow-hidden [&_b]:text-ellipsis [&_b]:whitespace-nowrap"
                     ref={selected === row.endpoint ? trigger : undefined}
                     onClick={() => {
                       setCopyStatus("")
@@ -130,7 +130,7 @@ export function Sessions({
                 <tr>
                   <td colSpan={3}>
                     <section
-                      className="session-details rounded-lg border border-[#1518291a] p-2 text-left font-sans [overflow-wrap:anywhere] dark:border-[#ffffff1a] [&_button]:bg-[#282b4010] dark:[&_button]:bg-[#ffffff12] [&_output]:block [&_output]:text-[#62646d] dark:[&_output]:text-[#b3b5bf] [&_strong]:block"
+                      className="session-details rounded-lg border border-[#1518291a] p-2 text-left font-sans wrap-anywhere dark:border-[#ffffff1a] [&_button]:bg-[#282b4010] dark:[&_button]:bg-[#ffffff12] [&_output]:block [&_output]:text-[#62646d] dark:[&_output]:text-[#b3b5bf] [&_strong]:block"
                       aria-label="Session details"
                     >
                       <strong>{row.name.trim() || "Unnamed session"}</strong>
@@ -138,7 +138,7 @@ export function Sessions({
                       <p>{row.hardware || "Unknown device"}</p>
                       <div className="detail-actions flex flex-wrap gap-1">
                         <button
-                          className="inline-flex cursor-pointer items-center gap-[7px] rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-[140ms] ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+                          className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                           onClick={() => {
                             void (
                               navigator.clipboard?.writeText(row.name) ?? Promise.reject()
@@ -151,7 +151,7 @@ export function Sessions({
                           Copy name
                         </button>
                         <button
-                          className="inline-flex cursor-pointer items-center gap-[7px] rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-[140ms] ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+                          className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                           onClick={() => {
                             void (
                               navigator.clipboard?.writeText(row.endpoint) ?? Promise.reject()
@@ -164,7 +164,7 @@ export function Sessions({
                           Copy ID
                         </button>
                         <button
-                          className="inline-flex cursor-pointer items-center gap-[7px] rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-[140ms] ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+                          className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                           onClick={() => {
                             setSelected(null)
                             trigger.current?.focus()

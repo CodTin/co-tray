@@ -1,0 +1,166 @@
+import type { Electroview } from "electrobun/view"
+import { useEffect, useRef, useState } from "react"
+
+import type { DesktopRPC } from "../rpc"
+
+type PanelRPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+type Refreshed = DesktopRPC["webview"]["messages"]["refreshed"]
+
+export function usePanelState(
+  rpc: PanelRPC,
+  setRefreshed: (handler: ((value: Refreshed) => void) | undefined) => void,
+) {
+  const [balance, setBalance] = useState<
+    Awaited<ReturnType<typeof rpc.request.refreshPanel>>["balance"] | null
+  >(null)
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [refreshing, setRefreshing] = useState(true)
+  const [retry, setRetry] = useState(0)
+  const generation = useRef(0)
+  const [clientId, setClientId] = useState("")
+  const [configured, setConfigured] = useState(false)
+  const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [signingIn, setSigningIn] = useState(false)
+  const [authError, setAuthError] = useState("")
+  const [clientSecret, setClientSecret] = useState("")
+  useEffect(() => {
+    void rpc.request.oauthClientId().then(setClientId)
+    void rpc.request.oauthConfigured().then(setConfigured)
+    const current = generation.current
+    void rpc.request.oauthSignedIn().then(
+      (value) => {
+        if (current === generation.current) setSignedIn(value)
+      },
+      () => {
+        if (current === generation.current) {
+          setSignedIn(false)
+          setAuthError("Unable to access Keychain.")
+        }
+      },
+    )
+  }, [rpc.request])
+  const [sessions, setSessions] = useState<{
+    list: Extract<
+      Awaited<ReturnType<typeof rpc.request.refreshPanel>>["sessions"],
+      { sessions: unknown }
+    > | null
+    updatedAt: number | null
+    error: string | null
+  }>({ list: null, updatedAt: null, error: null })
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  useEffect(() => {
+    let active = true
+    const current = generation.current
+    const apply = ({
+      balance: result,
+      sessions: list,
+    }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
+      if (!active || current !== generation.current) return
+      if (result?.error?.startsWith("Sign in ") || list?.error?.startsWith("Sign in "))
+        setSignedIn(false)
+      if (result) setBalance(result)
+      if (!list) return
+      setSessionsLoaded(true)
+      setSessions((previous) =>
+        "sessions" in list
+          ? { list, updatedAt: list.updatedAt ?? Date.now(), error: list.error ?? null }
+          : { ...previous, error: list.error },
+      )
+    }
+    setRefreshed(apply)
+    void rpc.request
+      .refreshPanel({ manual: retry > 0 })
+      .then(apply)
+      .catch(() => {
+        if (active && current === generation.current) {
+          setBalance((previous) => ({ ...previous, error: "Unable to refresh. Try again." }))
+          setSessionsLoaded(true)
+          setSessions((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
+        }
+      })
+      .finally(() => {
+        if (active) setRefreshing(false)
+      })
+    return () => {
+      active = false
+      setRefreshed(undefined)
+    }
+  }, [retry, rpc.request, setRefreshed])
+  function refresh() {
+    setRefreshing(true)
+    setRetry((value) => value + 1)
+  }
+  useEffect(() => {
+    if (!accountOpen) return
+    function close(event: KeyboardEvent) {
+      if (event.key === "Escape") setAccountOpen(false)
+    }
+    window.addEventListener("keydown", close)
+    return () => window.removeEventListener("keydown", close)
+  }, [accountOpen])
+  function signIn() {
+    const current = ++generation.current
+    setSigningIn(true)
+    setBalance(null)
+    setSessions({ list: null, updatedAt: null, error: null })
+    setSessionsLoaded(false)
+    setAuthError("")
+    void rpc.request
+      .signIn({ clientId, clientSecret })
+      .then((result) => {
+        if (current !== generation.current) return
+        setClientSecret("")
+        if (result?.error) setAuthError(result.error)
+        else {
+          setSignedIn(true)
+          setConfigured(true)
+          setAccountOpen(false)
+          refresh()
+        }
+      })
+      .catch(() => {
+        if (current === generation.current)
+          setAuthError("Unable to sign in. Check your OAuth client configuration.")
+      })
+      .finally(() => {
+        if (current === generation.current) {
+          setClientSecret("")
+          setSigningIn(false)
+        }
+      })
+  }
+  function signOut() {
+    generation.current++
+    setSigningIn(false)
+    setBalance(null)
+    setSessions({ list: null, updatedAt: null, error: null })
+    setSessionsLoaded(false)
+    void rpc.request
+      .signOut()
+      .then(() => {
+        setSignedIn(false)
+        setAccountOpen(false)
+        setAuthError("")
+      })
+      .catch(() => setAuthError("Unable to sign out."))
+  }
+  return {
+    balance,
+    accountOpen,
+    setAccountOpen,
+    refreshing,
+    clientId,
+    setClientId,
+    configured,
+    signedIn,
+    signingIn,
+    authError,
+    clientSecret,
+    setClientSecret,
+    sessions,
+    sessionsLoaded,
+    refresh,
+    signIn,
+    signOut,
+  }
+}

@@ -1,0 +1,104 @@
+import { Database } from "bun:sqlite"
+import { closeSync, mkdirSync, openSync } from "node:fs"
+import { dirname } from "node:path"
+
+import type { createColabData } from "./colab-data"
+
+type Sessions = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof createColabData>["sessions"]>>["sessions"]
+>
+
+export function createHistory(path: string) {
+  let db: Database | undefined
+  let insert: ReturnType<Database["prepare"]> | undefined
+  let saveSession: ReturnType<Database["prepare"]> | undefined
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    try {
+      closeSync(openSync(path, "wx", 0o600))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    }
+    db = new Database(path, { create: true })
+    db.run("BEGIN")
+    db.run(
+      "CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)",
+    )
+    insert = db.prepare("INSERT INTO balance_history (collected_at, balance) VALUES (?, ?)")
+    db.run(`CREATE TABLE IF NOT EXISTS session_history (
+    endpoint TEXT PRIMARY KEY, name TEXT NOT NULL, hardware TEXT NOT NULL,
+    created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
+    last_observed_at TEXT NOT NULL
+  )`)
+    const columns = db.query("PRAGMA table_info(session_history)").all() as { name: string }[]
+    if (!columns.some((column) => column.name === "active"))
+      db.run("ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT -1")
+    if (!columns.some((column) => column.name === "ended_at"))
+      db.run("ALTER TABLE session_history ADD COLUMN ended_at TEXT")
+    saveSession = db.prepare(`INSERT INTO session_history
+    (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
+    created_at = CASE WHEN excluded.created_at IS NOT NULL AND
+      (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
+      THEN excluded.created_at ELSE session_history.created_at END,
+    created_at_source = CASE WHEN excluded.created_at IS NOT NULL AND
+      (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
+      THEN excluded.created_at_source ELSE session_history.created_at_source END,
+    last_observed_at = excluded.last_observed_at,
+    active = CASE WHEN excluded.active = 1 THEN 1 ELSE session_history.active END`)
+    db.run("COMMIT")
+  } catch {
+    try {
+      db?.run("ROLLBACK")
+    } catch {}
+    try {
+      db?.close()
+    } catch {}
+    db = undefined
+    insert = undefined
+    saveSession = undefined
+    console.error("Unable to initialize history storage.")
+  }
+  return {
+    recordBalance(balance: number, updatedAt: string) {
+      try {
+        insert?.run(updatedAt, balance)
+      } catch {
+        console.error("Unable to save balance history.")
+      }
+    },
+    recordSessions(sessions: Sessions, complete: boolean, updatedAt: number) {
+      try {
+        const observed = new Date(updatedAt).toISOString()
+        if (!db || !saveSession) throw new Error("History unavailable")
+        const historyDb = db
+        const save = saveSession
+        historyDb.transaction(() => {
+          if (complete) historyDb.run("UPDATE session_history SET active = 0")
+          for (const session of sessions) {
+            const created =
+              session.createdAt && Number.isFinite(Date.parse(session.createdAt))
+                ? new Date(session.createdAt).toISOString()
+                : null
+            save.run(
+              session.endpoint,
+              session.name,
+              session.hardware,
+              created,
+              created ? (session.estimated ? "estimated" : "actual") : null,
+              observed,
+              observed,
+              complete ? 1 : -1,
+            )
+          }
+        })()
+      } catch {
+        console.error("Unable to save session history.")
+      }
+    },
+    close() {
+      db?.close()
+    },
+  }
+}

@@ -52,3 +52,24 @@ test('publishes partial results and preserves overlapping manual retry', async (
   await retry
   expect(balance).toHaveBeenLastCalledWith(true)
 })
+
+test('invalidating clears cached state and ignores old results', async () => {
+  let release!: (value: number) => void
+  const update = vi.fn()
+  const reset = vi.fn()
+  const scheduler = createRefresh(
+    () =>
+      new Promise<number>((resolve) => {
+        release = resolve
+      }),
+    async () => [],
+    update,
+    reset,
+  )
+  const old = scheduler.refresh()
+  scheduler.invalidate()
+  expect(reset).toHaveBeenCalledOnce()
+  release(3)
+  await old
+  expect(update).not.toHaveBeenCalled()
+})

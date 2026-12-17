@@ -10,10 +10,12 @@ type Store = {
 }
 
 export function createOAuthService(
-  clientId: string,
+  initialClientId: string,
   store: Store,
   open: (url: string) => Promise<void>,
 ) {
+  let clientId = initialClientId
+  let changing = false
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
@@ -51,6 +53,7 @@ export function createOAuthService(
       invalidate()
     },
     async signOut() {
+      if (changing) throw new Error('Service unavailable')
       invalidate()
       const current = generation
       const deletion = writes.then(() => store.delete())
@@ -59,10 +62,28 @@ export function createOAuthService(
       if (!closed && current === generation) session = makeSession()
     },
     signIn: () => {
-      if (closed) throw new Error('Service stopped')
+      if (closed || changing) throw new Error('Service unavailable')
       return oauthLogin({ ...session.options, open })
     },
-    balance: () => session.data.balance(),
-    sessions: (names: Record<string, string> = {}) => session.data.sessions(names),
+    async changeClientId(next: string) {
+      if (closed || changing) throw new Error('Service unavailable')
+      if (next === clientId) return
+      changing = true
+      try {
+        invalidate()
+        const deletion = writes.then(() => store.delete())
+        writes = deletion.catch(() => {})
+        await deletion
+        if (closed) throw new Error('Service stopped')
+        clientId = next
+        session = makeSession()
+      } finally {
+        changing = false
+      }
+    },
+    balance: () =>
+      changing ? Promise.resolve({ error: 'Service unavailable' }) : session.data.balance(),
+    sessions: (names: Record<string, string> = {}) =>
+      changing ? Promise.resolve({ error: 'Service unavailable' }) : session.data.sessions(names),
   }
 }

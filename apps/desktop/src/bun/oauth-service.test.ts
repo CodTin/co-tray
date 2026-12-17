@@ -69,3 +69,25 @@ test('sign out waits for in-flight writes and discards stale refresh', async () 
   expect(saved).toBeUndefined()
   expect(await service.balance()).toEqual({ error: 'Unable to read balance.' })
 })
+
+test('changing client ID deletes previous credentials before using the new client', async () => {
+  let token: string | undefined = 'old'
+  const events: string[] = []
+  const service = createOAuthService(
+    'old-client',
+    {
+      load: async () => token,
+      save: async (value) => {
+        token = value
+      },
+      delete: async () => {
+        events.push('delete')
+        token = undefined
+      },
+    },
+    async () => {},
+  )
+  await service.changeClientId('new-client')
+  expect(events).toEqual(['delete'])
+  expect(await service.balance()).toEqual({ error: 'Unable to read balance.' })
+})

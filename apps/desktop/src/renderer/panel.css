@@ -15,6 +15,8 @@ body {
 }
 .panel {
   padding: 18px;
+  height: 100vh;
+  overflow-y: auto;
 }
 header {
   display: flex;

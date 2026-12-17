@@ -67,7 +67,7 @@ test('sign out waits for in-flight writes and discards stale refresh', async () 
   await logout
   await query
   expect(saved).toBeUndefined()
-  expect(await service.balance()).toEqual({ error: 'Unable to read balance.' })
+  expect(await service.balance()).toEqual({ error: 'Sign in required. Please sign in again.' })
 })
 
 test('changing client ID deletes previous credentials before using the new client', async () => {
@@ -89,5 +89,5 @@ test('changing client ID deletes previous credentials before using the new clien
   )
   await service.changeClientId('new-client')
   expect(events).toEqual(['delete'])
-  expect(await service.balance()).toEqual({ error: 'Unable to read balance.' })
+  expect(await service.balance()).toEqual({ error: 'Sign in required. Please sign in again.' })
 })

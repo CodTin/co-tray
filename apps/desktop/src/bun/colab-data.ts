@@ -2,6 +2,17 @@ import { enrichSessions } from './session-metadata'
 
 type Assignment = { endpoint: string; accelerator: string; variant: number }
 
+function failure(error: unknown, item: string) {
+  if (
+    error instanceof Error &&
+    (error.message === 'Sign in required' || error.message === 'OAuth token request failed')
+  )
+    return 'Sign in required. Please sign in again.'
+  if (error instanceof Error && error.name === 'TimeoutError')
+    return `${item === 'balance' ? 'Balance' : 'Sessions'} request timed out.`
+  return `Unable to read ${item}.`
+}
+
 export function createColabData(getToken: () => Promise<string>, timeout = 10000) {
   const shutdown = new AbortController()
   async function query(path: string) {
@@ -19,6 +30,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         signal,
       })
+      if (response.status === 401) throw new Error('Sign in required')
       if (!response.ok) throw new Error('request failed')
       const text = await response.text()
       signal.throwIfAborted()
@@ -33,8 +45,8 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         if (typeof body.currentBalance !== 'number' || !Number.isFinite(body.currentBalance))
           throw new Error('invalid balance')
         return { balance: body.currentBalance }
-      } catch {
-        return { error: 'Unable to read balance.' }
+      } catch (error) {
+        return { error: failure(error, 'balance') }
       }
     },
     async sessions(names: Record<string, string> = {}) {
@@ -62,8 +74,8 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
           }
         })
         return { sessions: enrichSessions(sessions) }
-      } catch {
-        return { error: 'Unable to read sessions.' }
+      } catch (error) {
+        return { error: failure(error, 'sessions') }
       }
     },
   }

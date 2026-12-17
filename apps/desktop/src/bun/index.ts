@@ -127,7 +127,7 @@ function openDashboard() {
 const rpc = BrowserView.defineRPC<DesktopRPC>({
   handlers: {
     requests: {
-      ...requests,
+      platform: requests.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       oauthClientId: () => clientId,
       signIn: async ({ clientId: next }) => {

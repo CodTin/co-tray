@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Electroview } from 'electrobun/view'
 import './panel.css'
@@ -21,6 +21,7 @@ if (location.search === '?dashboard') {
       Awaited<ReturnType<typeof rpc.request.refreshPanel>>['balance'] | null
     >(null)
     const [retry, setRetry] = useState(0)
+    const generation = useRef(0)
     const [clientId, setClientId] = useState('')
     const [authError, setAuthError] = useState('')
     useEffect(() => {
@@ -34,11 +35,12 @@ if (location.search === '?dashboard') {
     const [sessionsLoaded, setSessionsLoaded] = useState(false)
     useEffect(() => {
       let active = true
+      const current = generation.current
       const apply = ({
         balance: result,
         sessions: list,
       }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
-        if (!active) return
+        if (!active || current !== generation.current) return
         if (result) setBalance(result)
         if (!list) return
         setSessionsLoaded(true)
@@ -53,7 +55,7 @@ if (location.search === '?dashboard') {
         .refreshPanel({ manual: retry > 0 })
         .then(apply)
         .catch(() => {
-          if (active) {
+          if (active && current === generation.current) {
             setBalance((previous) => ({ ...previous, error: 'Unable to refresh. Try again.' }))
             setSessionsLoaded(true)
             setSessions((previous) => ({ ...previous, error: 'Unable to refresh sessions.' }))
@@ -77,9 +79,14 @@ if (location.search === '?dashboard') {
           </label>
           <button
             onClick={() => {
+              generation.current++
+              setBalance(null)
+              setSessions({ list: null, updatedAt: null, error: null })
+              setSessionsLoaded(false)
               setAuthError('')
               void rpc.request
                 .signIn({ clientId })
+                .then(() => setRetry((value) => value + 1))
                 .catch(() =>
                   setAuthError('Unable to sign in. Check your OAuth client configuration.'),
                 )
@@ -89,8 +96,10 @@ if (location.search === '?dashboard') {
           </button>
           <button
             onClick={() => {
+              generation.current++
               setBalance(null)
               setSessions({ list: null, updatedAt: null, error: null })
+              setSessionsLoaded(false)
               void rpc.request.signOut().catch(() => setAuthError('Unable to sign out.'))
             }}
           >

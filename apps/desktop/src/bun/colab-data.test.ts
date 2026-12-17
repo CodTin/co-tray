@@ -39,7 +39,7 @@ test('returns a sanitized error for failed responses', async () => {
     vi.fn(async () => new Response('secret', { status: 401 })),
   )
   expect(await createColabData(async () => 'secret').balance()).toEqual({
-    error: 'Unable to read balance.',
+    error: 'Sign in required. Please sign in again.',
   })
 })
 
@@ -63,7 +63,7 @@ test('bounds token acquisition and stops subsequent requests', async () => {
   const fetchMock = vi.fn()
   vi.stubGlobal('fetch', fetchMock)
   const api = createColabData(() => new Promise(() => {}), 20)
-  expect(await api.balance()).toEqual({ error: 'Unable to read balance.' })
+  expect(await api.balance()).toEqual({ error: 'Balance request timed out.' })
   const pending = api.sessions()
   api.stop()
   expect(await pending).toEqual({ error: 'Unable to read sessions.' })

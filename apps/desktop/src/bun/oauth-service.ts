@@ -16,6 +16,7 @@ export function createOAuthService(
 ) {
   let clientId = initialClientId
   let changing = false
+  let signingIn = false
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
@@ -61,9 +62,14 @@ export function createOAuthService(
       await deletion
       if (!closed && current === generation) session = makeSession()
     },
-    signIn: () => {
-      if (closed || changing) throw new Error('Service unavailable')
-      return oauthLogin({ ...session.options, open })
+    signIn: async () => {
+      if (closed || changing || signingIn) throw new Error('Service unavailable')
+      signingIn = true
+      try {
+        return await oauthLogin({ ...session.options, open })
+      } finally {
+        signingIn = false
+      }
     },
     async changeClientId(next: string) {
       if (closed || changing) throw new Error('Service unavailable')

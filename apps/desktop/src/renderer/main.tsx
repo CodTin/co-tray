@@ -24,11 +24,25 @@ if (location.search === '?dashboard') {
     const generation = useRef(0)
     const [clientId, setClientId] = useState('')
     const [configured, setConfigured] = useState(false)
+    const [signedIn, setSignedIn] = useState<boolean | null>(null)
+    const [signingIn, setSigningIn] = useState(false)
     const [authError, setAuthError] = useState('')
     const [clientSecret, setClientSecret] = useState('')
     useEffect(() => {
       void rpc.request.oauthClientId().then(setClientId)
       void rpc.request.oauthConfigured().then(setConfigured)
+      const current = generation.current
+      void rpc.request.oauthSignedIn().then(
+        (value) => {
+          if (current === generation.current) setSignedIn(value)
+        },
+        () => {
+          if (current === generation.current) {
+            setSignedIn(false)
+            setAuthError('Unable to access Keychain.')
+          }
+        },
+      )
     }, [])
     const [sessions, setSessions] = useState<{
       list: Extract<Awaited<ReturnType<typeof rpc.request.sessions>>, { sessions: unknown }> | null
@@ -44,6 +58,8 @@ if (location.search === '?dashboard') {
         sessions: list,
       }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
         if (!active || current !== generation.current) return
+        if (result?.error?.startsWith('Sign in ') || list?.error?.startsWith('Sign in '))
+          setSignedIn(false)
         if (result) setBalance(result)
         if (!list) return
         setSessionsLoaded(true)
@@ -91,46 +107,62 @@ if (location.search === '?dashboard') {
               />
             </label>
           </details>
-          <button
-            onClick={() => {
-              const current = ++generation.current
-              setBalance(null)
-              setSessions({ list: null, updatedAt: null, error: null })
-              setSessionsLoaded(false)
-              setAuthError('')
-              void rpc.request
-                .signIn({ clientId, clientSecret })
-                .then((result) => {
-                  if (current !== generation.current) return
-                  setClientSecret('')
-                  if (result?.error) setAuthError(result.error)
-                  else {
-                    setConfigured(true)
-                    setRetry((value) => value + 1)
-                  }
-                })
-                .catch(() => {
-                  if (current === generation.current)
-                    setAuthError('Unable to sign in. Check your OAuth client configuration.')
-                })
-                .finally(() => {
-                  if (current === generation.current) setClientSecret('')
-                })
-            }}
-          >
-            Sign in
-          </button>
-          <button
-            onClick={() => {
-              generation.current++
-              setBalance(null)
-              setSessions({ list: null, updatedAt: null, error: null })
-              setSessionsLoaded(false)
-              void rpc.request.signOut().catch(() => setAuthError('Unable to sign out.'))
-            }}
-          >
-            Sign out
-          </button>
+          {signedIn === false && !signingIn && (
+            <button
+              onClick={() => {
+                const current = ++generation.current
+                setSigningIn(true)
+                setBalance(null)
+                setSessions({ list: null, updatedAt: null, error: null })
+                setSessionsLoaded(false)
+                setAuthError('')
+                void rpc.request
+                  .signIn({ clientId, clientSecret })
+                  .then((result) => {
+                    if (current !== generation.current) return
+                    setClientSecret('')
+                    if (result?.error) setAuthError(result.error)
+                    else {
+                      setSignedIn(true)
+                      setConfigured(true)
+                      setRetry((value) => value + 1)
+                    }
+                  })
+                  .catch(() => {
+                    if (current === generation.current)
+                      setAuthError('Unable to sign in. Check your OAuth client configuration.')
+                  })
+                  .finally(() => {
+                    if (current === generation.current) {
+                      setClientSecret('')
+                      setSigningIn(false)
+                    }
+                  })
+              }}
+            >
+              Sign in
+            </button>
+          )}
+          {(signedIn === true || signingIn) && (
+            <button
+              onClick={() => {
+                generation.current++
+                setSigningIn(false)
+                setBalance(null)
+                setSessions({ list: null, updatedAt: null, error: null })
+                setSessionsLoaded(false)
+                void rpc.request
+                  .signOut()
+                  .then(() => {
+                    setSignedIn(false)
+                    setAuthError('')
+                  })
+                  .catch(() => setAuthError('Unable to sign out.'))
+              }}
+            >
+              Sign out
+            </button>
+          )}
           {authError && <p>{authError}</p>}
         </section>
         <section>

@@ -6,6 +6,7 @@ const { requests } = vi.hoisted(() => ({
     refreshPanel: vi.fn(),
     oauthClientId: vi.fn().mockResolvedValue(''),
     oauthConfigured: vi.fn().mockResolvedValue(false),
+    oauthSignedIn: vi.fn().mockResolvedValue(false),
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue('test'),
@@ -134,6 +135,19 @@ test('successful sign in handles an empty RPC response', async () => {
   await screen.findByText('5.00 CU')
   await waitFor(() => expect(requests.refreshPanel).toHaveBeenCalledTimes(2))
   expect(screen.queryByText(/Unable to sign in/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy()
+})
+
+test('restores sign-in controls from stored credentials and allows signing out', async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValue({ balance: { balance: 5 }, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import('./main')
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
 })
 
 test('sign out ignores a late sign-in failure', async () => {

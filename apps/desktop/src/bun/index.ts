@@ -108,6 +108,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       oauthClientId: () => clientId,
       oauthConfigured: () => Boolean(clientId && hasClientSecret),
+      oauthSignedIn: async () => Boolean(await loadRefreshToken()),
       signIn: async ({ clientId: next, clientSecret }) => {
         if (signingIn) return { error: 'Sign in is already in progress.' }
         signingIn = true

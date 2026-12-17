@@ -142,8 +142,32 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
           writeFileSync(configFile, value, { mode: 0o600 })
           clientId = value
         }
-        await oauth.signIn()
-        void refresh.refresh()
+        try {
+          await oauth.signIn()
+          void refresh.refresh()
+          return {}
+        } catch (error) {
+          const message = error instanceof Error ? error.message : ''
+          if (
+            message === 'Unable to save token in Keychain' ||
+            message === 'Unable to access Keychain'
+          )
+            return {
+              error: 'Unable to save credentials in Keychain. Check Keychain access and retry.',
+            }
+          if (
+            message === 'OAuth token request failed' ||
+            message === 'Invalid OAuth token response' ||
+            message === 'OAuth response missing refresh token'
+          )
+            return {
+              error:
+                'Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry.',
+            }
+          if (message === 'Unable to contact the OAuth server')
+            return { error: 'Unable to contact the OAuth server. Check your connection and retry.' }
+          return { error: 'Unable to sign in. Try again.' }
+        }
       },
       signOut: async () => {
         authGeneration++

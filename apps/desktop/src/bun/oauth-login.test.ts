@@ -18,7 +18,9 @@ test('uses PKCE and rejects invalid callback state before exchanging the code', 
       callback.searchParams.set('state', 'wrong')
       expect((await fetch(callback)).status).toBe(400)
       callback.searchParams.set('state', url.searchParams.get('state')!)
-      expect((await fetch(callback)).status).toBe(200)
+      const response = await fetch(callback)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain('Return to CoTray to check sign-in status')
     },
     request: async (params) => {
       expect(params.get('code')).toBe('code')

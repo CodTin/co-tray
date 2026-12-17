@@ -86,7 +86,10 @@ if (location.search === '?dashboard') {
               setAuthError('')
               void rpc.request
                 .signIn({ clientId })
-                .then(() => setRetry((value) => value + 1))
+                .then((result) => {
+                  if (result.error) setAuthError(result.error)
+                  else setRetry((value) => value + 1)
+                })
                 .catch(() =>
                   setAuthError('Unable to sign in. Check your OAuth client configuration.'),
                 )

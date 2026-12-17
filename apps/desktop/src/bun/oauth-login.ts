@@ -36,7 +36,11 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
       })
-      .end(code ? 'Authorization received. You may close this window.' : 'Authorization failed.')
+      .end(
+        code
+          ? 'Authorization received. Return to CoTray to check sign-in status.'
+          : 'Authorization failed.',
+      )
     complete(code ?? '')
   })
   await new Promise<void>((resolve, reject) => {

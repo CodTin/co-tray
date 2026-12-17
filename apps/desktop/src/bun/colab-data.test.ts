@@ -1,0 +1,60 @@
+import { afterEach, expect, test, vi } from 'vite-plus/test'
+import { createColabData } from './colab-data'
+
+afterEach(() => vi.unstubAllGlobals())
+
+test('reads zero and sessions without exposing proxy tokens', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          JSON.stringify(
+            url.includes('ccu-info')
+              ? { currentBalance: 0 }
+              : {
+                  assignments: [
+                    {
+                      endpoint: 'a',
+                      accelerator: 'T4',
+                      variant: 1,
+                      runtimeProxyInfo: { token: 'secret' },
+                    },
+                  ],
+                },
+          ),
+        ),
+    ),
+  )
+  const api = createColabData(async () => 'secret')
+  expect(await api.balance()).toEqual({ balance: 0 })
+  expect(await api.sessions({ a: 'model' })).toEqual({
+    sessions: [{ endpoint: 'a', name: 'model', hardware: 'T4' }],
+  })
+})
+
+test('returns a sanitized error for failed responses', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('secret', { status: 401 })),
+  )
+  expect(await createColabData(async () => 'secret').balance()).toEqual({
+    error: 'Unable to read balance.',
+  })
+})
+
+test('a timed out balance request does not delay sessions', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit) => {
+      if (url.includes('assignments')) return Promise.resolve(new Response('{"assignments":[]}'))
+      return new Promise<Response>((_resolve, reject) =>
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+      )
+    }),
+  )
+  const api = createColabData(async () => 'secret', 20)
+  const pending = api.balance()
+  expect(await api.sessions()).toEqual({ sessions: [] })
+  expect(await pending).toEqual({ error: 'Unable to read balance.' })
+})

@@ -9,6 +9,9 @@ test('uses PKCE and rejects invalid callback state before exchanging the code', 
     clientId: 'client',
     open: async (address) => {
       const url = new URL(address)
+      expect(url.searchParams.get('scope')).toContain(
+        'https://www.googleapis.com/auth/colaboratory ',
+      )
       challenge = url.searchParams.get('code_challenge')!
       const callback = new URL(url.searchParams.get('redirect_uri')!)
       callback.searchParams.set('code', 'code')

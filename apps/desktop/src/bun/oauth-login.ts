@@ -55,7 +55,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
     redirect_uri: redirectUri,
     response_type: 'code',
     scope:
-      'https://www.googleapis.com/auth/colaboratory.readonly https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email',
     access_type: 'offline',
     code_challenge: challenge,
     code_challenge_method: 'S256',

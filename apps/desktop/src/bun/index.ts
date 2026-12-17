@@ -134,9 +134,9 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         const value = next.trim()
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
           throw new Error('Invalid OAuth client ID')
+        authGeneration++
+        refresh.invalidate()
         if (value !== clientId) {
-          authGeneration++
-          refresh.invalidate()
           await oauth.changeClientId(value)
           mkdirSync(configDir, { recursive: true })
           writeFileSync(configFile, value, { mode: 0o600 })

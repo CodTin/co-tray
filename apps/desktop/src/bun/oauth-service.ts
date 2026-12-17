@@ -66,7 +66,11 @@ export function createOAuthService(
       if (closed || changing || signingIn) throw new Error('Service unavailable')
       signingIn = true
       try {
-        return await oauthLogin({ ...session.options, open })
+        const current = generation
+        await oauthLogin({ ...session.options, open })
+        if (current !== generation || closed) throw new Error('Sign in cancelled')
+        invalidate()
+        session = makeSession()
       } finally {
         signingIn = false
       }

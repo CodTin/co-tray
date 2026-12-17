@@ -91,3 +91,62 @@ test('changing client ID deletes previous credentials before using the new clien
   expect(events).toEqual(['delete'])
   expect(await service.balance()).toEqual({ error: 'Sign in required. Please sign in again.' })
 })
+
+test('signing in again replaces the cached access token', async () => {
+  let saved = 'old-refresh'
+  const seen: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('oauth2.googleapis.com')) {
+        const params = init?.body as URLSearchParams
+        if (params.get('grant_type') === 'authorization_code')
+          return new Response(
+            JSON.stringify({
+              access_token: 'new-access',
+              expires_in: 3600,
+              refresh_token: 'new-refresh',
+            }),
+          )
+        return new Response(
+          JSON.stringify({
+            access_token:
+              params.get('refresh_token') === 'old-refresh' ? 'old-access' : 'new-access',
+            expires_in: 3600,
+          }),
+        )
+      }
+      seen.push(new Headers(init?.headers).get('Authorization') ?? '')
+      return new Response(JSON.stringify({ currentBalance: 1 }))
+    }),
+  )
+  const service = createOAuthService(
+    'client',
+    {
+      load: async () => saved,
+      save: async (token) => {
+        saved = token
+      },
+      delete: async () => {
+        saved = ''
+      },
+    },
+    async (url) => {
+      const { get } = await import('node:http')
+      const auth = new URL(url)
+      const callback = new URL(auth.searchParams.get('redirect_uri')!)
+      callback.searchParams.set('state', auth.searchParams.get('state')!)
+      callback.searchParams.set('code', 'code')
+      await new Promise<void>((resolve, reject) =>
+        get(callback, (response) => {
+          response.resume()
+          response.on('end', resolve)
+        }).on('error', reject),
+      )
+    },
+  )
+  await service.balance()
+  await service.signIn()
+  await service.balance()
+  expect(seen).toEqual(['Bearer old-access', 'Bearer new-access'])
+})

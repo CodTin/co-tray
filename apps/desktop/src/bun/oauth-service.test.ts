@@ -1,0 +1,27 @@
+import { afterEach, expect, test, vi } from 'vite-plus/test'
+import { createOAuthService } from './oauth-service'
+
+afterEach(() => vi.unstubAllGlobals())
+
+test('shares token refresh across independent balance and session queries', async () => {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.includes('oauth2.googleapis.com'))
+      return new Response(JSON.stringify({ access_token: 'access', expires_in: 3600 }))
+    return new Response(
+      JSON.stringify(url.includes('ccu-info') ? { currentBalance: 0 } : { assignments: [] }),
+    )
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const service = createOAuthService(
+    'client',
+    { load: async () => 'refresh', save: async () => {} },
+    async () => {},
+  )
+  expect(await Promise.all([service.balance(), service.sessions()])).toEqual([
+    { balance: 0 },
+    { sessions: [] },
+  ])
+  expect(
+    fetchMock.mock.calls.filter(([url]) => url.includes('oauth2.googleapis.com')),
+  ).toHaveLength(1)
+})

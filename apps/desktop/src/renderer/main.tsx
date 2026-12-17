@@ -129,13 +129,22 @@ if (location.search === "?dashboard") {
       return () => window.removeEventListener("keydown", close)
     }, [accountOpen])
     const rows = sessions.list?.sessions
-    const formatTime = (value: string | number) =>
-      new Date(value).toLocaleString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
+    const formatTime = (value: string | number) => {
+      const date = new Date(value)
+      const today = new Date()
+      return date.toLocaleString(
+        "en-GB",
+        date.toDateString() === today.toDateString()
+          ? { hour: "2-digit", minute: "2-digit" }
+          : {
+              day: "2-digit",
+              month: "short",
+              year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            },
+      )
+    }
     const accountVisible = accountOpen || signedIn === false || signingIn
     return (
       <main className="panel">
@@ -162,8 +171,17 @@ if (location.search === "?dashboard") {
             </button>
           )}
         </header>
+        {accountVisible && signedIn !== false && (
+          <button className="back" onClick={() => setAccountOpen(false)}>
+            ← Back
+          </button>
+        )}
         {accountVisible && (
-          <section className="account">
+          <section className="account" aria-label="Account settings">
+            <h2>Account</h2>
+            {!configured && (
+              <p>Enter your Google OAuth client ID and secret to connect your account.</p>
+            )}
             <details open={!configured}>
               <summary>OAuth configuration</summary>
               <label>
@@ -216,7 +234,8 @@ if (location.search === "?dashboard") {
                 Sign in
               </button>
             )}
-            {(signedIn === true || signingIn) && (
+            {signingIn && <output>Signing in… Complete authorization in your browser.</output>}
+            {signedIn === true && !signingIn && (
               <button
                 onClick={() => {
                   generation.current++
@@ -240,78 +259,87 @@ if (location.search === "?dashboard") {
             {authError && <p>{authError}</p>}
           </section>
         )}
-        <div className="stats">
-          <div>
-            Balance
-            {balance?.balance === undefined ? (
-              <strong>—</strong>
-            ) : (
-              <strong className={balance.balance >= 10000 ? "large" : ""}>
-                {balance.balance.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                  useGrouping: balance.balance >= 1000,
-                })}{" "}
-                CU
-              </strong>
-            )}
-            {balance?.updatedAt && (
-              <small title={new Date(balance.updatedAt).toLocaleString()}>
-                Last updated {formatTime(balance.updatedAt)}
-              </small>
-            )}
-          </div>
-          <div>
-            Active<strong>{rows?.length ?? "—"}</strong>
-          </div>
-          <div>
-            GPUs
-            <strong>
-              {rows?.filter((row) => row.hardware && !/^(CPU|TPU)\b/i.test(row.hardware)).length ??
-                "—"}
-            </strong>
-          </div>
-        </div>
-        <div className="notices" aria-live="polite">
-          {balance && balance.balance === undefined && <p>Balance unknown.</p>}
-          {balance?.error && (
-            <p>
-              {balance.balance !== undefined ? "Stale. " : ""}
-              {balance.error}
-            </p>
-          )}
-          {sessions.error && sessions.error !== balance?.error && (
-            <p>
-              {rows ? "Stale. " : "No data. "}
-              {sessions.error}
-            </p>
-          )}
-        </div>
-        <div className="label">
-          Sessions
-          <span>
-            {refreshing
-              ? "Refreshing…"
-              : sessions.updatedAt !== null && (
-                  <time title={new Date(sessions.updatedAt).toLocaleString()}>
-                    Updated {formatTime(sessions.updatedAt)}
-                  </time>
+        {!accountOpen && !signingIn && (
+          <>
+            <div className="stats">
+              <div>
+                Balance
+                {balance?.balance === undefined ? (
+                  <strong>—</strong>
+                ) : (
+                  <strong className={balance.balance >= 10000 ? "large" : ""}>
+                    {balance.balance.toLocaleString("en-US", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                      useGrouping: balance.balance >= 1000,
+                    })}{" "}
+                    CU
+                  </strong>
                 )}
-          </span>
-        </div>
-        {!sessionsLoaded ? (
-          <p>{signedIn !== false && "Loading sessions…"}</p>
-        ) : (
-          rows &&
-          (rows.length === 0 ? (
-            <p>No active sessions</p>
-          ) : (
-            <Sessions
-              updatedAt={sessions.updatedAt}
-              rows={rows}
-              frozenAt={sessions.error ? sessions.updatedAt : null}
-            />
-          ))
+                {balance?.updatedAt && (
+                  <small title={new Date(balance.updatedAt).toLocaleString()}>
+                    Last updated {formatTime(balance.updatedAt)}
+                  </small>
+                )}
+              </div>
+              <div>
+                Active<strong>{rows?.length ?? "—"}</strong>
+              </div>
+              <div>
+                GPUs
+                <strong>
+                  {rows?.filter((row) => row.hardware && !/^(CPU|TPU)\b/i.test(row.hardware))
+                    .length ?? "—"}
+                </strong>
+              </div>
+            </div>
+            <div className="notices" aria-live="polite">
+              {balance && balance.balance === undefined && <p>Balance unknown.</p>}
+              {balance?.error && (
+                <p>
+                  {balance.balance !== undefined ? "Stale. " : ""}
+                  {balance.error}
+                </p>
+              )}
+              {sessions.error && sessions.error !== balance?.error && (
+                <p>
+                  {rows ? "Stale. " : "No data. "}
+                  {sessions.error}
+                </p>
+              )}
+              {(balance?.error || sessions.error) && (
+                <button className="retry" onClick={refresh} disabled={refreshing}>
+                  Retry
+                </button>
+              )}
+            </div>
+            <div className="label">
+              Sessions
+              <span>
+                {refreshing
+                  ? "Refreshing…"
+                  : sessions.updatedAt !== null && (
+                      <time title={new Date(sessions.updatedAt).toLocaleString()}>
+                        Updated {formatTime(sessions.updatedAt)}
+                      </time>
+                    )}
+              </span>
+            </div>
+            {!sessionsLoaded ? (
+              <p>{signedIn !== false && "Loading sessions…"}</p>
+            ) : (
+              rows &&
+              (rows.length === 0 ? (
+                <p>No active sessions</p>
+              ) : (
+                <Sessions
+                  updatedAt={sessions.updatedAt}
+                  rows={rows}
+                  frozenAt={sessions.error ? sessions.updatedAt : null}
+                />
+              ))
+            )}
+          </>
         )}
         <footer>
           <button

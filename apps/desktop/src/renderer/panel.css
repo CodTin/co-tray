@@ -304,6 +304,15 @@ footer svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.name-prefix {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name-suffix {
+  flex-shrink: 0;
+}
 .device {
   display: block;
   overflow: hidden;
@@ -353,4 +362,68 @@ footer svg {
   footer {
     min-height: 48px;
   }
+}
+.account {
+  max-height: none;
+  flex: 1;
+  padding: 0 0 12px;
+}
+.account h2 {
+  font-size: 17px;
+  margin: 8px 0;
+}
+.account p {
+  margin: 8px 0;
+}
+.back {
+  align-self: flex-start;
+  margin-left: -6px;
+}
+.notices .retry {
+  background: var(--hover);
+  margin-top: 4px;
+  font-weight: 600;
+}
+.stats > div:not(:first-child) strong {
+  font-size: 20px;
+  font-weight: 550;
+}
+th[aria-sort]:not([aria-sort="none"]) button {
+  color: inherit;
+  font-weight: 650;
+}
+.session-row {
+  position: relative;
+}
+.session-detail::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.session-detail b {
+  max-width: 100%;
+  display: flex;
+  text-align: left;
+}
+.session-details {
+  position: static;
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.notices {
+  max-height: 145px;
+}
+td:has(.session-details) {
+  text-align: left;
+  font: inherit;
+}
+.session-details strong {
+  display: block;
+}
+.session-details output {
+  display: block;
+  color: var(--muted);
 }

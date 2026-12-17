@@ -152,7 +152,7 @@ test("restores sign-in controls from stored credentials and allows signing out",
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
 })
 
-test("sign out ignores a late sign-in failure", async () => {
+test("sign-in failure restores the sign-in action", async () => {
   let rejectLogin!: (reason: Error) => void
   requests.signIn.mockImplementationOnce(
     () =>
@@ -168,10 +168,10 @@ test("sign out ignores a late sign-in failure", async () => {
   vi.resetModules()
   await import("../../../src/renderer/main")
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
-  fireEvent.click(screen.getByRole("button", { name: "Sign out" }))
+  expect(screen.getByText(/Signing in/)).toBeTruthy()
   rejectLogin(new Error("cancelled"))
-  await waitFor(() => expect(requests.signOut).toHaveBeenCalled())
-  expect(screen.queryByText(/Unable to sign in/)).toBeNull()
+  await screen.findByText(/Unable to sign in/)
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
 })
 
 test("Dense counts only GPU sessions and sorts without moving unknown uptimes ahead of known ones", async () => {

@@ -93,7 +93,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         })
         return {
           sessions: enrichSessions(sessions),
-          complete: Object.keys(body).every((key) => key === 'assignments'),
+          complete: false,
         }
       } catch (error) {
         return { error: failure(error, 'sessions') }

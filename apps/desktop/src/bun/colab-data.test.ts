@@ -30,7 +30,7 @@ test('reads zero and sessions without exposing proxy tokens', async () => {
   expect(await api.balance()).toEqual({ balance: 0 })
   expect(await api.sessions({ a: 'model' })).toEqual({
     sessions: [{ endpoint: 'a', name: 'model', hardware: 'T4' }],
-    complete: true,
+    complete: false,
   })
 })
 
@@ -56,7 +56,7 @@ test('a timed out balance request does not delay sessions', async () => {
   )
   const api = createColabData(async () => 'secret', 20)
   const pending = api.balance()
-  expect(await api.sessions()).toEqual({ sessions: [], complete: true })
+  expect(await api.sessions()).toEqual({ sessions: [], complete: false })
   expect(await pending).toEqual({ error: 'Balance request timed out.' })
 })
 

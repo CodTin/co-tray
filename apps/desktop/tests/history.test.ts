@@ -174,7 +174,7 @@ test('new history database is private', () => {
   }
 })
 
-test('only complete assignment responses mark missing sessions inactive', async () => {
+test('unverified assignment responses do not mark missing sessions inactive', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'co-tray-complete-'))
   const path = join(dir, 'history.sqlite')
   const original = globalThis.fetch
@@ -195,10 +195,9 @@ test('only complete assignment responses mark missing sessions inactive', async 
     return value
   }
   try {
-    await desktop.refresh()
     const seed = new Database(path)
     seed.run(
-      "UPDATE session_history SET ended_at = '2025-01-01T00:00:00.000Z' WHERE endpoint = 'one'",
+      "INSERT INTO session_history (endpoint, name, hardware, first_observed_at, last_observed_at, active, ended_at) VALUES ('one', 'one', 'CPU', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 1, '2025-01-01T00:00:00.000Z')",
     )
     seed.close()
     for (body of [
@@ -211,7 +210,7 @@ test('only complete assignment responses mark missing sessions inactive', async 
     }
     body = '{"assignments":[]}'
     await desktop.refresh()
-    expect(row()).toEqual({ active: 0, ended_at: '2025-01-01T00:00:00.000Z' })
+    expect(row()).toEqual({ active: 1, ended_at: '2025-01-01T00:00:00.000Z' })
   } finally {
     desktop.close()
     globalThis.fetch = original

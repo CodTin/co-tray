@@ -10,6 +10,12 @@ function failure(error: unknown, item: string) {
     return 'Sign in required. Please sign in again.'
   if (error instanceof Error && error.name === 'TimeoutError')
     return `${item === 'balance' ? 'Balance' : 'Sessions'} request timed out.`
+  if (error instanceof Error && /^Colab API HTTP \d{3}$/.test(error.message))
+    return `${item === 'balance' ? 'Balance' : 'Sessions'} request failed (${error.message}).`
+  if (error instanceof Error && error.message === 'Invalid Colab response')
+    return `Unable to read ${item}: invalid server response.`
+  if (error instanceof Error && error.message === 'Colab network error')
+    return `Unable to contact Colab for ${item}. Check your network.`
   return `Unable to read ${item}.`
 }
 
@@ -26,15 +32,25 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         ),
       ])
       signal.throwIfAborted()
-      const response = await fetch(`https://colab.research.google.com/tun/m/${path}?authuser=0`, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        signal,
-      })
+      let response: Response
+      try {
+        response = await fetch(`https://colab.research.google.com/tun/m/${path}?authuser=0`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+          signal,
+        })
+      } catch {
+        signal.throwIfAborted()
+        throw new Error('Colab network error')
+      }
       if (response.status === 401) throw new Error('Sign in required')
-      if (!response.ok) throw new Error('request failed')
+      if (!response.ok) throw new Error(`Colab API HTTP ${response.status}`)
       const text = await response.text()
       signal.throwIfAborted()
-      return JSON.parse(text.replace(/^\)\]\}'\n/, '')) as unknown
+      try {
+        return JSON.parse(text.replace(/^\)\]\}'\n/, '')) as unknown
+      } catch {
+        throw new Error('Invalid Colab response')
+      }
     }
   }
   return {
@@ -43,7 +59,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
       try {
         const body = (await query('ccu-info')) as { currentBalance?: unknown }
         if (typeof body.currentBalance !== 'number' || !Number.isFinite(body.currentBalance))
-          throw new Error('invalid balance')
+          throw new Error('Invalid Colab response')
         return { balance: body.currentBalance }
       } catch (error) {
         return { error: failure(error, 'balance') }
@@ -52,7 +68,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     async sessions(names: Record<string, string> = {}) {
       try {
         const body = (await query('assignments')) as { assignments?: unknown }
-        if (!Array.isArray(body.assignments)) throw new Error('invalid sessions')
+        if (!Array.isArray(body.assignments)) throw new Error('Invalid Colab response')
         const sessions = body.assignments.map((item: Assignment) => {
           if (
             !item ||
@@ -61,7 +77,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
             typeof item.accelerator !== 'string' ||
             ![0, 1, 2].includes(item.variant)
           )
-            throw new Error('invalid session')
+            throw new Error('Invalid Colab response')
           return {
             endpoint: item.endpoint,
             name: names[item.endpoint] ?? '?',

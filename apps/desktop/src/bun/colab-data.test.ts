@@ -56,7 +56,32 @@ test('a timed out balance request does not delay sessions', async () => {
   const api = createColabData(async () => 'secret', 20)
   const pending = api.balance()
   expect(await api.sessions()).toEqual({ sessions: [] })
-  expect(await pending).toEqual({ error: 'Unable to read balance.' })
+  expect(await pending).toEqual({ error: 'Balance request timed out.' })
+})
+
+test('reports safe status, invalid response and network failures without response content', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('private', { status: 403 })),
+  )
+  const api = createColabData(async () => 'secret')
+  expect(await api.balance()).toEqual({ error: 'Balance request failed (Colab API HTTP 403).' })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('private')),
+  )
+  expect(await api.sessions()).toEqual({
+    error: 'Unable to read sessions: invalid server response.',
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      throw new Error('secret')
+    }),
+  )
+  expect(await api.balance()).toEqual({
+    error: 'Unable to contact Colab for balance. Check your network.',
+  })
 })
 
 test('bounds token acquisition and stops subsequent requests', async () => {

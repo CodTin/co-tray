@@ -6,7 +6,7 @@ import { panelPosition, panelSize } from './panel-position'
 import { Updater } from 'electrobun/main/updater'
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from 'electrobun/main/utils'
 import { requests, stopQueries, type DesktopRPC } from '../rpc'
-import { createRefresh } from './refresh'
+import { createDesktopRefresh } from './desktop-refresh'
 import { createOAuthService } from './oauth-service'
 import {
   loadRefreshToken,
@@ -43,46 +43,9 @@ try {
 } catch {}
 let signingIn = false
 let authGeneration = 0
-let lastBalance: { balance: number; updatedAt: string } | undefined
-let lastSessions:
-  | {
-      sessions: Extract<Awaited<ReturnType<typeof oauth.sessions>>, { sessions: unknown }>
-      updatedAt: number
-    }
-  | undefined
-const refresh = createRefresh(
-  async (_manual) => {
-    const current = authGeneration
-    const result = await oauth.balance()
-    if (current !== authGeneration) return { error: 'Signed out.' }
-    if ('balance' in result) {
-      lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
-      return lastBalance
-    }
-    return { ...lastBalance, error: result.error }
-  },
-  async () => {
-    const current = authGeneration
-    const result = await oauth.sessions()
-    if (current !== authGeneration) return { error: 'Signed out.' }
-    if ('sessions' in result && result.sessions) {
-      const updatedAt = Date.now()
-      lastSessions = { sessions: { sessions: result.sessions }, updatedAt }
-      return { sessions: result.sessions, updatedAt }
-    }
-    const error = result.error ?? 'Unable to read sessions.'
-    return lastSessions
-      ? { ...lastSessions.sessions, updatedAt: lastSessions.updatedAt, error }
-      : { error }
-  },
-  (value) => {
-    if (panel) rpc.send.refreshed(value)
-  },
-  () => {
-    lastBalance = undefined
-    lastSessions = undefined
-  },
-)
+const refresh = createDesktopRefresh(oauth, join(configDir, 'history.sqlite'), (value) => {
+  if (panel) rpc.send.refreshed(value)
+})
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
@@ -240,7 +203,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         console.log('CO_TRAY_DASHBOARD_REOPENED')
       },
       quitApp: () => {
-        refresh.stop()
+        refresh.close()
         stopQueries()
         oauth.stop()
         if (smoke) console.log('CO_TRAY_QUIT')

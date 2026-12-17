@@ -61,6 +61,7 @@ export function createDesktopRefresh(
     console.error('Unable to initialize history storage.')
   }
   let generation = 0
+  let closed = false
   let lastBalance: { balance: number; updatedAt: string } | undefined
   let lastSessions:
     | {
@@ -95,12 +96,13 @@ export function createDesktopRefresh(
       if ('sessions' in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         try {
+          if (result.complete !== true) return lastSessions
           const observed = new Date(lastSessions.updatedAt).toISOString()
           if (!db || !saveSession) throw new Error('History unavailable')
           const historyDb = db
           const save = saveSession
           historyDb.transaction(() => {
-            if (result.complete === true) historyDb.run('UPDATE session_history SET active = 0')
+            historyDb.run('UPDATE session_history SET active = 0')
             for (const session of result.sessions!) {
               const created =
                 session.createdAt && Number.isFinite(Date.parse(session.createdAt))
@@ -133,8 +135,16 @@ export function createDesktopRefresh(
   )
   return {
     ...scheduler,
+    refresh: (manual = false) =>
+      closed ? Promise.reject(new Error('Refresh closed')) : scheduler.refresh(manual),
+    start: () => {
+      if (!closed) scheduler.start()
+    },
     close: () => {
+      if (closed) return
+      closed = true
       scheduler.stop()
+      scheduler.invalidate()
       db?.close()
     },
   }

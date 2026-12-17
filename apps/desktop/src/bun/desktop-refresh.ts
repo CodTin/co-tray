@@ -37,8 +37,8 @@ export function createDesktopRefresh(
     if (!columns.some((column) => column.name === 'ended_at'))
       db.run('ALTER TABLE session_history ADD COLUMN ended_at TEXT')
     saveSession = db.prepare(`INSERT INTO session_history
-    (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
     created_at = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
@@ -46,7 +46,8 @@ export function createDesktopRefresh(
     created_at_source = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at_source ELSE session_history.created_at_source END,
-    last_observed_at = excluded.last_observed_at, active = 1`)
+    last_observed_at = excluded.last_observed_at,
+    active = CASE WHEN excluded.active = 1 THEN 1 ELSE session_history.active END`)
     db.run('COMMIT')
   } catch {
     try {
@@ -96,13 +97,12 @@ export function createDesktopRefresh(
       if ('sessions' in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         try {
-          if (result.complete !== true) return lastSessions
           const observed = new Date(lastSessions.updatedAt).toISOString()
           if (!db || !saveSession) throw new Error('History unavailable')
           const historyDb = db
           const save = saveSession
           historyDb.transaction(() => {
-            historyDb.run('UPDATE session_history SET active = 0')
+            if (result.complete === true) historyDb.run('UPDATE session_history SET active = 0')
             for (const session of result.sessions!) {
               const created =
                 session.createdAt && Number.isFinite(Date.parse(session.createdAt))
@@ -116,6 +116,7 @@ export function createDesktopRefresh(
                 created ? (session.estimated ? 'estimated' : 'actual') : null,
                 observed,
                 observed,
+                result.complete === true ? 1 : -1,
               )
             }
           })()

@@ -230,11 +230,38 @@ test('incomplete lists cannot reactivate inactive sessions', async () => {
     await desktop.refresh()
     result = { sessions: [], complete: true }
     await desktop.refresh()
-    result = { sessions: [{ endpoint: 'one', name: 'one', hardware: 'CPU' }], complete: false }
+    result = {
+      sessions: [
+        { endpoint: 'one', name: 'one', hardware: 'T4' },
+        { endpoint: 'two', name: 'two', hardware: 'CPU' },
+      ],
+      complete: false,
+    }
     await desktop.refresh()
+    desktop.close()
     const db = new Database(path, { readonly: true })
-    expect(db.query('SELECT active FROM session_history').get()).toEqual({ active: 0 })
+    expect(
+      db.query('SELECT endpoint, hardware, active FROM session_history ORDER BY endpoint').all(),
+    ).toEqual([
+      { endpoint: 'one', hardware: 'T4', active: 0 },
+      { endpoint: 'two', hardware: 'CPU', active: -1 },
+    ])
     db.close()
+    result = { sessions: [{ endpoint: 'two', name: 'two', hardware: 'CPU' }], complete: true }
+    const reopened = createDesktopRefresh(
+      { balance: async () => ({ error: 'offline' }), sessions: async () => result },
+      path,
+    )
+    await reopened.refresh()
+    reopened.close()
+    const verified = new Database(path, { readonly: true })
+    expect(
+      verified.query('SELECT endpoint, active FROM session_history ORDER BY endpoint').all(),
+    ).toEqual([
+      { endpoint: 'one', active: 0 },
+      { endpoint: 'two', active: 1 },
+    ])
+    verified.close()
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

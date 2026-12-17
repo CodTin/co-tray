@@ -1,3 +1,5 @@
+import "tailwindcss/index.css"
+
 const cases = {
   demo: "Demo data",
   worst: "Worst case",
@@ -18,7 +20,7 @@ const output = document.querySelector("output")
 const zoom = document.querySelector("#zoom")
 function update() {
   const big = url.searchParams.get("zoom") === "200"
-  document.body.classList.toggle("zoom", big)
+  document.body.dataset.zoom = String(big)
   zoom.textContent = big ? "100%" : "200%"
   history.replaceState(null, "", url)
 }
@@ -32,13 +34,15 @@ function select(key) {
 }
 for (const [key, label] of Object.entries(cases)) {
   const button = document.createElement("button")
+  button.className =
+    "cursor-pointer rounded-[10px] bg-transparent px-[10px] py-[7px] font-sans text-xs text-[#384050] hover:bg-[#ffffffaa] aria-pressed:bg-white aria-pressed:shadow-[0_1px_4px_#0002]"
   button.textContent = label
   button.dataset.key = key
   button.onclick = () => select(key)
   document.querySelector("nav").append(button)
 }
 zoom.onclick = () => {
-  url.searchParams.set("zoom", document.body.classList.contains("zoom") ? "100" : "200")
+  url.searchParams.set("zoom", document.body.dataset.zoom === "true" ? "100" : "200")
   update()
 }
 document.querySelector("#reset").onclick = () => select(url.searchParams.get("data"))

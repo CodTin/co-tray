@@ -4,88 +4,39 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Dense · Stress test</title>
-    <style>
-      body {
-        margin: 0;
-        background: #dae1ea;
-        color: #253349;
-        font: 13px system-ui;
-        min-height: 100vh;
-      }
-      @media (prefers-color-scheme: dark) {
-        body {
-          background: #303745;
-          color: white;
-        }
-      }
-      main {
-        display: grid;
-        justify-items: center;
-        gap: 14px;
-        padding: 22px 0 140px;
-      }
-      section {
-        width: 320px;
-        height: 510px;
-        filter: drop-shadow(0 12px 20px #0002);
-      }
-      iframe {
-        border: 0;
-        width: 100%;
-        height: 100%;
-        transform-origin: top left;
-        color-scheme: light dark;
-      }
-      .zoom iframe {
-        width: 50%;
-        height: 50%;
-        transform: scale(2);
-      }
-      nav,
-      header {
-        display: flex;
-        justify-content: center;
-        flex-wrap: wrap;
-        gap: 3px;
-      }
-      nav {
-        position: fixed;
-        bottom: 18px;
-        left: 50%;
-        transform: translateX(-50%);
-        width: max-content;
-        max-width: 92%;
-        background: #e3e5e8;
-        border-radius: 14px;
-        padding: 5px;
-        box-shadow: 0 3px 16px #0002;
-      }
-      button {
-        color: #384050;
-        font: 12px system-ui;
-        background: none;
-        border: 0;
-        padding: 7px 10px;
-        border-radius: 10px;
-        cursor: pointer;
-      }
-      header button,
-      button[aria-pressed="true"] {
-        background: white;
-        box-shadow: 0 1px 4px #0002;
-      }
-      button:hover {
-        background: #ffffffaa;
-      }
-    </style>
   </head>
-  <body>
-    <main>
-      <header><button id="zoom">200%</button><button id="reset">Reset</button></header>
-      <section><iframe title="Dense" src="about:blank"></iframe></section>
+  <body
+    class="min-h-screen bg-[#dae1ea] font-sans text-[13px] text-[#253349] dark:bg-[#303745] dark:text-white"
+  >
+    <main class="grid justify-items-center gap-[14px] pt-[22px] pb-[140px]">
+      <header
+        class="flex flex-wrap justify-center gap-[3px] [&_button]:bg-white [&_button]:shadow-[0_1px_4px_#0002]"
+      >
+        <button
+          class="cursor-pointer rounded-[10px] bg-transparent px-[10px] py-[7px] font-sans text-xs text-[#384050] hover:bg-[#ffffffaa] aria-pressed:bg-white aria-pressed:shadow-[0_1px_4px_#0002]"
+          id="zoom"
+        >
+          200%</button
+        ><button
+          class="cursor-pointer rounded-[10px] bg-transparent px-[10px] py-[7px] font-sans text-xs text-[#384050] hover:bg-[#ffffffaa] aria-pressed:bg-white aria-pressed:shadow-[0_1px_4px_#0002]"
+          id="reset"
+        >
+          Reset
+        </button>
+      </header>
+      <section class="h-[510px] w-[320px] drop-shadow-[0_12px_20px_#0002]">
+        <iframe
+          class="h-full w-full origin-top-left border-0 [color-scheme:light_dark] [[data-zoom=true]_&]:h-1/2 [[data-zoom=true]_&]:w-1/2 [[data-zoom=true]_&]:scale-200"
+          title="Dense"
+          src="about:blank"
+        ></iframe>
+      </section>
       <output>320 × 510 · Simulated RPC</output>
     </main>
-    <nav aria-label="Test data"></nav>
+    <nav
+      class="fixed bottom-[18px] left-1/2 flex w-max max-w-[92%] -translate-x-1/2 flex-wrap justify-center gap-[3px] rounded-[14px] bg-[#e3e5e8] p-[5px] shadow-[0_3px_16px_#0002]"
+      aria-label="Test data"
+    ></nav>
     <script type="module" src="./controls.js"></script>
   </body>
 </html>

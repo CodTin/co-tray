@@ -30,6 +30,22 @@ test('manual refresh passes retry through one balance query', async () => {
   expect(balance).toHaveBeenCalledWith(true)
 })
 
+test('repeated manual refresh shares the in-flight request', async () => {
+  let release!: (value: number) => void
+  const balance = vi.fn(
+    () =>
+      new Promise<number>((resolve) => {
+        release = resolve
+      }),
+  )
+  const scheduler = createRefresh(balance, async () => [])
+  const first = scheduler.refresh(true)
+  expect(scheduler.refresh(true)).toBe(first)
+  release(1)
+  await first
+  expect(balance).toHaveBeenCalledTimes(1)
+})
+
 test('publishes partial results and preserves overlapping manual retry', async () => {
   let release!: (value: number) => void
   const balance = vi

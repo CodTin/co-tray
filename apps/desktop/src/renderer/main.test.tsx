@@ -135,3 +135,25 @@ test('successful sign in handles an empty RPC response', async () => {
   await waitFor(() => expect(requests.refreshPanel).toHaveBeenCalledTimes(2))
   expect(screen.queryByText(/Unable to sign in/)).toBeNull()
 })
+
+test('sign out ignores a late sign-in failure', async () => {
+  let rejectLogin!: (reason: Error) => void
+  requests.signIn.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectLogin = reject
+      }),
+  )
+  requests.refreshPanel.mockResolvedValue({
+    balance: { error: 'Signed out.' },
+    sessions: { error: 'Signed out.' },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import('./main')
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  rejectLogin(new Error('cancelled'))
+  await waitFor(() => expect(requests.signOut).toHaveBeenCalled())
+  expect(screen.queryByText(/Unable to sign in/)).toBeNull()
+})

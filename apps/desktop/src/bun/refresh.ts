@@ -6,10 +6,11 @@ export function createRefresh<T, U>(
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
   let manualPending: Promise<{ balance: T; sessions: U }> | undefined
+  let pendingManual = false
   let generation = 0
   let timer: ReturnType<typeof setInterval> | undefined
   const refresh = (manual = false): Promise<{ balance: T; sessions: U }> => {
-    if (pending && manual) {
+    if (pending && manual && !pendingManual) {
       const currentGeneration = generation
       manualPending ??= pending
         .then(() => {
@@ -23,6 +24,7 @@ export function createRefresh<T, U>(
     }
     if (!pending) {
       const current = generation
+      pendingManual = manual
       const operation = Promise.all([
         balance(manual).then((value) => {
           if (current === generation) onUpdate({ balance: value })
@@ -38,7 +40,10 @@ export function createRefresh<T, U>(
           return value
         })
         .finally(() => {
-          if (pending === operation) pending = undefined
+          if (pending === operation) {
+            pending = undefined
+            pendingManual = false
+          }
         })
       pending = operation
     }

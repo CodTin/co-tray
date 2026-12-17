@@ -93,7 +93,7 @@ if (location.search === '?dashboard') {
           </details>
           <button
             onClick={() => {
-              generation.current++
+              const current = ++generation.current
               setBalance(null)
               setSessions({ list: null, updatedAt: null, error: null })
               setSessionsLoaded(false)
@@ -101,6 +101,7 @@ if (location.search === '?dashboard') {
               void rpc.request
                 .signIn({ clientId, clientSecret })
                 .then((result) => {
+                  if (current !== generation.current) return
                   setClientSecret('')
                   if (result?.error) setAuthError(result.error)
                   else {
@@ -108,10 +109,13 @@ if (location.search === '?dashboard') {
                     setRetry((value) => value + 1)
                   }
                 })
-                .catch(() =>
-                  setAuthError('Unable to sign in. Check your OAuth client configuration.'),
-                )
-                .finally(() => setClientSecret(''))
+                .catch(() => {
+                  if (current === generation.current)
+                    setAuthError('Unable to sign in. Check your OAuth client configuration.')
+                })
+                .finally(() => {
+                  if (current === generation.current) setClientSecret('')
+                })
             }}
           >
             Sign in

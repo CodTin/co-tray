@@ -41,6 +41,9 @@ function find() {
       value: Buffer.from(toArrayBuffer(data[0]!, 0, size[0])).toString('utf8'),
       item: item[0]!,
     }
+  } catch (error) {
+    core.symbols.CFRelease(item[0]!)
+    throw error
   } finally {
     keychain.symbols.SecKeychainItemFreeContent(null, data[0]!)
   }

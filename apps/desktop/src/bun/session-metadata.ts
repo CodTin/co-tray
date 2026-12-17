@@ -8,7 +8,7 @@ export function enrichSessions<T extends Session>(
   sessions: T[],
   useNames = true,
   home = homedir(),
-) {
+): (T & Session)[] {
   const root = join(home, '.config', 'colab-cli')
   if (useNames) {
     try {

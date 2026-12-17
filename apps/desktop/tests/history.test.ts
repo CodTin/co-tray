@@ -47,3 +47,56 @@ test('refresh persists valid balances across restarts without sensitive response
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('refresh retains sessions by endpoint across restarts even when balance fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'co-tray-sessions-'))
+  const path = join(dir, 'history.sqlite')
+  let sessions = [
+    {
+      endpoint: 'one',
+      name: 'same',
+      hardware: 'T4',
+      createdAt: '2025-01-01T00:00:00Z',
+      estimated: true,
+    },
+    { endpoint: 'two', name: 'same', hardware: 'CPU', raw: 'session-secret-marker' },
+  ]
+  const data = {
+    balance: async () => ({ error: 'unavailable' }),
+    sessions: async () => ({ sessions }),
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    sessions = [{ ...sessions[0]!, hardware: 'A100' }, sessions[1]!]
+    desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    const db = new Database(path, { readonly: true })
+    const rows = db.query('SELECT * FROM session_history ORDER BY endpoint').all() as any[]
+    db.close()
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      endpoint: 'one',
+      name: 'same',
+      hardware: 'A100',
+      created_at: '2025-01-01T00:00:00.000Z',
+      created_at_source: 'estimated',
+    })
+    expect(rows[1]).toMatchObject({
+      endpoint: 'two',
+      name: 'same',
+      created_at: null,
+      created_at_source: null,
+    })
+    expect(readFileSync(path).toString('latin1')).not.toContain('session-secret-marker')
+    for (const row of rows) {
+      expect(new Date(row.first_observed_at).toISOString()).toBe(row.first_observed_at)
+      expect(new Date(row.last_observed_at).toISOString()).toBe(row.last_observed_at)
+      expect(row.last_observed_at >= row.first_observed_at).toBe(true)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

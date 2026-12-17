@@ -16,6 +16,20 @@ export function createDesktopRefresh(
     'CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)',
   )
   const insert = db.prepare('INSERT INTO balance_history (collected_at, balance) VALUES (?, ?)')
+  db.run(`CREATE TABLE IF NOT EXISTS session_history (
+    endpoint TEXT PRIMARY KEY, name TEXT NOT NULL, hardware TEXT NOT NULL,
+    created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
+    last_observed_at TEXT NOT NULL
+  )`)
+  const saveSession = db.prepare(`INSERT INTO session_history VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
+    created_at = CASE WHEN excluded.created_at IS NOT NULL AND
+      (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
+      THEN excluded.created_at ELSE session_history.created_at END,
+    created_at_source = CASE WHEN excluded.created_at IS NOT NULL AND
+      (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
+      THEN excluded.created_at_source ELSE session_history.created_at_source END,
+    last_observed_at = excluded.last_observed_at`)
   let generation = 0
   let lastBalance: { balance: number; updatedAt: string } | undefined
   let lastSessions:
@@ -50,6 +64,28 @@ export function createDesktopRefresh(
       if (current !== generation) return { error: 'Signed out.' }
       if ('sessions' in result && result.sessions) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
+        try {
+          const observed = new Date(lastSessions.updatedAt).toISOString()
+          db.transaction(() => {
+            for (const session of result.sessions!) {
+              const created =
+                session.createdAt && Number.isFinite(Date.parse(session.createdAt))
+                  ? new Date(session.createdAt).toISOString()
+                  : null
+              saveSession.run(
+                session.endpoint,
+                session.name,
+                session.hardware,
+                created,
+                created ? (session.estimated ? 'estimated' : 'actual') : null,
+                observed,
+                observed,
+              )
+            }
+          })()
+        } catch {
+          console.error('Unable to save session history.')
+        }
         return lastSessions
       }
       return { ...lastSessions, error: result.error ?? 'Unable to read sessions.' }

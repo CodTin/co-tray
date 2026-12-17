@@ -13,10 +13,20 @@ export function createOAuthService(
   store: Store,
   open: (url: string) => Promise<void>,
 ) {
-  const options = { clientId, ...store, request: requestOAuthToken }
+  const shutdown = new AbortController()
+  const options = {
+    clientId,
+    ...store,
+    signal: shutdown.signal,
+    request: (params: URLSearchParams) => requestOAuthToken(params, undefined, shutdown.signal),
+  }
   const credentials = createOAuth(options)
   const data = createColabData(() => credentials.token())
   return {
+    stop: () => {
+      shutdown.abort()
+      data.stop()
+    },
     signIn: () => oauthLogin({ ...options, open }),
     balance: () => data.balance(),
     sessions: (names: Record<string, string> = {}) => data.sessions(names),

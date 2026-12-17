@@ -1,22 +1,28 @@
 type Assignment = { endpoint: string; accelerator: string; variant: number }
 
 export function createColabData(getToken: () => Promise<string>, timeout = 10000) {
+  const shutdown = new AbortController()
   async function query(path: string) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeout)
-    try {
-      const token = await getToken()
+    const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)])
+    {
+      signal.throwIfAborted()
+      const token = await Promise.race([
+        getToken(),
+        new Promise<never>((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        ),
+      ])
+      signal.throwIfAborted()
       const response = await fetch(`https://colab.research.google.com/tun/m/${path}?authuser=0`, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-        signal: controller.signal,
+        signal,
       })
       if (!response.ok) throw new Error('request failed')
       return JSON.parse((await response.text()).replace(/^\)\]\}'\n/, '')) as unknown
-    } finally {
-      clearTimeout(timer)
     }
   }
   return {
+    stop: () => shutdown.abort(),
     async balance() {
       try {
         const body = (await query('ccu-info')) as { currentBalance?: unknown }

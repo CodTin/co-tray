@@ -1,6 +1,7 @@
 export async function requestOAuthToken(
   params: URLSearchParams,
   send: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+  signal?: AbortSignal,
 ) {
   let response: Response
   try {
@@ -8,7 +9,9 @@ export async function requestOAuthToken(
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params,
-      signal: AbortSignal.timeout(10_000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+        : AbortSignal.timeout(10_000),
     })
   } catch {
     throw new Error('Unable to contact the OAuth server')

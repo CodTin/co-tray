@@ -58,3 +58,15 @@ test('a timed out balance request does not delay sessions', async () => {
   expect(await api.sessions()).toEqual({ sessions: [] })
   expect(await pending).toEqual({ error: 'Unable to read balance.' })
 })
+
+test('bounds token acquisition and stops subsequent requests', async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  const api = createColabData(() => new Promise(() => {}), 20)
+  expect(await api.balance()).toEqual({ error: 'Unable to read balance.' })
+  const pending = api.sessions()
+  api.stop()
+  expect(await pending).toEqual({ error: 'Unable to read sessions.' })
+  expect(await api.balance()).toEqual({ error: 'Unable to read balance.' })
+  expect(fetchMock).not.toHaveBeenCalled()
+})

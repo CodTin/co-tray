@@ -22,6 +22,8 @@ CO_TRAY_GOOGLE_CLIENT_SECRET=your-client-secret
 
 启动时会提示缺失的配置项。`.env.local` 不纳入版本控制；Client Secret 随桌面应用分发时不能视为保密信息。
 
+正式安装包使用 `pnpm build:desktop:release` 构建。构建从环境变量或根目录 `.env.local` 读取上述两项，缺项时失败；显式环境变量优先。产物位于 `apps/desktop/build/stable-*`。安装包包含应用客户端配置，不包含个人 OAuth 令牌。`pnpm build:desktop` 和 `pnpm test:desktop` 仍构建不需要客户端配置的开发包。
+
 ## 工作区
 
 - `apps/web` 使用 React 和 Vite 开发服务器，默认地址为 http://localhost:5173。

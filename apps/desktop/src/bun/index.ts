@@ -24,6 +24,10 @@ import {
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 
+declare global {
+  var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
+}
+
 const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
 const configDir = join(homedir(), "Library", "Application Support", "co-tray")
@@ -133,8 +137,12 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       ...auth,
       signIn: createBundledSignIn(auth.signIn, {
-        clientId: dev ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim() : "",
-        clientSecret: dev ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim() : "",
+        clientId: dev
+          ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
+          : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
+        clientSecret: dev
+          ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
+          : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
       }),
       smoke: () => smoke,
       openDashboard: () => {

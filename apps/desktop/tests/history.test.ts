@@ -638,3 +638,92 @@ test("late account responses cannot enter the new account history", async () => 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("sign out stops collection, rejects late responses, and restores only the returning account", async () => {
+  const { createDesktopAuth } = await import("../src/bun/desktop-auth")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-logout-"))
+  let id: string | undefined = "a"
+  let release!: (value: { balance: number }) => void
+  let started!: () => void
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let delayed = false
+  const updates: unknown[] = []
+  const data = {
+    identity: async () => {
+      if (!id) throw new Error("Sign in required")
+      return { id, email: `${id}@example.com` }
+    },
+    balance: async () =>
+      delayed
+        ? new Promise<{ balance: number }>((resolve) => {
+            release = resolve
+            started()
+          })
+        : { balance: id === "a" ? 1 : 2 },
+    sessions: async () => ({
+      sessions: [{ endpoint: "same", name: "same", hardware: id ?? "none" }],
+      complete: true,
+    }),
+    signOut: async () => {
+      id = undefined
+    },
+    signIn: async () => {
+      id = "a"
+    },
+    cancelSignIn: () => {},
+    changeClientId: async () => {},
+    setClientSecret: () => {},
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"), (value) =>
+    updates.push(value),
+  )
+  const auth = createDesktopAuth({
+    clientId: "example.apps.googleusercontent.com",
+    hasClientSecret: true,
+    configDir: dir,
+    configFile: join(dir, "client"),
+    oauth: data as any,
+    refresh: desktop,
+    loadRefreshToken: async () => id,
+    saveClientSecret: async () => {},
+    deleteClientSecret: async () => {},
+    onSignedOut: () => {},
+  })
+  try {
+    await desktop.refresh()
+    id = "b"
+    desktop.invalidate()
+    await desktop.refresh()
+    id = "a"
+    desktop.invalidate()
+    delayed = true
+    const old = desktop.refresh()
+    await began
+    await auth.signOut()
+    updates.length = 0
+    release({ balance: 99 })
+    await old
+    expect(updates).toEqual([])
+    await desktop.refresh()
+    expect(updates).toEqual([])
+    await expect(desktop.queryHistory()).rejects.toThrow()
+    expect(await auth.oauthSignedIn()).toBe(false)
+    delayed = false
+    expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
+    const restored = await desktop.queryHistory()
+    expect(restored.balances.map((row) => row.balance).every((value) => value === 1)).toBe(true)
+    expect(restored.balances.length).toBeGreaterThan(0)
+    expect(restored.sessions).toMatchObject([{ hardware: "a" }])
+    id = "b"
+    desktop.invalidate()
+    expect(await desktop.queryHistory()).toMatchObject({
+      balances: [{ balance: 2 }],
+      sessions: [{ hardware: "b" }],
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

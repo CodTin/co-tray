@@ -11,7 +11,12 @@ function setup(configDir = "/unused") {
     changeClientId: vi.fn().mockResolvedValue(undefined),
     setClientSecret: vi.fn(),
   }
-  const refresh = { invalidate: vi.fn(), refresh: vi.fn().mockResolvedValue(undefined) }
+  const refresh = {
+    invalidate: vi.fn(),
+    refresh: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn(),
+    resume: vi.fn(),
+  }
   const onSignedOut = vi.fn()
   const saveClientSecret = vi.fn().mockResolvedValue(undefined)
   const deleteClientSecret = vi.fn().mockResolvedValue(undefined)
@@ -39,7 +44,8 @@ test("sign in refreshes the panel and sign out invalidates it", async () => {
   expect(refresh.refresh).toHaveBeenCalledOnce()
   await auth.signOut()
   expect(oauth.signOut).toHaveBeenCalledOnce()
-  expect(refresh.invalidate).toHaveBeenCalledTimes(3)
+  expect(refresh.invalidate).toHaveBeenCalledTimes(2)
+  expect(refresh.pause).toHaveBeenCalledOnce()
   expect(onSignedOut).toHaveBeenCalledOnce()
 })
 
@@ -156,7 +162,12 @@ test("client switch and concurrent sign out keep OAuth, config and credentials c
     },
     async () => {},
   )
-  const refresh = { invalidate: vi.fn(), refresh: vi.fn().mockResolvedValue(undefined) }
+  const refresh = {
+    invalidate: vi.fn(),
+    refresh: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn(),
+    resume: vi.fn(),
+  }
   const auth = createDesktopAuth({
     clientId: "old.apps.googleusercontent.com",
     hasClientSecret: true,
@@ -367,4 +378,75 @@ test("cancelled sign-in ignores a late result and permits retry", async () => {
   expect(await login).toEqual({ error: "Sign in cancelled." })
   expect(refresh.refresh).not.toHaveBeenCalled()
   expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
+})
+
+test("sign in cannot restart collection while sign out is deleting credentials", async () => {
+  const { auth, oauth, refresh } = setup()
+  let release!: () => void
+  oauth.signOut.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+  )
+  const logout = auth.signOut()
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({
+    error: "Sign out is in progress.",
+  })
+  expect(refresh.refresh).not.toHaveBeenCalled()
+  release()
+  await logout
+})
+
+test("sign out removes stored credentials across restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-signed-out-"))
+  let token: string | undefined = "stored"
+  const create = () => {
+    const oauth = createOAuthService(
+      "example.apps.googleusercontent.com",
+      {
+        load: async () => token,
+        save: async (value) => {
+          token = value
+        },
+        delete: async () => {
+          token = undefined
+        },
+      },
+      async () => {},
+    )
+    const auth = createDesktopAuth({
+      clientId: "example.apps.googleusercontent.com",
+      hasClientSecret: true,
+      configDir: dir,
+      configFile: join(dir, "client"),
+      oauth,
+      refresh: {
+        invalidate: vi.fn(),
+        refresh: vi.fn().mockResolvedValue(undefined),
+        pause: vi.fn(),
+        resume: vi.fn(),
+      },
+      loadRefreshToken: async () => token,
+      saveClientSecret: async () => {},
+      deleteClientSecret: async () => {},
+      onSignedOut: () => {},
+    })
+    return { auth, oauth }
+  }
+  const first = create()
+  try {
+    expect(await first.auth.oauthSignedIn()).toBe(true)
+    await first.auth.signOut()
+    first.oauth.stop()
+    const restarted = create()
+    try {
+      expect(await restarted.auth.oauthSignedIn()).toBe(false)
+    } finally {
+      restarted.oauth.stop()
+    }
+  } finally {
+    first.oauth.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

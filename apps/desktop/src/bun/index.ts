@@ -54,9 +54,17 @@ try {
   oauth.setClientSecret(secret)
   hasClientSecret = Boolean(secret)
 } catch {}
-const refresh = createDesktopRefresh(oauth, join(configDir, "history.sqlite"), (value) => {
-  if (panel) rpc.send.refreshed(value)
-})
+const initiallySignedIn = await loadStableRefreshToken(configFile, loadRefreshToken)
+  .then(Boolean)
+  .catch(() => false)
+const refresh = createDesktopRefresh(
+  oauth,
+  join(configDir, "history.sqlite"),
+  (value) => {
+    if (panel) rpc.send.refreshed(value)
+  },
+  !initiallySignedIn,
+)
 const auth = createDesktopAuth({
   clientId,
   hasClientSecret,

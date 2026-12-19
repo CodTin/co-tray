@@ -19,7 +19,10 @@ type Options = {
   configDir: string
   configFile: string
   oauth: ReturnType<typeof createOAuthService>
-  refresh: Pick<ReturnType<typeof createDesktopRefresh>, "invalidate" | "refresh">
+  refresh: Pick<
+    ReturnType<typeof createDesktopRefresh>,
+    "invalidate" | "refresh" | "pause" | "resume"
+  >
   loadRefreshToken: () => Promise<string | undefined>
   saveClientSecret: (value: string) => Promise<void>
   deleteClientSecret: () => Promise<void>
@@ -48,6 +51,7 @@ export function createDesktopAuth(options: Options) {
     onSignedOut,
   } = options
   let signingIn = false
+  let signingOut = false
   let loginDone: Promise<void> | undefined
   let authGeneration = 0
   let credentialTransition: Promise<void> | undefined
@@ -83,6 +87,7 @@ export function createDesktopAuth(options: Options) {
       clientSecret?: string
     }) => {
       if (signingIn) return { error: "Sign in is already in progress." }
+      if (signingOut) return { error: "Sign out is in progress." }
       signingIn = true
       let finishLogin!: () => void
       loginDone = new Promise<void>((resolve) => {
@@ -148,6 +153,7 @@ export function createDesktopAuth(options: Options) {
           await oauth.signIn()
           if (current !== authGeneration) return { error: "Sign in cancelled." }
           refresh.invalidate()
+          refresh.resume()
           void refresh.refresh()
           return {}
         } catch (error) {
@@ -199,11 +205,17 @@ export function createDesktopAuth(options: Options) {
       await loginDone
     },
     signOut: async () => {
-      authGeneration++
-      refresh.invalidate()
-      await credentialTransition?.catch(() => {})
-      await oauth.signOut()
-      onSignedOut()
+      if (signingOut) throw new Error("Sign out is in progress")
+      signingOut = true
+      try {
+        authGeneration++
+        refresh.pause()
+        onSignedOut()
+        await credentialTransition?.catch(() => {})
+        await oauth.signOut()
+      } finally {
+        signingOut = false
+      }
     },
   }
 }

@@ -83,6 +83,7 @@ export function Dashboard({
     const current = generation.current
     const unsubscribe = subscribe(
       (value) => {
+        if (value.refreshing !== undefined) setRefreshing(value.refreshing)
         if (!value.balance) return
         if (value.balance.error === "Signed out.") {
           generation.current++

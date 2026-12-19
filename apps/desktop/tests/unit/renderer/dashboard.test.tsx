@@ -397,3 +397,30 @@ test("a signed-out refresh clears cached account data", async () => {
   await screen.findByText("Sign in to view account metrics.")
   expect(screen.queryByText("6.00 CU")).toBeNull()
 })
+
+test("background refresh shows progress while preserving content until completion", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 6 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("6.00 CU")
+  act(() => push?.({ refreshing: true }))
+  expect(screen.getByRole("status").textContent).toBe("Refreshing…")
+  expect(screen.getByText("6.00 CU")).toBeTruthy()
+  act(() => push?.({ refreshing: false, balance: { balance: 7 } }))
+  expect(screen.queryByRole("status")).toBeNull()
+  expect(screen.getByText("7.00 CU")).toBeTruthy()
+})

@@ -27,6 +27,14 @@ export function createDesktopRefresh(
   let paused = initiallyPaused
   let verifiedAccountId: string | undefined
   let lastBalance: BalanceStatus | undefined
+  let balanceAccountId: string | undefined
+  function cachedBalance(accountId: string) {
+    if (balanceAccountId !== accountId) {
+      lastBalance = history.latestMetrics(accountId)
+      balanceAccountId = accountId
+    }
+    return lastBalance ?? {}
+  }
   let lastSessions:
     | {
         sessions: NonNullable<Awaited<ReturnType<typeof data.sessions>>["sessions"]>
@@ -57,12 +65,22 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
-        return { error: identity.error }
+        if (current !== generation) return { error: "Signed out." }
+        if (!accountId) return { error: identity.error }
+        const cached = cachedBalance(accountId)
+        lastBalance = {
+          ...cached,
+          error: identity.error,
+          balanceError: identity.error,
+          rateError: identity.error,
+          assignmentsError: identity.error,
+        }
+        return lastBalance
       }
       const result = await data.balance()
       if (current !== generation) return { error: "Signed out." }
       const now = new Date().toISOString()
-      const previous = lastBalance ?? {}
+      const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
       const balance = finiteMetric("balance" in result ? result.balance : undefined)
       const rate = finiteMetric("rate" in result ? result.rate : undefined)
@@ -115,8 +133,10 @@ export function createDesktopRefresh(
       generation++
       verifiedAccountId = undefined
       lastBalance = undefined
+      balanceAccountId = undefined
       lastSessions = undefined
     },
+    (refreshing) => onUpdate({ refreshing }),
   )
   return {
     ...scheduler,

@@ -454,10 +454,11 @@ test("closing prevents late writes and future refreshes", async () => {
   try {
     const pending = desktop.refresh()
     await balanceStarted
+    const updatesBeforeClose = [...updates]
     desktop.close()
     release({ balance: 1 })
     await pending
-    expect(updates).toEqual([])
+    expect(updates).toEqual(updatesBeforeClose)
     await expect(desktop.refresh()).rejects.toThrow("Refresh closed")
     const db = new Database(path, { readonly: true })
     expect(db.query("SELECT count(*) as count FROM balance_history").get()).toEqual({ count: 0 })
@@ -1019,6 +1020,117 @@ test("history RPC migrates old balances without inventing rates and applies incl
     expect(result.balances.map(({ balance }) => balance)).toEqual([2, 3])
   } finally {
     desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh RPC broadcasts progress while an automatic collection is pending", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-progress-"))
+  let finish!: (value: { balance: number }) => void
+  const updates: { refreshing?: boolean }[] = []
+  const desktop = createDesktopRefresh(
+    {
+      balance: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+    (value) => updates.push(value),
+  )
+  try {
+    const pending = desktop.refresh()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updates.some((value) => value.refreshing === true)).toBe(true)
+    finish({ balance: 5 })
+    await pending
+    expect(updates.at(-1)?.refreshing).toBe(false)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("offline restart restores only the trusted account's last valid metrics and clears errors on recovery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-offline-"))
+  const path = join(dir, "history.sqlite")
+  let account = "A"
+  let offline = false
+  const data = {
+    identity: async () => {
+      if (offline) throw new Error("offline")
+      return { id: account, email: "test@example.com" }
+    },
+    trustedIdentity: async () => ({ id: account, email: "test@example.com" }),
+    balance: async () => ({ balance: account === "A" ? 11 : 22, rate: account === "A" ? 1 : 2 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    account = "B"
+    desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    account = "A"
+    offline = true
+    desktop = createDesktopRefresh(data, path)
+    const stale = await desktop.refresh()
+    expect(stale.balance).toMatchObject({
+      balance: 11,
+      rate: 1,
+      error: "Unable to verify Google identity.",
+      balanceError: "Unable to verify Google identity.",
+      rateError: "Unable to verify Google identity.",
+    })
+    expect(stale.balance.updatedAt).toBeDefined()
+    expect(stale.balance.rateUpdatedAt).toBeDefined()
+    offline = false
+    const recovered = await desktop.refresh()
+    expect(recovered.balance).toMatchObject({ balance: 11, rate: 1 })
+    expect(recovered.balance.error).toBeUndefined()
+    expect(recovered.balance.balanceError).toBeUndefined()
+    expect(recovered.balance.rateError).toBeUndefined()
+    desktop.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("partial collection failure restores each last valid metric without crossing accounts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-"))
+  const path = join(dir, "history.sqlite")
+  let account = "A"
+  let failure = false
+  const data = {
+    identity: async () => ({ id: account, email: "test@example.com" }),
+    balance: async () =>
+      failure ? { rate: 3, error: "Balance unavailable." } : { balance: 13, rate: 2 },
+    sessions: async () => ({ sessions: [] }),
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    failure = true
+    desktop = createDesktopRefresh(data, path)
+    const result = await desktop.refresh()
+    expect(result.balance).toMatchObject({
+      balance: 13,
+      rate: 3,
+      balanceError: "Balance unavailable.",
+    })
+    expect(result.balance.rateError).toBeUndefined()
+    desktop.close()
+    account = "B"
+    desktop = createDesktopRefresh(data, path)
+    const other = await desktop.refresh()
+    expect(other.balance.balance).toBeUndefined()
+    desktop.close()
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

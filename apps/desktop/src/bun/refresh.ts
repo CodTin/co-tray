@@ -3,6 +3,7 @@ export function createRefresh<T, U>(
   sessions: () => Promise<U>,
   onUpdate: (value: { balance?: T; sessions?: U }) => void = () => {},
   onReset: () => void = () => {},
+  onProgress: (refreshing: boolean) => void = () => {},
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
   let generation = 0
@@ -27,9 +28,11 @@ export function createRefresh<T, U>(
         .finally(() => {
           if (pending === operation) {
             pending = undefined
+            if (current === generation) onProgress(false)
           }
         })
       pending = operation
+      onProgress(true)
     }
     return pending
   }

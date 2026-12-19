@@ -70,6 +70,7 @@ export type DesktopRPC = {
     messages: {
       accountReset: undefined
       refreshed: {
+        refreshing?: boolean
         balance?: BalanceStatus
         sessions?: SessionResult
       }

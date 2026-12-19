@@ -53,14 +53,9 @@ if (location.search === "?dashboard") {
       accountOpen,
       setAccountOpen,
       refreshing,
-      clientId,
-      setClientId,
-      configured,
       signedIn,
       signingIn,
       authError,
-      clientSecret,
-      setClientSecret,
       sessions,
       sessionsLoaded,
       refresh,
@@ -90,16 +85,18 @@ if (location.search === "?dashboard") {
         <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto [&>img]:w-4.75 dark:[&>img]:invert">
           <img src="./gpu.svg" alt="" />
           <strong>CoTray</strong>
-          <button
-            aria-label="Refresh"
-            title="Refresh"
-            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] motion-safe:[&[aria-busy=true]_svg]:animate-spin"
-            aria-busy={refreshing}
-            disabled={refreshing}
-            onClick={refresh}
-          >
-            <Icon name="refresh" />
-          </button>
+          {signedIn && (
+            <button
+              aria-label="Refresh"
+              title="Refresh"
+              className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] motion-safe:[&[aria-busy=true]_svg]:animate-spin"
+              aria-busy={refreshing}
+              disabled={refreshing}
+              onClick={refresh}
+            >
+              <Icon name="refresh" />
+            </button>
+          )}
           {signedIn && (
             <button
               className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
@@ -125,25 +122,10 @@ if (location.search === "?dashboard") {
             className="account flex-1 overflow-auto pb-3 text-xs wrap-anywhere [&_button]:mt-2 [&_button]:bg-[#282b4010] [&_button]:px-3 [&_button]:py-1.5 [&_button]:font-[550] dark:[&_button]:bg-[#ffffff12] [&_h2]:my-2 [&_h2]:text-[17px] [&_h2]:font-bold [&_input]:mt-0.75 [&_input]:block [&_input]:w-full [&_input]:rounded-md [&_input]:border [&_input]:border-[#1518291a] [&_input]:p-1.25 dark:[&_input]:border-[#ffffff1a] [&_label]:mt-1.5 [&_label]:block [&_label]:text-[#62646d] dark:[&_label]:text-[#b3b5bf] [&_p]:my-2 [&_p]:text-[#925000] dark:[&_p]:text-[#ffc064]"
             aria-label="Account settings"
           >
-            <h2>Account</h2>
-            {!configured && (
-              <p>Enter your Google OAuth client ID and secret to connect your account.</p>
+            {signedIn === false && (
+              <p>Sign in with Google to view your Colab balance and sessions.</p>
             )}
-            <details open={!configured}>
-              <summary>OAuth configuration</summary>
-              <label>
-                Google OAuth client ID
-                <input value={clientId} onChange={(event) => setClientId(event.target.value)} />
-              </label>
-              <label>
-                Google OAuth client secret
-                <input
-                  type="password"
-                  value={clientSecret}
-                  onChange={(event) => setClientSecret(event.target.value)}
-                />
-              </label>
-            </details>
+            {signedIn === true && <h2>Account</h2>}
             {signedIn === false && !signingIn && (
               <button
                 className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
@@ -164,7 +146,7 @@ if (location.search === "?dashboard") {
             {authError && <p>{authError}</p>}
           </section>
         )}
-        {!accountOpen && !signingIn && (
+        {signedIn && !accountOpen && !signingIn && (
           <>
             <div className="stats grid shrink-0 grid-cols-[48%_26%_26%] border-y border-[#1518291a] py-3 text-xs text-[#62646d] dark:border-[#ffffff1a] dark:text-[#b3b5bf] [&_small]:mt-0.75 [&_small]:block [&_strong]:mt-1 [&_strong]:block [&_strong]:text-2xl [&_strong]:font-semibold [&_strong]:tracking-[-0.8px] [&_strong]:wrap-anywhere [&_strong]:text-[#212329] dark:[&_strong]:text-[#f6f6f7] [&>div]:min-w-0 [&>div+div]:border-l [&>div+div]:border-[#1518291a] [&>div+div]:text-center dark:[&>div+div]:border-[#ffffff1a] [&>div:not(:first-child)_strong]:text-xl [&>div:not(:first-child)_strong]:font-[550] [@media(max-height:350px)]:grid-cols-1 [@media(max-height:350px)]:gap-1.5 [@media(max-height:350px)]:[&>div+div]:border-0 [@media(max-height:350px)]:[&>div+div]:text-left [@media(max-width:220px)]:grid-cols-1 [@media(max-width:220px)]:gap-1.5 [@media(max-width:220px)]:[&>div+div]:border-0 [@media(max-width:220px)]:[&>div+div]:text-left">
               <div>
@@ -238,7 +220,7 @@ if (location.search === "?dashboard") {
               </span>
             </div>
             {!sessionsLoaded ? (
-              <p>{signedIn !== false && "Loading sessions…"}</p>
+              <p>Loading sessions…</p>
             ) : (
               rows &&
               (rows.length === 0 ? (
@@ -253,26 +235,28 @@ if (location.search === "?dashboard") {
             )}
           </>
         )}
-        <footer className="mt-auto flex h-12 shrink-0 items-center gap-1.75 border-t border-[#1518291a] text-[13px] dark:border-[#ffffff1a] [&_svg]:w-3.5 [&>button:first-child]:-ml-1.5 [&>button:first-child]:font-[550] [&>button:last-child]:-mr-1.5 [&>button:last-child]:ml-auto [&>button:last-child]:text-[#62646d] dark:[&>button:last-child]:text-[#b3b5bf]">
-          <button
-            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-            onClick={() => {
-              void rpc.request.openDashboard()
-            }}
-          >
-            Open Dashboard <Icon name="open" />
-          </button>
-          <button
-            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-            aria-label="Quit"
-            title="Quit"
-            onClick={() => {
-              void rpc.request.quitApp()
-            }}
-          >
-            <Icon name="power" />
-          </button>
-        </footer>
+        {signedIn && (
+          <footer className="mt-auto flex h-12 shrink-0 items-center gap-1.75 border-t border-[#1518291a] text-[13px] dark:border-[#ffffff1a] [&_svg]:w-3.5 [&>button:first-child]:-ml-1.5 [&>button:first-child]:font-[550] [&>button:last-child]:-mr-1.5 [&>button:last-child]:ml-auto [&>button:last-child]:text-[#62646d] dark:[&>button:last-child]:text-[#b3b5bf]">
+            <button
+              className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+              onClick={() => {
+                void rpc.request.openDashboard()
+              }}
+            >
+              Open Dashboard <Icon name="open" />
+            </button>
+            <button
+              className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+              aria-label="Quit"
+              title="Quit"
+              onClick={() => {
+                void rpc.request.quitApp()
+              }}
+            >
+              <Icon name="power" />
+            </button>
+          </footer>
+        )}
       </main>
     )
   }

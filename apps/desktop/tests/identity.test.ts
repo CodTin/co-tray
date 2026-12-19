@@ -13,6 +13,244 @@ import {
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createOAuthService } from "../src/bun/oauth-service"
 
+test("a failed identity migration keeps the old credential and offline history accessible", async () => {
+  let token = "old-token"
+  let trust: string | undefined
+  let rotate = false
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {},
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      if (rotate) throw new Error("keychain unavailable")
+      trust = value
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          expires_in: 3600,
+          ...(rotate ? { refresh_token: "new-token" } : {}),
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      return Response.json({ sub: "a", email: "a@example.com", email_verified: true })
+    },
+    { preconnect: original.preconnect },
+  )
+  let service = createOAuthService("client", store, async () => {})
+  try {
+    await service.identity()
+    service.stop()
+    rotate = true
+    service = createOAuthService("client", store, async () => {})
+    await expect(service.identity()).rejects.toThrow()
+    expect(token).toBe("old-token")
+    service.stop()
+    service = createOAuthService("client", store, async () => {})
+    expect(await service.trustedIdentity()).toEqual({ id: "a", email: "a@example.com" })
+  } finally {
+    service.stop()
+    globalThis.fetch = original
+  }
+})
+
+test("a credential switch during persisted identity migration cannot overwrite or claim the new account", async () => {
+  let token = "token-a"
+  let trust: string | undefined
+  let delay = false
+  let release!: () => void
+  let started!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {
+      token = ""
+    },
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      if (delay) {
+        started()
+        await gate
+      }
+      trust = value
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access-a",
+          expires_in: 3600,
+          ...(delay ? { refresh_token: "rotated-a" } : {}),
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      return Response.json({ sub: "account-a", email: "a@example.com", email_verified: true })
+    },
+    { preconnect: original.preconnect },
+  )
+  let service = createOAuthService("client", store, async () => {})
+  try {
+    await service.identity()
+    service.stop()
+    service = createOAuthService("client", store, async () => {})
+    delay = true
+    const pending = service.identity().catch(() => undefined)
+    await began
+    token = "token-b"
+    release()
+    await pending
+    expect(token).toBe("token-b")
+    service.stop()
+    service = createOAuthService("client", store, async () => {})
+    expect(await service.trustedIdentity()).toBeUndefined()
+  } finally {
+    release()
+    service.stop()
+    globalThis.fetch = original
+  }
+})
+
+test("rotation does not migrate an identity bound to a different credential", async () => {
+  let token = "token-a"
+  let trust: string | undefined
+  let rotate = false
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {
+      token = ""
+    },
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      trust = value
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          expires_in: 3600,
+          ...(rotate ? { refresh_token: "rotated-b" } : {}),
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      if (rotate) throw new Error("offline")
+      return Response.json({ sub: "account-a", email: "a@example.com", email_verified: true })
+    },
+    { preconnect: original.preconnect },
+  )
+  let service = createOAuthService("client", store, async () => {})
+  try {
+    await service.identity()
+    service.stop()
+    token = "token-b"
+    rotate = true
+    service = createOAuthService("client", store, async () => {})
+    await service.identity().catch(() => {})
+    expect(token).toBe("rotated-b")
+    expect(await service.trustedIdentity()).toBeUndefined()
+  } finally {
+    service.stop()
+    globalThis.fetch = original
+  }
+})
+
+test.each(["userinfo fails", "interrupted before token write", "interrupted after token write"])(
+  "offline history survives first rotation after restart when %s",
+  async (scenario) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-rotation-restart-"))
+    const path = join(dir, "history.sqlite")
+    let token = "old-token"
+    let trust: string | undefined
+    let stage = "initial"
+    const store = {
+      load: async () => token,
+      save: async (value: string) => {
+        if (stage === "rotation" && scenario === "interrupted before token write")
+          throw new Error("interrupted")
+        token = value
+        if (stage === "rotation" && scenario === "interrupted after token write")
+          throw new Error("interrupted")
+      },
+      delete: async () => {
+        token = ""
+      },
+      loadIdentity: async () => trust,
+      saveIdentity: async (value: string) => {
+        trust = value
+      },
+    }
+    const original = globalThis.fetch
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        if (stage === "offline") throw new Error("offline")
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes("oauth2.googleapis.com"))
+          return Response.json({
+            access_token: "access",
+            expires_in: 3600,
+            ...(stage === "rotation" ? { refresh_token: "new-token" } : {}),
+            scope:
+              "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+          })
+        if (url.includes("userinfo")) {
+          if (stage === "rotation") throw new Error("offline")
+          return Response.json({ sub: "a", email: "a@example.com", email_verified: true })
+        }
+        if (url.includes("ccu-info")) return Response.json({ currentBalance: 7 })
+        return Response.json({ assignments: [] })
+      },
+      { preconnect: original.preconnect },
+    )
+    let oauth = createOAuthService("client", store, async () => {})
+    let desktop = createDesktopRefresh(oauth, path)
+    try {
+      await desktop.refresh()
+      desktop.close()
+      oauth.stop()
+      stage = "rotation"
+      oauth = createOAuthService("client", store, async () => {})
+      desktop = createDesktopRefresh(oauth, path)
+      await desktop.refresh()
+      desktop.close()
+      oauth.stop()
+      stage = "offline"
+      oauth = createOAuthService("client", store, async () => {})
+      desktop = createDesktopRefresh(oauth, path)
+      expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([7])
+    } finally {
+      desktop.close()
+      oauth.stop()
+      globalThis.fetch = original
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
 test.each([
   ["sign out", true, false],
   ["sign out", false, true],

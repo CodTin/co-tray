@@ -45,6 +45,40 @@ function credentialFingerprint(clientId: string, token: string) {
     .digest("hex")
 }
 
+function identityForCredential(
+  raw: string | undefined,
+  clientId: string,
+  token: string,
+): Identity | undefined {
+  if (!raw) return undefined
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !("identity" in value) ||
+      !value.identity ||
+      typeof value.identity !== "object" ||
+      !("id" in value.identity) ||
+      typeof value.identity.id !== "string" ||
+      !value.identity.id ||
+      !("email" in value.identity) ||
+      typeof value.identity.email !== "string" ||
+      !value.identity.email
+    )
+      return undefined
+    const fingerprint = credentialFingerprint(clientId, token)
+    const matches =
+      ("fingerprint" in value && value.fingerprint === fingerprint) ||
+      ("fingerprints" in value &&
+        Array.isArray(value.fingerprints) &&
+        value.fingerprints.includes(fingerprint))
+    return matches ? { id: value.identity.id, email: value.identity.email } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createOAuthService(
   initialClientId: string,
   store: Store,
@@ -159,23 +193,44 @@ export function createOAuthService(
             shutdown.signal.aborted
           )
             throw new Error("Sign in cancelled")
-          await store.save(token)
+          const persisted = store.loadIdentity ? await store.loadIdentity() : undefined
+          const account =
+            (knownIdentity?.token === previousToken ? knownIdentity.account : undefined) ??
+            identityForCredential(persisted, clientId, previousToken)
           if (
-            knownIdentity?.token === previousToken &&
-            current === generation &&
-            !shutdown.signal.aborted
-          ) {
-            const account = knownIdentity.account
+            current !== generation ||
+            shutdown.signal.aborted ||
+            candidateCommitted ||
+            (await store.load()) !== previousToken ||
+            current !== generation ||
+            shutdown.signal.aborted
+          )
+            throw new Error("Sign in cancelled")
+          if (account && (store.loadIdentity || store.saveIdentity)) {
+            if (!store.saveIdentity) throw new Error("Unable to save verified identity")
+            await store.saveIdentity(
+              JSON.stringify({
+                fingerprints: [
+                  credentialFingerprint(clientId, previousToken),
+                  credentialFingerprint(clientId, token),
+                ],
+                identity: account,
+              }),
+            )
+            if (
+              current !== generation ||
+              shutdown.signal.aborted ||
+              candidateCommitted ||
+              (await store.load()) !== previousToken ||
+              current !== generation ||
+              shutdown.signal.aborted
+            )
+              throw new Error("Sign in cancelled")
+          }
+          await store.save(token)
+          if (account && current === generation && !shutdown.signal.aborted) {
             knownIdentity = { account, token }
             identity = undefined
-            try {
-              if (
-                (await store.load()) === token &&
-                current === generation &&
-                !shutdown.signal.aborted
-              )
-                await writeIdentity(token, account)
-            } catch {}
           }
         })
         writes = write.catch(() => {})
@@ -355,24 +410,7 @@ export function createOAuthService(
         await writes
         const [token, raw] = await Promise.all([store.load(), store.loadIdentity()])
         if (!token || !raw || current !== generation || closed || credentialLocked) return undefined
-        const value: unknown = JSON.parse(raw)
-        if (
-          !value ||
-          typeof value !== "object" ||
-          !("fingerprint" in value) ||
-          value.fingerprint !== credentialFingerprint(clientId, token) ||
-          !("identity" in value) ||
-          !value.identity ||
-          typeof value.identity !== "object" ||
-          !("id" in value.identity) ||
-          typeof value.identity.id !== "string" ||
-          !value.identity.id ||
-          !("email" in value.identity) ||
-          typeof value.identity.email !== "string" ||
-          !value.identity.email
-        )
-          return undefined
-        return { id: value.identity.id, email: value.identity.email }
+        return identityForCredential(raw, clientId, token)
       } catch {
         return undefined
       }

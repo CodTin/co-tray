@@ -16,7 +16,21 @@ export async function requestOAuthToken(
   } catch {
     throw new Error("Unable to contact the OAuth server")
   }
-  if (!response.ok) throw new Error("OAuth token request failed")
+  if (!response.ok) {
+    if (response.status >= 500 || response.status === 429)
+      throw new Error("Unable to contact the OAuth server")
+    const error: unknown = await response.json().catch(() => undefined)
+    if (
+      params.get("grant_type") === "refresh_token" &&
+      response.status === 400 &&
+      error &&
+      typeof error === "object" &&
+      "error" in error &&
+      error.error === "invalid_grant"
+    )
+      throw new Error("Sign in required")
+    throw new Error("OAuth token request failed")
+  }
   let value: unknown
   try {
     value = await response.json()

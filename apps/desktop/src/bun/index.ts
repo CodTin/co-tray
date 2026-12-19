@@ -10,6 +10,7 @@ import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
 import type { DesktopRPC } from "../rpc"
+import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
 import {
@@ -22,6 +23,10 @@ import {
 } from "./keychain"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
+
+declare global {
+  var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
+}
 
 const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
@@ -131,6 +136,14 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       platform: () => process.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       ...auth,
+      signIn: createBundledSignIn(auth.signIn, {
+        clientId: dev
+          ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
+          : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
+        clientSecret: dev
+          ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
+          : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
+      }),
       smoke: () => smoke,
       openDashboard: () => {
         openDashboard()

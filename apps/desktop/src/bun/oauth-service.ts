@@ -18,6 +18,7 @@ export function createOAuthService(
   let clientSecret: string | undefined
   let changing = false
   let signingIn = false
+  let loginAbort: AbortController | undefined
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
@@ -69,17 +70,40 @@ export function createOAuthService(
     setClientSecret: (value: string | undefined) => {
       clientSecret = value
     },
+    cancelSignIn: () => loginAbort?.abort(),
     signIn: async () => {
       if (closed || changing || signingIn) throw new Error("Service unavailable")
       signingIn = true
+      loginAbort = new AbortController()
       try {
         const current = generation
-        await oauthLogin({ ...session.options, open })
+        await oauthLogin({
+          ...session.options,
+          open,
+          save: (token, signal) => {
+            const write = writes.then(async () => {
+              if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
+              const previous = await store.load()
+              if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
+              await store.save(token)
+              if (signal.aborted || current !== generation) {
+                if (previous) await store.save(previous)
+                else await store.delete()
+                throw new Error("Sign in cancelled")
+              }
+            })
+            writes = write.catch(() => {})
+            return write
+          },
+          signal: AbortSignal.any([session.shutdown.signal, loginAbort.signal]),
+        })
         if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()
         session = makeSession()
       } finally {
+        await writes
         signingIn = false
+        loginAbort = undefined
       }
     },
     async changeClientId(next: string) {

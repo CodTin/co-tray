@@ -46,3 +46,5 @@ test-results/
 .DS_Store
 Thumbs.db
 .vitest/
+
+/apps/desktop/src/bun/.release-entry.ts

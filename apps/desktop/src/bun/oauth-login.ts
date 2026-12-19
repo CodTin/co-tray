@@ -6,7 +6,7 @@ type LoginOptions = {
   clientSecret?: string | undefined
   open: (url: string) => Promise<void>
   request: (params: URLSearchParams) => Promise<{ refresh_token?: string }>
-  save: (token: string) => Promise<void>
+  save: (token: string, signal: AbortSignal) => Promise<void>
   signal?: AbortSignal
   timeoutMs?: number
 }
@@ -62,37 +62,51 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
     scope:
       "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
     access_type: "offline",
+    prompt: "consent",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,
   }).toString()
   let timer: ReturnType<typeof setTimeout> | undefined
   let abort: (() => void) | undefined
+  let active = true
+  const loginAbort = new AbortController()
   try {
     const codePromise = new Promise<string>((resolve, reject) => {
       complete = (code) => (code ? resolve(code) : reject(new Error("OAuth authorization failed")))
-      abort = () => reject(new Error("OAuth login cancelled"))
+    })
+    const interrupted = new Promise<never>((_, reject) => {
+      abort = () => {
+        loginAbort.abort()
+        reject(new Error("OAuth login cancelled"))
+      }
       options.signal?.addEventListener("abort", abort, { once: true })
-      timer = setTimeout(
-        () => reject(new Error("OAuth login timed out")),
-        options.timeoutMs ?? 120_000,
-      )
+      if (options.signal?.aborted) abort()
+      timer = setTimeout(() => {
+        loginAbort.abort()
+        reject(new Error("OAuth login timed out"))
+      }, options.timeoutMs ?? 120_000)
     })
-    await Promise.all([options.open(url.toString()), codePromise]).then(async ([, code]) => {
-      const token = await options.request(
-        new URLSearchParams({
-          client_id: options.clientId,
-          ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
-          code,
-          code_verifier: verifier,
-          grant_type: "authorization_code",
-          redirect_uri: redirectUri,
-        }),
-      )
-      if (!token.refresh_token) throw new Error("OAuth response missing refresh token")
-      await options.save(token.refresh_token)
-    })
+    await Promise.race([
+      interrupted,
+      Promise.all([options.open(url.toString()), codePromise]).then(async ([, code]) => {
+        const token = await options.request(
+          new URLSearchParams({
+            client_id: options.clientId,
+            ...(options.clientSecret ? { client_secret: options.clientSecret } : {}),
+            code,
+            code_verifier: verifier,
+            grant_type: "authorization_code",
+            redirect_uri: redirectUri,
+          }),
+        )
+        if (!active || options.signal?.aborted) throw new Error("OAuth login cancelled")
+        if (!token.refresh_token) throw new Error("OAuth response missing refresh token")
+        await options.save(token.refresh_token, loginAbort.signal)
+      }),
+    ])
   } finally {
+    active = false
     if (timer) clearTimeout(timer)
     if (abort) options.signal?.removeEventListener("abort", abort)
     server.close()

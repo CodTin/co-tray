@@ -6,7 +6,7 @@ export default {
   runtime: { activateOnLaunch: false, exitOnLastWindowClosed: false },
   build: {
     mainProcess: "bun",
-    bun: { entrypoint: "src/bun/index.ts" },
+    bun: { entrypoint: process.env.CO_TRAY_BUILD_ENTRY ?? "src/bun/index.ts" },
     watch: ["src/renderer", "index.html", "../../packages/ui/src"],
     watchIgnore: ["dist/**"],
     copy: { dist: "views/main" },

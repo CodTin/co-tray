@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 
+import { CodedError } from "../errors"
 import { createColabData } from "./colab-data"
 import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
@@ -12,6 +13,8 @@ async function getIdentity(token: string, signal: AbortSignal): Promise<Identity
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   })
+  if (response.status === 401)
+    throw new CodedError("identityUnauthorized", "Unable to verify Google identity")
   if (!response.ok) throw new Error("Unable to verify Google identity")
   const value: unknown = await response.json()
   if (

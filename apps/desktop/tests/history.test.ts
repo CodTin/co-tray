@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
+import { CodedError } from "../src/errors"
 
 test("history retains the last known session name when CLI names are unavailable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-name-"))
@@ -657,7 +658,7 @@ test("missing credentials still prompt the user to sign in", async () => {
     join(dir, "history.sqlite"),
   )
   try {
-    expect((await desktop.refresh()).balance).toEqual({
+    expect((await desktop.refresh()).balance).toMatchObject({
       error: "Sign in required. Please sign in again.",
       authState: "required",
     })
@@ -1132,6 +1133,65 @@ test("partial collection failure restores each last valid metric without crossin
     expect(other.balance.balance).toBeUndefined()
     desktop.close()
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh RPC preserves account isolation and reports coded authorization failures independently of wording", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-coded-identity-"))
+  let account = "a"
+  let denied = false
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => {
+        if (denied) throw new CodedError("permissionDenied", "changed internal diagnostic")
+        return { id: account, email: `${account}@example.com` }
+      },
+      balance: async () => ({ balance: account === "a" ? 8 : 3 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    expect((await desktop.refresh()).balance.balance).toBe(8)
+    denied = true
+    const failed = (await desktop.refresh()).balance
+    expect(failed).toMatchObject({
+      errorCode: "permissionDenied",
+      authState: "required",
+      balance: 8,
+    })
+    desktop.invalidate()
+    account = "b"
+    denied = false
+    expect((await desktop.refresh()).balance.balance).toBe(3)
+    expect((await desktop.queryHistory()).balances.map((row) => row.balance)).toEqual([3])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("unauthorized identity retains its old message and requests sign in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-identity-unauthorized-"))
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => {
+        throw new CodedError("identityUnauthorized", "changed diagnostic")
+      },
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    expect((await desktop.refresh()).balance).toMatchObject({
+      error: "Unable to verify Google identity.",
+      errorCode: "identityFailed",
+      authState: "required",
+    })
+  } finally {
+    desktop.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

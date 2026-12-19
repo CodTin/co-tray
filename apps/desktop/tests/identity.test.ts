@@ -711,7 +711,7 @@ test("cancel sign-in during a Keychain read returns promptly and ignores the lat
     ])
     clearTimeout(timeout)
     expect(cancelled).toBe(true)
-    expect(await login).toEqual({ error: "Sign in cancelled." })
+    expect(await login).toMatchObject({ error: "Sign in cancelled." })
     expect(opened).toBe(false)
     expect(await oauth.identity()).toEqual({ id: "account", email: "a@example.com" })
     expect(sentSecret).toBe("new-secret")

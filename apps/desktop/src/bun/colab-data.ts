@@ -1,26 +1,35 @@
+import { CodedError, causeCode, errorText, type ErrorCode } from "../errors"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
 type Assignment = { endpoint: string; accelerator: string; variant: number }
 
+function failureCode(error: unknown): ErrorCode {
+  const code = causeCode(error)
+  if (
+    code === "permissionDenied" ||
+    code === "signInRequired" ||
+    code === "oauthNetwork" ||
+    code === "keychainAccess"
+  )
+    return code
+  if (code === "colabNetwork") return "balanceNetwork"
+  if (code === "colabInvalid") return "balanceInvalid"
+  if (code === "colabHttp") return "balanceHttp"
+  if (error instanceof Error && error.name === "TimeoutError") return "balanceTimeout"
+  return "balanceFailed"
+}
 function failure(error: unknown, item: string) {
-  if (error instanceof Error && error.message === "Colab permission not granted")
-    return "Sign in again and select the Colab and email permissions on Google."
-  if (error instanceof Error && error.message === "Unable to contact the OAuth server")
-    return "Unable to contact the OAuth server. Check your connection and retry."
-  if (error instanceof Error && error.message === "Unable to access Keychain")
-    return "Unable to access Keychain. Check Keychain access and retry."
-  if (error instanceof Error && error.message === "Sign in required")
-    return "Sign in required. Please sign in again."
-  if (error instanceof Error && error.name === "TimeoutError")
-    return `${item === "balance" ? "Balance" : "Sessions"} request timed out.`
-  if (error instanceof Error && /^Colab API HTTP \d{3}$/.test(error.message))
-    return `${item === "balance" ? "Balance" : "Sessions"} request failed (${error.message}).`
-  if (error instanceof Error && error.message === "Invalid Colab response")
-    return `Unable to read ${item}: invalid server response.`
-  if (error instanceof Error && error.message === "Colab network error")
-    return `Unable to contact Colab for ${item}. Check your network.`
-  return `Unable to read ${item}.`
+  const code = failureCode(error)
+  if (item === "balance")
+    return errorText(code, false, error instanceof CodedError ? error.status : undefined)
+  if (code === "balanceNetwork") return "Unable to contact Colab for sessions. Check your network."
+  if (code === "balanceInvalid") return "Unable to read sessions: invalid server response."
+  if (code === "balanceTimeout") return "Sessions request timed out."
+  if (code === "balanceHttp" && error instanceof CodedError)
+    return `Sessions request failed (Colab API HTTP ${error.status}).`
+  if (code === "balanceFailed") return "Unable to read sessions."
+  return errorText(code)
 }
 
 export function createColabData(getToken: () => Promise<string>, timeout = 10000) {
@@ -44,16 +53,17 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         })
       } catch {
         signal.throwIfAborted()
-        throw new Error("Colab network error")
+        throw new CodedError("colabNetwork", "Colab network error")
       }
-      if (response.status === 401) throw new Error("Sign in required")
-      if (!response.ok) throw new Error(`Colab API HTTP ${response.status}`)
+      if (response.status === 401) throw new CodedError("signInRequired", "Sign in required")
+      if (!response.ok)
+        throw new CodedError("colabHttp", `Colab API HTTP ${response.status}`, response.status)
       const text = await response.text()
       signal.throwIfAborted()
       try {
         return JSON.parse(text.replace(/^\)\]\}'\n/, "")) as unknown
       } catch {
-        throw new Error("Invalid Colab response")
+        throw new CodedError("colabInvalid", "Invalid Colab response")
       }
     }
   }
@@ -75,10 +85,14 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
           ...(count !== undefined ? { assignmentsCount: count } : {}),
         }
       } catch (error) {
+        const errorCode = failureCode(error)
         return {
           error: failure(error, "balance"),
-          ...(error instanceof Error &&
-          (error.message === "Sign in required" || error.message === "Colab permission not granted")
+          errorCode,
+          ...(error instanceof CodedError && error.status !== undefined
+            ? { httpStatus: error.status }
+            : {}),
+          ...(errorCode === "signInRequired" || errorCode === "permissionDenied"
             ? { authState: "required" as const }
             : {}),
         }
@@ -87,7 +101,8 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     async sessions(names: Record<string, string> = {}) {
       try {
         const body = (await query("assignments")) as { assignments?: unknown } | null
-        if (!body || !Array.isArray(body.assignments)) throw new Error("Invalid Colab response")
+        if (!body || !Array.isArray(body.assignments))
+          throw new CodedError("colabInvalid", "Invalid Colab response")
         const sessions = body.assignments.map((item: Assignment) => {
           if (
             !item ||
@@ -96,7 +111,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
             typeof item.accelerator !== "string" ||
             ![0, 1, 2].includes(item.variant)
           )
-            throw new Error("Invalid Colab response")
+            throw new CodedError("colabInvalid", "Invalid Colab response")
           return {
             endpoint: item.endpoint,
             name: names[item.endpoint] ?? "?",

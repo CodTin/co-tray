@@ -6,7 +6,10 @@ export function createBundledSignIn(
 ) {
   return () => {
     if (!credentials.clientId || !credentials.clientSecret)
-      return Promise.resolve({ error: "Google sign-in is not configured." })
+      return Promise.resolve({
+        error: "Google sign-in is not configured.",
+        errorCode: "notConfigured" as const,
+      })
     return signIn(credentials)
   }
 }

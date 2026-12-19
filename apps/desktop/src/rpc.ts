@@ -1,3 +1,5 @@
+import type { ErrorCode } from "./errors"
+
 export type Session = {
   name: string
   endpoint: string
@@ -7,6 +9,11 @@ export type Session = {
 }
 
 export type BalanceStatus = {
+  errorCode?: ErrorCode
+  balanceErrorCode?: ErrorCode
+  rateErrorCode?: ErrorCode
+  assignmentsErrorCode?: ErrorCode
+  httpStatus?: number
   authState?: "required" | "signedOut"
   balance?: number
   updatedAt?: string
@@ -45,8 +52,8 @@ export type DesktopRPC = {
         }
       }
       oauthSignedIn: { params: undefined; response: boolean }
-      signIn: { params: undefined; response: { error?: string } }
-      switchAccount: { params: undefined; response: { error?: string } }
+      signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
+      switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       cancelSignIn: { params: undefined; response: void }
       signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }

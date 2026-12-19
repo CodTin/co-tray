@@ -9,6 +9,7 @@ import { Tray } from "electrobun/main/tray"
 import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
+import { CodedError } from "../errors"
 import type { DesktopRPC } from "../rpc"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
@@ -70,7 +71,7 @@ const oauth = createOAuthService(
     deleteIdentity: deleteVerifiedIdentity,
   },
   async (url) => {
-    if (!openExternal(url)) throw new Error("Unable to open browser")
+    if (!openExternal(url)) throw new CodedError("browserStart", "Unable to open browser")
   },
 )
 const refresh = createDesktopRefresh(
@@ -256,10 +257,12 @@ const makeRPC = () =>
               return {
                 error:
                   "Unable to update credentials. Check Keychain and storage access, then retry.",
+                errorCode: "credentialsUpdate" as const,
               }
             }
           }
-          if (current !== signInGeneration) return { error: "Sign in cancelled." }
+          if (current !== signInGeneration)
+            return { error: "Sign in cancelled.", errorCode: "signInCancelled" as const }
           return auth.signIn(credentials)
         }, bundledCredentials),
         signOut: async () => {

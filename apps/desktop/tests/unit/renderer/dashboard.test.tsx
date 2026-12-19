@@ -618,3 +618,129 @@ test("authentication status from RPC controls recovery independent of error word
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByRole("button", { name: "Sign in again" })).toBeTruthy()
 })
+
+test("error codes select localized messages even when RPC wording changes", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => push?.({ balance: { errorCode: "oauthNetwork" } }))
+  expect(screen.getByText("无法连接 OAuth 服务器，请检查网络后重试。")).toBeTruthy()
+  act(() =>
+    push?.({
+      balance: {
+        error: "changed authorization wording",
+        errorCode: "permissionDenied",
+        authState: "required",
+      },
+    }),
+  )
+  expect(screen.getByRole("button", { name: "重新登录" })).toBeTruthy()
+  expect(
+    screen.getByText("请重新登录并在 Google 中选择 Colab 和电子邮件权限。 ".trim()),
+  ).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("sign-in failure uses semantic code in both languages", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => false,
+      signIn: async () => ({ error: "changed wording", errorCode: "browserTimeout" }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Browser authorization timed out. Sign in and complete it again.",
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+  expect(screen.getByRole("alert").textContent).toBe("浏览器授权超时，请重新登录并完成授权。")
+  localStorage.removeItem("dashboard-language")
+})
+
+test("legacy RPC errors still localize and prompt for authorization", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { error: "Sign in required. Please sign in again." },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy()
+  expect(screen.getByText("需要登录，请重新登录。")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("coded HTTP failures and legacy unknown errors keep useful messages", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => push?.({ balance: { error: "changed", errorCode: "balanceHttp", httpStatus: 403 } }))
+  expect(screen.getByText("余额请求失败（Colab API HTTP 403）。")).toBeTruthy()
+  act(() => push?.({ balance: { error: "unrecognized legacy error" } }))
+  expect(screen.getByText("unrecognized legacy error")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("signed-out code clears cached account even if message changes", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 9 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("9.00 CU")
+  act(() => push?.({ balance: { error: "wording changed", errorCode: "signedOut" } }))
+  expect(screen.queryByText("9.00 CU")).toBeNull()
+  expect(screen.getByText("Sign in to view account metrics.")).toBeTruthy()
+})

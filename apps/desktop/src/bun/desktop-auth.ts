@@ -10,8 +10,13 @@ import {
   writeFileSync,
 } from "node:fs"
 
+import { causeCode, errorText, type ErrorCode } from "../errors"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { createOAuthService } from "./oauth-service"
+
+function authError(errorCode: ErrorCode) {
+  return { error: errorText(errorCode), errorCode }
+}
 
 type Options = {
   clientId: string
@@ -127,8 +132,8 @@ export function createDesktopAuth(options: Options) {
       clientId: string
       clientSecret?: string
     }) => {
-      if (signingIn) return { error: "Sign in is already in progress." }
-      if (signingOut) return { error: "Sign out is in progress." }
+      if (signingIn) return authError("signInInProgress")
+      if (signingOut) return authError("signOutInProgress")
       signingIn = true
       let finishLogin!: () => void
       loginDone = new Promise<void>((resolve) => {
@@ -155,7 +160,7 @@ export function createDesktopAuth(options: Options) {
             } finally {
               credentialTransition = undefined
             }
-            if (current !== authGeneration) return { error: "Sign in cancelled." }
+            if (current !== authGeneration) return authError("signInCancelled")
           }
           if (value !== clientId) {
             credentialTransition = (async () => {
@@ -173,7 +178,7 @@ export function createDesktopAuth(options: Options) {
             } finally {
               credentialTransition = undefined
             }
-            if (current !== authGeneration) return { error: "Sign in cancelled." }
+            if (current !== authGeneration) return authError("signInCancelled")
           }
           if (clientSecret && clientSecret !== bundledSecret) {
             credentialTransition = (async () => {
@@ -189,50 +194,27 @@ export function createDesktopAuth(options: Options) {
             } finally {
               credentialTransition = undefined
             }
-            if (current !== authGeneration) return { error: "Sign in cancelled." }
+            if (current !== authGeneration) return authError("signInCancelled")
           }
           await oauth.signIn()
-          if (current !== authGeneration) return { error: "Sign in cancelled." }
+          if (current !== authGeneration) return authError("signInCancelled")
           refresh.invalidate()
           refresh.resume()
           void refresh.refresh()
           return {}
         } catch (error) {
-          if (pending())
-            return {
-              error: "Unable to update credentials. Check Keychain and storage access, then retry.",
-            }
-          if (current !== authGeneration) return { error: "Sign in cancelled." }
-          const message = error instanceof Error ? error.message : ""
-          if (
-            message === "Unable to save token in Keychain" ||
-            message === "Unable to access Keychain"
-          )
-            return {
-              error: "Unable to save credentials in Keychain. Check Keychain access and retry.",
-            }
-          if (
-            message === "OAuth token request failed" ||
-            message === "Invalid OAuth token response" ||
-            message === "OAuth response missing refresh token"
-          )
-            return {
-              error:
-                "Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry.",
-            }
-          if (message === "Colab permission not granted")
-            return { error: "Sign in again and select the Colab and email permissions on Google." }
-          if (message === "Unable to contact the OAuth server")
-            return {
-              error: "Unable to contact the OAuth server. Check your connection and retry.",
-            }
-          if (message === "OAuth login timed out")
-            return { error: "Browser authorization timed out. Sign in and complete it again." }
-          if (message === "OAuth authorization failed")
-            return { error: "Browser authorization was not completed. Sign in and try again." }
-          if (message === "Unable to open browser" || message === "Unable to start OAuth callback")
-            return { error: "Unable to start browser sign-in. Check your system and retry." }
-          return { error: "Unable to sign in. Try again." }
+          if (pending()) return authError("credentialsUpdate")
+          if (current !== authGeneration) return authError("signInCancelled")
+          const code = causeCode(error)
+          if (code === "keychainSave" || code === "keychainAccess")
+            return authError("credentialsSave")
+          if (code === "tokenExchange") return authError("tokenExchange")
+          if (code === "permissionDenied") return authError("permissionDenied")
+          if (code === "oauthNetwork") return authError("oauthNetwork")
+          if (code === "browserTimeout") return authError("browserTimeout")
+          if (code === "browserIncomplete") return authError("browserIncomplete")
+          if (code === "browserStart") return authError("browserStart")
+          return authError("signInFailed")
         }
       } finally {
         signingIn = false

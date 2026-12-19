@@ -1,3 +1,5 @@
+import { CodedError } from "../errors"
+
 type TokenResponse = { access_token: string; expires_in: number; refresh_token?: string }
 
 type OAuthOptions = {
@@ -22,7 +24,7 @@ export function createOAuth(options: OAuthOptions) {
       options.signal?.throwIfAborted()
       const refreshToken = await options.load()
       options.signal?.throwIfAborted()
-      if (!refreshToken) throw new Error("Sign in required")
+      if (!refreshToken) throw new CodedError("signInRequired", "Sign in required")
       const response = await options.request(
         new URLSearchParams({
           client_id: options.clientId,

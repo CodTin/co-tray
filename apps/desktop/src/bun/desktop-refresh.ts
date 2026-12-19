@@ -1,19 +1,18 @@
+import { causeCode, errorText, type ErrorCode } from "../errors"
 import type { BalanceStatus, DesktopRPC } from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
-function identityError(error: unknown) {
-  if (error instanceof Error && error.message === "Sign in required")
-    return "Sign in required. Please sign in again."
-  if (error instanceof Error && error.message === "Colab permission not granted")
-    return "Sign in again and select the Colab and email permissions on Google."
-  return "Unable to verify Google identity."
+function identityErrorCode(error: unknown): ErrorCode {
+  const code = causeCode(error)
+  return code === "signInRequired" || code === "permissionDenied" ? code : "identityFailed"
 }
 
 export function createDesktopRefresh(
-  data: Pick<ReturnType<typeof createColabData>, "balance" | "sessions"> & {
+  data: Pick<ReturnType<typeof createColabData>, "sessions"> & {
+    balance: () => Promise<BalanceStatus>
     identity: () => Promise<{ id: string; email: string }>
     trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
   },
@@ -47,18 +46,19 @@ export function createDesktopRefresh(
       if (current === generation) verifiedAccountId = account.id
       return current === generation
         ? { account }
-        : { error: "Signed out.", authState: "signedOut" as const }
+        : { error: "Signed out.", errorCode: "signedOut" as const, authState: "signedOut" as const }
     } catch (error) {
+      const errorCode = current === generation ? identityErrorCode(error) : "signedOut"
       return {
-        error: current === generation ? identityError(error) : "Signed out.",
-        authState:
-          current !== generation
-            ? ("signedOut" as const)
-            : error instanceof Error &&
-                (error.message === "Sign in required" ||
-                  error.message === "Colab permission not granted")
-              ? ("required" as const)
-              : undefined,
+        error: errorText(errorCode),
+        errorCode,
+        ...(errorCode === "signedOut"
+          ? { authState: "signedOut" as const }
+          : errorCode === "signInRequired" ||
+              errorCode === "permissionDenied" ||
+              causeCode(error) === "identityUnauthorized"
+            ? { authState: "required" as const }
+            : {}),
       }
     }
   }
@@ -77,18 +77,32 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
-        if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
+        if (current !== generation)
+          return {
+            error: "Signed out.",
+            errorCode: "signedOut" as const,
+            authState: "signedOut" as const,
+          }
         if (!accountId)
           return {
             error: identity.error,
-            ...(identity.authState ? { authState: identity.authState } : {}),
+            errorCode: identity.errorCode,
+            ...("authState" in identity && identity.authState
+              ? { authState: identity.authState }
+              : {}),
           }
         const cached = { ...cachedBalance(accountId) }
         delete cached.authState
         lastBalance = {
           ...cached,
           error: identity.error,
-          ...(identity.authState ? { authState: identity.authState } : {}),
+          errorCode: identity.errorCode,
+          balanceErrorCode: identity.errorCode,
+          rateErrorCode: identity.errorCode,
+          assignmentsErrorCode: identity.errorCode,
+          ...("authState" in identity && identity.authState
+            ? { authState: identity.authState }
+            : {}),
           balanceError: identity.error,
           rateError: identity.error,
           assignmentsError: identity.error,
@@ -96,7 +110,12 @@ export function createDesktopRefresh(
         return lastBalance
       }
       const result = await data.balance()
-      if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
+      if (current !== generation)
+        return {
+          error: "Signed out.",
+          errorCode: "signedOut" as const,
+          authState: "signedOut" as const,
+        }
       const now = new Date().toISOString()
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
@@ -109,6 +128,11 @@ export function createDesktopRefresh(
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
       delete next.error
+      delete next.errorCode
+      delete next.httpStatus
+      if ("errorCode" in result && result.errorCode) next.errorCode = result.errorCode
+      if ("httpStatus" in result && result.httpStatus !== undefined)
+        next.httpStatus = result.httpStatus
       delete next.authState
       if ("authState" in result && result.authState) next.authState = result.authState
       if (error) next.error = error
@@ -116,17 +140,35 @@ export function createDesktopRefresh(
         next.balance = balance
         next.updatedAt = now
         delete next.balanceError
-      } else next.balanceError = error ?? "Balance unavailable."
+        delete next.balanceErrorCode
+      } else {
+        next.balanceError = error ?? "Balance unavailable."
+        if (next.errorCode) next.balanceErrorCode = next.errorCode
+        else if (!error) next.balanceErrorCode = "balanceUnavailable"
+        else delete next.balanceErrorCode
+      }
       if (rate !== undefined) {
         next.rate = rate
         next.rateUpdatedAt = now
         delete next.rateError
-      } else next.rateError = error ?? "CU rate unavailable."
+        delete next.rateErrorCode
+      } else {
+        next.rateError = error ?? "CU rate unavailable."
+        if (next.errorCode) next.rateErrorCode = next.errorCode
+        else if (!error) next.rateErrorCode = "rateUnavailable"
+        else delete next.rateErrorCode
+      }
       if (count !== undefined) {
         next.assignmentsCount = count
         next.assignmentsUpdatedAt = now
         delete next.assignmentsError
-      } else next.assignmentsError = error ?? "Assignment count unavailable."
+        delete next.assignmentsErrorCode
+      } else {
+        next.assignmentsError = error ?? "Assignment count unavailable."
+        if (next.errorCode) next.assignmentsErrorCode = next.errorCode
+        else if (!error) next.assignmentsErrorCode = "assignmentsUnavailable"
+        else delete next.assignmentsErrorCode
+      }
       lastBalance = next
       return lastBalance
     },
@@ -135,7 +177,12 @@ export function createDesktopRefresh(
       const identity = await verifiedIdentity(current)
       if (!identity.account) return { error: identity.error }
       const result = await data.sessions()
-      if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
+      if (current !== generation)
+        return {
+          error: "Signed out.",
+          errorCode: "signedOut" as const,
+          authState: "signedOut" as const,
+        }
       if ("sessions" in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         history.recordSessions(
@@ -178,7 +225,11 @@ export function createDesktopRefresh(
         ? Promise.reject(new Error("Refresh closed"))
         : paused
           ? Promise.resolve({
-              balance: { error: "Signed out.", authState: "signedOut" as const },
+              balance: {
+                error: "Signed out.",
+                errorCode: "signedOut" as const,
+                authState: "signedOut" as const,
+              },
               sessions: { error: "Signed out." },
             })
           : scheduler.refresh(manual),

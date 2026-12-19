@@ -41,6 +41,8 @@ export function createOAuthService(
 ) {
   let clientId = initialClientId
   let clientSecret: string | undefined
+  let secretLoader: (() => Promise<string | undefined>) | undefined
+  let secretPending: Promise<void> | undefined
   let changing = false
   let signingIn = false
   let candidateCommitted = false
@@ -48,6 +50,21 @@ export function createOAuthService(
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
+  async function ensureClientSecret(current: number, signal: AbortSignal) {
+    if (!secretLoader) return
+    const load = secretLoader
+    secretPending ??= (async () => {
+      const value = await load()
+      if (closed || current !== generation || signal.aborted || secretLoader !== load)
+        throw new Error("Service unavailable")
+      clientSecret = value
+      secretLoader = undefined
+    })().finally(() => {
+      secretPending = undefined
+    })
+    await secretPending
+    if (closed || current !== generation || signal.aborted) throw new Error("Service unavailable")
+  }
   function makeSession() {
     const current = generation
     const shutdown = new AbortController()
@@ -67,7 +84,11 @@ export function createOAuthService(
         return write
       },
       signal: shutdown.signal,
-      request: (params: URLSearchParams) => requestOAuthToken(params, undefined, shutdown.signal),
+      request: async (params: URLSearchParams) => {
+        await ensureClientSecret(current, shutdown.signal)
+        if (clientSecret && !params.has("client_secret")) params.set("client_secret", clientSecret)
+        return requestOAuthToken(params, undefined, shutdown.signal)
+      },
     }
     const credentials = createOAuth(options)
     const data = createColabData(() => credentials.token())
@@ -87,6 +108,7 @@ export function createOAuthService(
   let session = makeSession()
   const invalidate = () => {
     generation++
+    secretLoader = undefined
     session.shutdown.abort()
     session.data.stop()
   }
@@ -105,7 +127,12 @@ export function createOAuthService(
       if (!closed && current === generation) session = makeSession()
     },
     setClientSecret: (value: string | undefined) => {
+      secretLoader = undefined
       clientSecret = value
+    },
+    hasClientSecret: () => Boolean(clientSecret),
+    retryClientSecret: (load: () => Promise<string | undefined>) => {
+      secretLoader = load
     },
     cancelSignIn: () => loginAbort?.abort(),
     signIn: async () => {
@@ -115,6 +142,7 @@ export function createOAuthService(
       const current = generation
       let previousToken: string | undefined
       try {
+        await ensureClientSecret(current, session.shutdown.signal)
         await oauthLogin({
           ...session.options,
           open,

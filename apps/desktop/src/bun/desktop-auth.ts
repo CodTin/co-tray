@@ -46,6 +46,20 @@ export async function initialRefreshPaused(load: () => Promise<string | undefine
   }
 }
 
+export async function initializeClientSecret(
+  oauth: Pick<ReturnType<typeof createOAuthService>, "setClientSecret" | "retryClientSecret">,
+  load: () => Promise<string | undefined>,
+) {
+  try {
+    const secret = await load()
+    oauth.setClientSecret(secret)
+    return Boolean(secret)
+  } catch {
+    oauth.retryClientSecret(load)
+    return false
+  }
+}
+
 export function createDesktopAuth(options: Options) {
   let { clientId, hasClientSecret } = options
   const {
@@ -85,7 +99,8 @@ export function createDesktopAuth(options: Options) {
   }
   const auth = {
     oauthClientId: () => clientId,
-    oauthConfigured: () => !pending() && Boolean(clientId && hasClientSecret),
+    oauthConfigured: () =>
+      !pending() && Boolean(clientId && (hasClientSecret || oauth.hasClientSecret?.())),
     oauthSignedIn: async () => Boolean(await loadStableRefreshToken(configFile, loadRefreshToken)),
     signIn: async ({
       clientId: next,

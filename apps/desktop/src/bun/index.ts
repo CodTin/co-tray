@@ -38,6 +38,7 @@ if (smoke && !smokeDir) throw new Error("CO_TRAY_SMOKE_DIR is required for smoke
 const configDir =
   smoke && smokeDir ? smokeDir : join(homedir(), "Library", "Application Support", "co-tray")
 const configFile = join(configDir, "oauth-client-id")
+const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const bundledCredentials = {
   clientId: dev
@@ -272,6 +273,17 @@ const makeRPC = () =>
           await auth.cancelSignIn()
         },
         smoke: () => smoke,
+        sidebarCollapsed: () => {
+          try {
+            return JSON.parse(readFileSync(sidebarFile, "utf8")) === true
+          } catch {
+            return false
+          }
+        },
+        setSidebarCollapsed: ({ collapsed }) => {
+          mkdirSync(configDir, { recursive: true })
+          writeFileSync(sidebarFile, JSON.stringify(collapsed))
+        },
         openDashboard: () => {
           openDashboard()
         },

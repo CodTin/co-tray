@@ -7,7 +7,13 @@ import { createRefresh } from "./refresh"
 
 function identityErrorCode(error: unknown): ErrorCode {
   const code = causeCode(error)
-  return code === "signInRequired" || code === "permissionDenied" ? code : "identityFailed"
+  return code === "signInRequired" ||
+    code === "permissionDenied" ||
+    code === "oauthNetwork" ||
+    code === "identityNetwork" ||
+    code === "keychainAccess"
+    ? code
+    : "identityFailed"
 }
 
 export function createDesktopRefresh(
@@ -175,7 +181,7 @@ export function createDesktopRefresh(
     async () => {
       const current = generation
       const identity = await verifiedIdentity(current)
-      if (!identity.account) return { error: identity.error }
+      if (!identity.account) return { error: identity.error, errorCode: identity.errorCode }
       const result = await data.sessions()
       if (current !== generation)
         return {

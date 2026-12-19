@@ -9,14 +9,26 @@ import { requestOAuthToken } from "./oauth-token"
 type Identity = { id: string; email: string }
 
 async function getIdentity(token: string, signal: AbortSignal): Promise<Identity> {
-  const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-    headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-  })
+  let response: Response
+  try {
+    response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    })
+  } catch (error) {
+    if (signal.aborted) throw error
+    throw new CodedError("identityNetwork", "Unable to contact Google to verify identity")
+  }
   if (response.status === 401)
     throw new CodedError("identityUnauthorized", "Unable to verify Google identity")
   if (!response.ok) throw new Error("Unable to verify Google identity")
-  const value: unknown = await response.json()
+  let value: unknown
+  try {
+    value = await response.json()
+  } catch (error) {
+    if (signal.aborted || error instanceof SyntaxError) throw error
+    throw new CodedError("identityNetwork", "Unable to contact Google to verify identity")
+  }
   if (
     !value ||
     typeof value !== "object" ||

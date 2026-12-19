@@ -27,7 +27,9 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
-type SessionResult = { sessions: Session[]; updatedAt?: number; error?: string } | { error: string }
+type SessionResult =
+  | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
+  | { error: string; errorCode?: ErrorCode }
 
 export type DesktopRPC = {
   bun: {

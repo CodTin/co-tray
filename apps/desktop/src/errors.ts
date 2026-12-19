@@ -16,6 +16,10 @@ export const errorMessages = {
     "无法访问钥匙串，请检查访问权限后重试。",
   ],
   identityFailed: ["Unable to verify Google identity.", "无法验证 Google 身份。"],
+  identityNetwork: [
+    "Unable to contact Google to verify identity. Check your connection and retry.",
+    "无法连接 Google 验证身份，请检查网络后重试。",
+  ],
   balanceNetwork: [
     "Unable to contact Colab for balance. Check your network.",
     "无法从 Colab 获取余额，请检查网络。",
@@ -76,6 +80,7 @@ export function legacyErrorCode(message: string): ErrorCode | undefined {
 export type CauseCode =
   | "signInRequired"
   | "identityUnauthorized"
+  | "identityNetwork"
   | "permissionDenied"
   | "oauthNetwork"
   | "keychainAccess"

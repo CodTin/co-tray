@@ -744,3 +744,72 @@ test("signed-out code clears cached account even if message changes", async () =
   expect(screen.queryByText("9.00 CU")).toBeNull()
   expect(screen.getByText("Sign in to view account metrics.")).toBeTruthy()
 })
+
+test.each([
+  [
+    "oauthNetwork",
+    "Unable to contact the OAuth server. Check your connection and retry.",
+    "无法连接 OAuth 服务器，请检查网络后重试。",
+  ],
+  [
+    "identityNetwork",
+    "Unable to contact Google to verify identity. Check your connection and retry.",
+    "无法连接 Google 验证身份，请检查网络后重试。",
+  ],
+  [
+    "keychainAccess",
+    "Unable to access Keychain. Check Keychain access and retry.",
+    "无法访问钥匙串，请检查访问权限后重试。",
+  ],
+  ["identityFailed", "Unable to verify Google identity.", "无法验证 Google 身份。"],
+] as const)(
+  "dashboard shows %s in both languages and restores metrics",
+  async (errorCode, english, chinese) => {
+    let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+    const updatedAt = "2026-01-01T12:00:00Z"
+    const rpc = {
+      request: {
+        sidebarCollapsed: async () => false,
+        oauthSignedIn: async () => true,
+        refreshPanel: async () => ({
+          balance: { balance: 7, updatedAt },
+          sessions: { sessions: [] },
+        }),
+      },
+    } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+    render(
+      <Dashboard
+        rpc={rpc}
+        subscribe={(update) => {
+          push = update
+          return () => {}
+        }}
+      />,
+    )
+    await screen.findByText("7.00 CU")
+    act(() =>
+      push?.({
+        balance: {
+          balance: 7,
+          updatedAt,
+          errorCode,
+          error: english,
+          balanceErrorCode: errorCode,
+          balanceError: english,
+        },
+      }),
+    )
+    expect(screen.getByText(english)).toBeTruthy()
+    expect(screen.getByText("7.00 CU")).toBeTruthy()
+    expect(screen.getByTitle(new Date(updatedAt).toLocaleString())).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+    fireEvent.click(screen.getByRole("button", { name: "总览" }))
+    expect(screen.getByText(chinese)).toBeTruthy()
+    act(() => push?.({ balance: { balance: 8, updatedAt } }))
+    expect(screen.getByText("8.00 CU")).toBeTruthy()
+    expect(screen.queryByText(chinese)).toBeNull()
+    localStorage.removeItem("dashboard-language")
+  },
+)

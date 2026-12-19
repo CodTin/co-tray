@@ -891,3 +891,103 @@ test("unverified userinfo cannot replace existing credentials", async () => {
     globalThis.fetch = original
   }
 })
+
+test.each([
+  ["tokenNetwork", "oauthNetwork"],
+  ["userinfoNetwork", "identityNetwork"],
+  ["keychain", "keychainAccess"],
+  ["keychainLoad", "keychainAccess"],
+  ["identity", "identityFailed"],
+] as const)(
+  "refresh RPC distinguishes %s and restores cached metrics on recovery",
+  async (failure, expectedCode) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-identity-errors-"))
+    let trust: string | undefined
+    let mode: string = "ok"
+    let tokenCalls = 0
+    const store = {
+      load: async () => {
+        if (mode === "keychainLoad") throw new Error("Unable to access Keychain")
+        return "token"
+      },
+      save: async () => {},
+      delete: async () => {},
+      loadIdentity: async () => trust,
+      saveIdentity: async (value: string) => {
+        trust = value
+      },
+    }
+    const original = globalThis.fetch
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        if (url.includes("oauth2.googleapis.com")) {
+          tokenCalls++
+          if (mode === "tokenNetwork") throw new Error("offline")
+          return Response.json({
+            access_token: "access",
+            expires_in: 3600,
+            scope:
+              "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+          })
+        }
+        if (url.includes("userinfo")) {
+          if (mode === "userinfoNetwork") throw new Error("offline")
+          return Response.json({
+            sub: "account",
+            email: "a@example.com",
+            email_verified: mode !== "identity",
+          })
+        }
+        if (url.includes("ccu-info"))
+          return Response.json({ currentBalance: 7, consumptionRateHourly: 2, assignmentsCount: 1 })
+        return Response.json({ assignments: [] })
+      },
+      { preconnect: original.preconnect },
+    )
+    let oauth = createOAuthService("client", store, async () => {})
+    let desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+    try {
+      const first = (await desktop.refresh()).balance
+      expect(first.balance).toBe(7)
+      expect(first.updatedAt).toBeDefined()
+      desktop.close()
+      oauth.stop()
+      mode = failure
+      oauth = createOAuthService("client", store, async () => {})
+      if (failure === "keychain")
+        oauth.retryClientSecret(async () => {
+          throw new Error("Unable to access Keychain")
+        })
+      desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+      const failedResult = await desktop.refresh()
+      const failed = failedResult.balance
+      expect(failedResult.sessions).toMatchObject({ errorCode: expectedCode })
+      expect(failed.errorCode).toBe(expectedCode)
+      if (failure === "keychainLoad") {
+        expect(failed.balance).toBeUndefined()
+        expect(failed.updatedAt).toBeUndefined()
+      } else {
+        expect(failed).toMatchObject({
+          balanceErrorCode: expectedCode,
+          balance: 7,
+          updatedAt: first.updatedAt,
+          rateUpdatedAt: first.rateUpdatedAt,
+        })
+      }
+      const callsAfterFailure = tokenCalls
+      mode = "ok"
+      if (failure === "keychain") oauth.retryClientSecret(async () => "secret")
+      const recovered = (await desktop.refresh()).balance
+      expect(recovered).toMatchObject({ balance: 7, rate: 2, assignmentsCount: 1 })
+      expect(recovered.errorCode).toBeUndefined()
+      expect(recovered.balanceErrorCode).toBeUndefined()
+      if (failure === "userinfoNetwork") expect(tokenCalls).toBe(callsAfterFailure)
+    } finally {
+      desktop.close()
+      oauth.stop()
+      globalThis.fetch = original
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

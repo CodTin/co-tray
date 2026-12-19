@@ -508,7 +508,7 @@ test("history isolates accounts sharing a session endpoint across restarts", () 
       balances: [{ balance: 20 }],
       sessions: [{ endpoint: "same", hardware: "CPU" }],
     })
-    expect(history.query("")).toEqual({ balances: [], sessions: [] })
+    expect(history.query("")).toEqual({ balances: [], samples: [], sessions: [] })
     history.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -570,7 +570,7 @@ test("legacy observations remain unclaimed through repeated upgrades", () => {
     old.close()
     for (let i = 0; i < 2; i++) {
       const history = createHistory(path)
-      expect(history.query("account")).toEqual({ balances: [], sessions: [] })
+      expect(history.query("account")).toEqual({ balances: [], samples: [], sessions: [] })
       history.close()
     }
     const migrated = new Database(path, { readonly: true })
@@ -820,6 +820,146 @@ test("refresh exposes independent account metrics and their last successful time
       balanceError: expect.any(String),
       assignmentsError: expect.any(String),
     })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC preserves independent metric samples and gaps across offline restart", async () => {
+  const { defineElectrobunRPC } = await import("../.hutch/devkit/api/sdks/main/entries/rpc")
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-metric-history-"))
+  const path = join(dir, "history.sqlite")
+  let id = "a"
+  let metrics: { balance?: number; rate?: number; error?: string } = { balance: 0, rate: 0 }
+  const data = {
+    identity: async () => ({ id, email: `${id}@example.com` }),
+    balance: async () => metrics,
+    sessions: async () => ({ sessions: [] }),
+  }
+  let desktop = createDesktopRefresh(data, path)
+  try {
+    await desktop.refresh()
+    metrics = { rate: 2 }
+    await desktop.refresh()
+    metrics = { balance: 4 }
+    await desktop.refresh()
+    metrics = { error: "offline" }
+    await desktop.refresh()
+    id = "b"
+    desktop.invalidate()
+    metrics = { balance: 99, rate: 9 }
+    await desktop.refresh()
+    desktop.close()
+    id = "a"
+    desktop = createDesktopRefresh(data, path)
+    const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
+      handlers: { requests: accountRequests(data, desktop) },
+    })
+    const view = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "webview">("webview", {
+      handlers: {},
+    })
+    let receiveMain!: (packet: unknown) => void
+    let receiveView!: (packet: unknown) => void
+    main.setTransport({
+      registerHandler: (handler) => {
+        receiveMain = handler
+      },
+      send: (packet) => receiveView(packet),
+    })
+    view.setTransport({
+      registerHandler: (handler) => {
+        receiveView = handler
+      },
+      send: (packet) => receiveMain(packet),
+    })
+    const result = await view.request.history()
+    expect(result.samples).toHaveLength(4)
+    expect(result.samples.map(({ balance, rate }) => [balance, rate])).toEqual([
+      [0, 0],
+      [null, 2],
+      [4, null],
+      [null, null],
+    ])
+    expect(
+      result.samples.map(({ balance_valid, rate_valid }) => [balance_valid, rate_valid]),
+    ).toEqual([
+      [1, 1],
+      [0, 1],
+      [1, 0],
+      [0, 0],
+    ])
+    for (const sample of result.samples)
+      expect(new Date(sample.collected_at).toISOString()).toBe(sample.collected_at)
+    const at = result.samples[0].collected_at
+    const bounded = await view.request.history({ start: at, end: at })
+    expect(bounded.samples).toEqual(result.samples.filter((sample) => sample.collected_at === at))
+    expect((await view.request.history({ start: "2100-01-01T00:00:00.000Z" })).samples).toEqual([])
+    metrics = { balance: 5, rate: 3 }
+    await desktop.refresh()
+    expect((await view.request.history()).samples).toHaveLength(5)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC migrates old balances without inventing rates and applies inclusive account ranges", async () => {
+  const { defineElectrobunRPC } = await import("../.hutch/devkit/api/sdks/main/entries/rpc")
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-old-metrics-"))
+  const path = join(dir, "history.sqlite")
+  const db = new Database(path)
+  db.run(
+    "CREATE TABLE balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL, account_id TEXT)",
+  )
+  for (const [account, time, balance] of [
+    ["a", "2025-01-01T00:00:00.000Z", 1],
+    ["a", "2025-01-02T00:00:00.000Z", 2],
+    ["a", "2025-01-03T00:00:00.000Z", 3],
+    ["b", "2025-01-02T00:00:00.000Z", 99],
+  ] as const)
+    db.run("INSERT INTO balance_history VALUES (?, ?, ?)", [time, balance, account])
+  db.close()
+  const data = {
+    identity: async () => ({ id: "a", email: "a@example.com" }),
+    balance: async () => ({ error: "offline" }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  const desktop = createDesktopRefresh(data, path)
+  const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
+    handlers: { requests: accountRequests(data, desktop) },
+  })
+  const view = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "webview">("webview", {
+    handlers: {},
+  })
+  let receiveMain!: (packet: unknown) => void
+  let receiveView!: (packet: unknown) => void
+  main.setTransport({
+    registerHandler: (handler) => {
+      receiveMain = handler
+    },
+    send: (packet) => receiveView(packet),
+  })
+  view.setTransport({
+    registerHandler: (handler) => {
+      receiveView = handler
+    },
+    send: (packet) => receiveMain(packet),
+  })
+  try {
+    const result = await view.request.history({
+      start: "2025-01-02T08:00:00+08:00",
+      end: "2025-01-03T00:00:00Z",
+    })
+    expect(
+      result.samples.map(({ balance, rate, rate_valid }) => [balance, rate, rate_valid]),
+    ).toEqual([
+      [2, null, 0],
+      [3, null, 0],
+    ])
+    expect(result.balances.map(({ balance }) => balance)).toEqual([2, 3])
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

@@ -1,6 +1,6 @@
 import type { BalanceStatus, DesktopRPC } from "../rpc"
 import type { createColabData } from "./colab-data"
-import { createHistory } from "./history"
+import { createHistory, type HistoryRange } from "./history"
 import { createRefresh } from "./refresh"
 
 function identityError(error: unknown) {
@@ -64,6 +64,7 @@ export function createDesktopRefresh(
           ? result.assignmentsCount
           : undefined
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
+      history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
       delete next.error
       if (error) next.error = error
@@ -112,12 +113,12 @@ export function createDesktopRefresh(
   )
   return {
     ...scheduler,
-    async queryHistory() {
+    async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
       const current = generation
       const account = await data.identity()
       if (closed || current !== generation) throw new Error("History request cancelled")
-      return history.query(account.id)
+      return history.query(account.id, range)
     },
     refresh: (manual = false) =>
       closed

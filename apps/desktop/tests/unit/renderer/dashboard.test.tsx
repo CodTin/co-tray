@@ -762,6 +762,16 @@ test.each([
     "无法访问钥匙串，请检查访问权限后重试。",
   ],
   ["identityFailed", "Unable to verify Google identity.", "无法验证 Google 身份。"],
+  [
+    "tokenExchange",
+    "Unable to exchange OAuth token. Check your OAuth client configuration and retry.",
+    "无法交换 OAuth 令牌，请检查客户端配置后重试。",
+  ],
+  [
+    "keychainSave",
+    "Unable to save credentials in Keychain. Check Keychain access and retry.",
+    "无法将凭据保存到钥匙串，请检查访问权限后重试。",
+  ],
 ] as const)(
   "dashboard shows %s in both languages and restores metrics",
   async (errorCode, english, chinese) => {

@@ -1,4 +1,4 @@
-import { CodedError, causeCode, errorText, type ErrorCode } from "../errors"
+import { CodedError, causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
@@ -6,13 +6,8 @@ type Assignment = { endpoint: string; accelerator: string; variant: number }
 
 function failureCode(error: unknown): ErrorCode {
   const code = causeCode(error)
-  if (
-    code === "permissionDenied" ||
-    code === "signInRequired" ||
-    code === "oauthNetwork" ||
-    code === "keychainAccess"
-  )
-    return code
+  const credentialCode = credentialErrorCode(error)
+  if (credentialCode) return credentialCode
   if (code === "colabNetwork") return "balanceNetwork"
   if (code === "colabInvalid") return "balanceInvalid"
   if (code === "colabHttp") return "balanceHttp"
@@ -128,7 +123,8 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
           complete: false,
         }
       } catch (error) {
-        return { error: failure(error, "sessions") }
+        const errorCode = credentialErrorCode(error)
+        return { error: failure(error, "sessions"), ...(errorCode ? { errorCode } : {}) }
       }
     },
   }

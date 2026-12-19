@@ -15,6 +15,10 @@ export const errorMessages = {
     "Unable to access Keychain. Check Keychain access and retry.",
     "无法访问钥匙串，请检查访问权限后重试。",
   ],
+  keychainSave: [
+    "Unable to save credentials in Keychain. Check Keychain access and retry.",
+    "无法将凭据保存到钥匙串，请检查访问权限后重试。",
+  ],
   identityFailed: ["Unable to verify Google identity.", "无法验证 Google 身份。"],
   identityNetwork: [
     "Unable to contact Google to verify identity. Check your connection and retry.",
@@ -46,8 +50,8 @@ export const errorMessages = {
     "无法将凭据保存到钥匙串，请检查访问权限后重试。",
   ],
   tokenExchange: [
-    "Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry.",
-    "Google 授权成功，但令牌交换失败。请检查 OAuth 客户端配置后重试。",
+    "Unable to exchange OAuth token. Check your OAuth client configuration and retry.",
+    "无法交换 OAuth 令牌，请检查客户端配置后重试。",
   ],
   browserTimeout: [
     "Browser authorization timed out. Sign in and complete it again.",
@@ -72,6 +76,11 @@ export function errorText(code: ErrorCode, zh = false, status?: number): string 
   return errorMessages[code][zh ? 1 : 0]
 }
 export function legacyErrorCode(message: string): ErrorCode | undefined {
+  if (
+    message ===
+    "Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry."
+  )
+    return "tokenExchange"
   return (Object.keys(errorMessages) as (keyof typeof errorMessages)[]).find(
     (key) => errorMessages[key][0] === message,
   )
@@ -123,4 +132,23 @@ export function causeCode(error: unknown): CauseCode | undefined {
     : error instanceof Error
       ? legacyCauses[error.message]
       : undefined
+}
+
+export function credentialErrorCode(error: unknown): ErrorCode | undefined {
+  const code = causeCode(error)
+  switch (code) {
+    case "signInRequired":
+    case "permissionDenied":
+    case "oauthNetwork":
+    case "identityNetwork":
+    case "keychainAccess":
+    case "keychainSave":
+    case "tokenExchange":
+    case "browserTimeout":
+    case "browserIncomplete":
+    case "browserStart":
+      return code
+    default:
+      return undefined
+  }
 }

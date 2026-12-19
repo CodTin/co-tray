@@ -1195,3 +1195,28 @@ test("unauthorized identity retains its old message and requests sign in", async
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test.each(["tokenExchange", "keychainSave"] as const)(
+  "refresh RPC preserves %s from Colab token acquisition",
+  async (code) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-token-code-"))
+    const data = createColabData(async () => {
+      throw new CodedError(code, "internal diagnostic")
+    })
+    const desktop = createVerifiedDesktopRefresh(
+      { ...data, identity: async () => ({ id: "account", email: "a@example.com" }) },
+      join(dir, "history.sqlite"),
+    )
+    try {
+      const result = await desktop.refresh()
+      expect(result.balance.errorCode).toBe(code)
+      expect(result.balance.balanceErrorCode).toBe(code)
+      expect(result.sessions).toMatchObject({ errorCode: code })
+      expect(result.balance.error).not.toContain("internal diagnostic")
+    } finally {
+      desktop.close()
+      data.stop()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

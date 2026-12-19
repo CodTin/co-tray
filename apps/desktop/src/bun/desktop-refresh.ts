@@ -1,4 +1,4 @@
-import { causeCode, errorText, type ErrorCode } from "../errors"
+import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import type { BalanceStatus, DesktopRPC } from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
@@ -6,14 +6,7 @@ import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
 function identityErrorCode(error: unknown): ErrorCode {
-  const code = causeCode(error)
-  return code === "signInRequired" ||
-    code === "permissionDenied" ||
-    code === "oauthNetwork" ||
-    code === "identityNetwork" ||
-    code === "keychainAccess"
-    ? code
-    : "identityFailed"
+  return credentialErrorCode(error) ?? "identityFailed"
 }
 
 export function createDesktopRefresh(
@@ -189,7 +182,11 @@ export function createDesktopRefresh(
           errorCode: "signedOut" as const,
           authState: "signedOut" as const,
         }
-      if ("sessions" in result && Array.isArray(result.sessions) && !result.error) {
+      if (
+        "sessions" in result &&
+        Array.isArray(result.sessions) &&
+        (!("error" in result) || !result.error)
+      ) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         history.recordSessions(
           result.sessions,
@@ -199,7 +196,11 @@ export function createDesktopRefresh(
         )
         return lastSessions
       }
-      return { ...lastSessions, error: result.error ?? "Unable to read sessions." }
+      return {
+        ...lastSessions,
+        error: ("error" in result ? result.error : undefined) ?? "Unable to read sessions.",
+        ...("errorCode" in result && result.errorCode ? { errorCode: result.errorCode } : {}),
+      }
     },
     onUpdate,
     () => {

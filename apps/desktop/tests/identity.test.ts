@@ -898,6 +898,8 @@ test.each([
   ["keychain", "keychainAccess"],
   ["keychainLoad", "keychainAccess"],
   ["identity", "identityFailed"],
+  ["tokenExchange", "tokenExchange"],
+  ["keychainSave", "keychainSave"],
 ] as const)(
   "refresh RPC distinguishes %s and restores cached metrics on recovery",
   async (failure, expectedCode) => {
@@ -910,7 +912,9 @@ test.each([
         if (mode === "keychainLoad") throw new Error("Unable to access Keychain")
         return "token"
       },
-      save: async () => {},
+      save: async () => {
+        if (mode === "keychainSave") throw new Error("Unable to save token in Keychain")
+      },
       delete: async () => {},
       loadIdentity: async () => trust,
       saveIdentity: async (value: string) => {
@@ -924,8 +928,11 @@ test.each([
         if (url.includes("oauth2.googleapis.com")) {
           tokenCalls++
           if (mode === "tokenNetwork") throw new Error("offline")
+          if (mode === "tokenExchange")
+            return Response.json({ error: "invalid_client" }, { status: 400 })
           return Response.json({
             access_token: "access",
+            ...(mode === "keychainSave" ? { refresh_token: "new-token" } : {}),
             expires_in: 3600,
             scope:
               "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",

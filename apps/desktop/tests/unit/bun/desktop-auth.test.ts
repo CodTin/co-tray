@@ -655,3 +655,15 @@ test("sign out removes stored credentials across restart", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test.each([
+  ["OAuth token request failed", "tokenExchange"],
+  ["Unable to save token in Keychain", "keychainSave"],
+  ["Unable to access Keychain", "keychainAccess"],
+])("sign-in preserves credential failure code for %s", async (message, code) => {
+  const { auth, oauth } = setup()
+  oauth.signIn.mockRejectedValueOnce(new Error(message))
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toMatchObject({
+    errorCode: code,
+  })
+})

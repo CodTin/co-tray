@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs"
 
-import { causeCode, errorText, type ErrorCode } from "../errors"
+import { credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { createOAuthService } from "./oauth-service"
 
@@ -205,15 +205,8 @@ export function createDesktopAuth(options: Options) {
         } catch (error) {
           if (pending()) return authError("credentialsUpdate")
           if (current !== authGeneration) return authError("signInCancelled")
-          const code = causeCode(error)
-          if (code === "keychainSave" || code === "keychainAccess")
-            return authError("credentialsSave")
-          if (code === "tokenExchange") return authError("tokenExchange")
-          if (code === "permissionDenied") return authError("permissionDenied")
-          if (code === "oauthNetwork") return authError("oauthNetwork")
-          if (code === "browserTimeout") return authError("browserTimeout")
-          if (code === "browserIncomplete") return authError("browserIncomplete")
-          if (code === "browserStart") return authError("browserStart")
+          const code = credentialErrorCode(error)
+          if (code) return authError(code)
           return authError("signInFailed")
         }
       } finally {

@@ -43,6 +43,7 @@ export function createOAuthService(
   let clientSecret: string | undefined
   let secretLoader: (() => Promise<string | undefined>) | undefined
   let secretPending: Promise<void> | undefined
+  let secretGeneration = 0
   let changing = false
   let signingIn = false
   let candidateCommitted = false
@@ -50,19 +51,39 @@ export function createOAuthService(
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
+  function invalidateSecretRead() {
+    secretGeneration++
+    secretPending = undefined
+  }
   async function ensureClientSecret(current: number, signal: AbortSignal) {
+    signal.throwIfAborted()
     if (!secretLoader) return
     const load = secretLoader
-    secretPending ??= (async () => {
-      const value = await load()
-      if (closed || current !== generation || signal.aborted || secretLoader !== load)
-        throw new Error("Service unavailable")
-      clientSecret = value
-      secretLoader = undefined
-    })().finally(() => {
-      secretPending = undefined
+    if (!secretPending) {
+      const secretCurrent = secretGeneration
+      const operation = (async () => {
+        const value = await load()
+        if (
+          closed ||
+          current !== generation ||
+          secretCurrent !== secretGeneration ||
+          secretLoader !== load
+        )
+          throw new Error("Service unavailable")
+        clientSecret = value
+        secretLoader = undefined
+      })().finally(() => {
+        if (secretPending === operation) secretPending = undefined
+      })
+      secretPending = operation
+    }
+    const pending = secretPending
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+      if (signal.aborted) abort()
     })
-    await secretPending
     if (closed || current !== generation || signal.aborted) throw new Error("Service unavailable")
   }
   function makeSession() {
@@ -108,6 +129,7 @@ export function createOAuthService(
   let session = makeSession()
   const invalidate = () => {
     generation++
+    invalidateSecretRead()
     secretLoader = undefined
     session.shutdown.abort()
     session.data.stop()
@@ -127,14 +149,21 @@ export function createOAuthService(
       if (!closed && current === generation) session = makeSession()
     },
     setClientSecret: (value: string | undefined) => {
+      invalidateSecretRead()
       secretLoader = undefined
       clientSecret = value
     },
     hasClientSecret: () => Boolean(clientSecret),
     retryClientSecret: (load: () => Promise<string | undefined>) => {
+      invalidateSecretRead()
       secretLoader = load
     },
-    cancelSignIn: () => loginAbort?.abort(),
+    cancelSignIn: () => {
+      if (loginAbort) {
+        invalidateSecretRead()
+        loginAbort.abort()
+      }
+    },
     signIn: async () => {
       if (closed || changing || signingIn) throw new Error("Service unavailable")
       signingIn = true
@@ -142,7 +171,8 @@ export function createOAuthService(
       const current = generation
       let previousToken: string | undefined
       try {
-        await ensureClientSecret(current, session.shutdown.signal)
+        const loginSignal = AbortSignal.any([session.shutdown.signal, loginAbort.signal])
+        await ensureClientSecret(current, loginSignal)
         await oauthLogin({
           ...session.options,
           open,
@@ -178,7 +208,7 @@ export function createOAuthService(
             writes = write.catch(() => {})
             return write
           },
-          signal: AbortSignal.any([session.shutdown.signal, loginAbort.signal]),
+          signal: loginSignal,
         })
         if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()

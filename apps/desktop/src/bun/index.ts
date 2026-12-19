@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -17,7 +17,6 @@ import {
   loadRefreshToken,
   saveRefreshToken,
   deleteRefreshToken,
-  loadClientSecret,
   saveClientSecret,
   deleteClientSecret,
 } from "./keychain"
@@ -32,14 +31,25 @@ const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
 const configDir = join(homedir(), "Library", "Application Support", "co-tray")
 const configFile = join(configDir, "oauth-client-id")
+const bundledCredentials = {
+  clientId: dev
+    ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
+    : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
+  clientSecret: dev
+    ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
+    : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
+}
 let clientId = ""
 try {
   clientId = readFileSync(configFile, "utf8").trim()
 } catch {}
+let credentialsReady = false
+const loadReadyRefreshToken = () =>
+  credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
 const oauth = createOAuthService(
   clientId,
   {
-    load: () => loadStableRefreshToken(configFile, loadRefreshToken),
+    load: () => loadStableRefreshToken(configFile, loadReadyRefreshToken),
     save: saveRefreshToken,
     delete: deleteRefreshToken,
   },
@@ -47,23 +57,17 @@ const oauth = createOAuthService(
     if (!openExternal(url)) throw new Error("Unable to open browser")
   },
 )
-let hasClientSecret = false
-try {
-  const secret = existsSync(configFile + ".pending") ? undefined : await loadClientSecret()
-  oauth.setClientSecret(secret)
-  hasClientSecret = Boolean(secret)
-} catch {}
 const refresh = createDesktopRefresh(oauth, join(configDir, "history.sqlite"), (value) => {
   if (panel) rpc.send.refreshed(value)
 })
 const auth = createDesktopAuth({
   clientId,
-  hasClientSecret,
+  hasClientSecret: false,
   configDir,
   configFile,
   oauth,
   refresh,
-  loadRefreshToken,
+  loadRefreshToken: loadReadyRefreshToken,
   saveClientSecret,
   deleteClientSecret,
   onSignedOut: () => {
@@ -71,6 +75,25 @@ const auth = createDesktopAuth({
       rpc.send.refreshed({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } })
   },
 })
+let initializing: Promise<void> | undefined
+function initializeBundled() {
+  if (!initializing) {
+    initializing = auth
+      .initializeBundled(bundledCredentials)
+      .then(() => {
+        credentialsReady = true
+      })
+      .finally(() => {
+        initializing = undefined
+      })
+  }
+  return initializing
+}
+try {
+  await initializeBundled()
+} catch {}
+const { initializeBundled: _initializeBundled, ...authHandlers } = auth
+let signInGeneration = 0
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
@@ -135,15 +158,26 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
     requests: {
       platform: () => process.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
-      ...auth,
-      signIn: createBundledSignIn(auth.signIn, {
-        clientId: dev
-          ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
-          : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
-        clientSecret: dev
-          ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
-          : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
-      }),
+      ...authHandlers,
+      signIn: createBundledSignIn(async (credentials) => {
+        const current = signInGeneration
+        if (!credentialsReady) {
+          try {
+            await initializeBundled()
+          } catch {
+            return {
+              error: "Unable to update credentials. Check Keychain and storage access, then retry.",
+            }
+          }
+        }
+        if (current !== signInGeneration) return { error: "Sign in cancelled." }
+        return auth.signIn(credentials)
+      }, bundledCredentials),
+      signOut: async () => {
+        signInGeneration++
+        await initializing?.catch(() => {})
+        await auth.signOut()
+      },
       smoke: () => smoke,
       openDashboard: () => {
         openDashboard()

@@ -1,3 +1,4 @@
+import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
 type Assignment = { endpoint: string; accelerator: string; variant: number }
@@ -65,19 +66,13 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
           consumptionRateHourly?: unknown
           assignmentsCount?: unknown
         } | null
+        const balance = finiteMetric(body?.currentBalance)
+        const rate = finiteMetric(body?.consumptionRateHourly)
+        const count = assignmentCount(body?.assignmentsCount)
         return {
-          ...(typeof body?.currentBalance === "number" && Number.isFinite(body.currentBalance)
-            ? { balance: body.currentBalance }
-            : {}),
-          ...(typeof body?.consumptionRateHourly === "number" &&
-          Number.isFinite(body.consumptionRateHourly)
-            ? { rate: body.consumptionRateHourly }
-            : {}),
-          ...(typeof body?.assignmentsCount === "number" &&
-          Number.isSafeInteger(body.assignmentsCount) &&
-          body.assignmentsCount >= 0
-            ? { assignmentsCount: body.assignmentsCount }
-            : {}),
+          ...(balance !== undefined ? { balance } : {}),
+          ...(rate !== undefined ? { rate } : {}),
+          ...(count !== undefined ? { assignmentsCount: count } : {}),
         }
       } catch (error) {
         return { error: failure(error, "balance") }

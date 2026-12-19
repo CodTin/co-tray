@@ -8,6 +8,63 @@ import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
 
+test("history retains the last known session name when CLI names are unavailable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-name-"))
+  let name = "Notebook"
+  const desktop = createDesktopRefresh(
+    {
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [{ endpoint: "one", name, hardware: "CPU" }] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    name = "?"
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).sessions).toMatchObject([{ name: "Notebook" }])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history records an identity failure only for the already verified account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-identity-gap-"))
+  let offline = false
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => {
+        if (offline) throw new Error("offline")
+        return { id: "a", email: "a@example.com" }
+      },
+      balance: async () => ({ balance: 3, rate: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    offline = true
+    await desktop.refresh()
+    offline = false
+    expect(
+      (await desktop.queryHistory()).samples.map(({ balance, rate }) => [balance, rate]),
+    ).toEqual([
+      [3, 1],
+      [null, null],
+    ])
+    desktop.invalidate()
+    offline = true
+    await desktop.refresh()
+    offline = false
+    expect((await desktop.queryHistory()).samples).toHaveLength(2)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("history hides estimated creation times and never ends omitted sessions", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-observations-"))
   const path = join(dir, "history.sqlite")

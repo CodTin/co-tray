@@ -76,7 +76,9 @@ export function createHistory(path: string) {
     saveSession = db.prepare(`INSERT INTO session_history
     (account_id, endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(account_id, endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
+    ON CONFLICT(account_id, endpoint) DO UPDATE SET
+    name = CASE WHEN excluded.name = '?' OR excluded.name = '' THEN session_history.name ELSE excluded.name END,
+    hardware = excluded.hardware,
     created_at = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at ELSE session_history.created_at END,

@@ -1,6 +1,7 @@
 import type { BalanceStatus, DesktopRPC } from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
+import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
 function identityError(error: unknown) {
@@ -23,6 +24,7 @@ export function createDesktopRefresh(
   let generation = 0
   let closed = false
   let paused = initiallyPaused
+  let verifiedAccountId: string | undefined
   let lastBalance: BalanceStatus | undefined
   let lastSessions:
     | {
@@ -33,6 +35,7 @@ export function createDesktopRefresh(
   async function verifiedIdentity(current: number) {
     try {
       const account = await data.identity()
+      if (current === generation) verifiedAccountId = account.id
       return current === generation ? { account } : { error: "Signed out." }
     } catch (error) {
       return { error: current === generation ? identityError(error) : "Signed out." }
@@ -42,27 +45,27 @@ export function createDesktopRefresh(
     async () => {
       const current = generation
       const identity = await verifiedIdentity(current)
-      if (!identity.account) return { error: identity.error }
+      if (!identity.account) {
+        if (current === generation && verifiedAccountId)
+          history.recordSample(
+            undefined,
+            undefined,
+            new Date().toISOString(),
+            verifiedAccountId,
+            identity.error,
+          )
+        return { error: identity.error }
+      }
       const result = await data.balance()
       if (current !== generation) return { error: "Signed out." }
       const now = new Date().toISOString()
       const previous = lastBalance ?? {}
       const error = "error" in result ? result.error : undefined
-      const balance =
-        "balance" in result && typeof result.balance === "number" && Number.isFinite(result.balance)
-          ? result.balance
-          : undefined
-      const rate =
-        "rate" in result && typeof result.rate === "number" && Number.isFinite(result.rate)
-          ? result.rate
-          : undefined
-      const count =
-        "assignmentsCount" in result &&
-        typeof result.assignmentsCount === "number" &&
-        Number.isSafeInteger(result.assignmentsCount) &&
-        result.assignmentsCount >= 0
-          ? result.assignmentsCount
-          : undefined
+      const balance = finiteMetric("balance" in result ? result.balance : undefined)
+      const rate = finiteMetric("rate" in result ? result.rate : undefined)
+      const count = assignmentCount(
+        "assignmentsCount" in result ? result.assignmentsCount : undefined,
+      )
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
@@ -107,6 +110,7 @@ export function createDesktopRefresh(
     onUpdate,
     () => {
       generation++
+      verifiedAccountId = undefined
       lastBalance = undefined
       lastSessions = undefined
     },

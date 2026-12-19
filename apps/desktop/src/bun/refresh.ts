@@ -5,26 +5,11 @@ export function createRefresh<T, U>(
   onReset: () => void = () => {},
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
-  let manualPending: Promise<{ balance: T; sessions: U }> | undefined
-  let pendingManual = false
   let generation = 0
   let timer: ReturnType<typeof setInterval> | undefined
   const refresh = (manual = false): Promise<{ balance: T; sessions: U }> => {
-    if (pending && manual && !pendingManual) {
-      const currentGeneration = generation
-      manualPending ??= pending
-        .then(() => {
-          if (currentGeneration !== generation) throw new Error("Refresh cancelled")
-          return refresh(true)
-        })
-        .finally(() => {
-          if (currentGeneration === generation) manualPending = undefined
-        })
-      return manualPending
-    }
     if (!pending) {
       const current = generation
-      pendingManual = manual
       const operation = Promise.all([
         balance(manual).then((value) => {
           if (current === generation) onUpdate({ balance: value })
@@ -42,7 +27,6 @@ export function createRefresh<T, U>(
         .finally(() => {
           if (pending === operation) {
             pending = undefined
-            pendingManual = false
           }
         })
       pending = operation
@@ -54,7 +38,6 @@ export function createRefresh<T, U>(
     invalidate() {
       generation++
       pending = undefined
-      manualPending = undefined
       onReset()
     },
     start() {

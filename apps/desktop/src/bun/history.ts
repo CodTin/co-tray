@@ -8,6 +8,8 @@ type Sessions = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createColabData>["sessions"]>>["sessions"]
 >
 
+export type HistoryRange = { start?: string; end?: string }
+
 export function createHistory(path: string) {
   let db: Database | undefined
   let insert: ReturnType<Database["prepare"]> | undefined
@@ -56,10 +58,27 @@ export function createHistory(path: string) {
         first_observed_at, last_observed_at, active, ended_at FROM session_history_legacy`)
       db.run("DROP TABLE session_history_legacy")
     }
+    const hadSamples = !!db
+      .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metric_samples'")
+      .get()
+    db.run(`CREATE TABLE IF NOT EXISTS metric_samples (
+      account_id TEXT NOT NULL, collected_at TEXT NOT NULL, balance REAL, rate REAL,
+      balance_valid INTEGER NOT NULL, rate_valid INTEGER NOT NULL,
+      balance_error TEXT, rate_error TEXT
+    )`)
+    if (!hadSamples)
+      db.run(`INSERT INTO metric_samples
+      (account_id, collected_at, balance, rate, balance_valid, rate_valid)
+      SELECT account_id, collected_at, balance, NULL, 1, 0 FROM balance_history WHERE account_id IS NOT NULL`)
+    db.run(
+      "CREATE INDEX IF NOT EXISTS metric_samples_account_time ON metric_samples(account_id, collected_at)",
+    )
     saveSession = db.prepare(`INSERT INTO session_history
     (account_id, endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(account_id, endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
+    ON CONFLICT(account_id, endpoint) DO UPDATE SET
+    name = CASE WHEN excluded.name = '?' OR excluded.name = '' THEN session_history.name ELSE excluded.name END,
+    hardware = excluded.hardware,
     created_at = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at ELSE session_history.created_at END,
@@ -90,6 +109,33 @@ export function createHistory(path: string) {
         console.error("Unable to save balance history.")
       }
     },
+    recordSample(
+      balance: number | undefined,
+      rate: number | undefined,
+      updatedAt: string,
+      accountId: string,
+      error?: string,
+    ) {
+      try {
+        db?.run(
+          `INSERT INTO metric_samples
+          (account_id, collected_at, balance, rate, balance_valid, rate_valid, balance_error, rate_error)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            accountId,
+            updatedAt,
+            balance ?? null,
+            rate ?? null,
+            Number(balance !== undefined),
+            Number(rate !== undefined),
+            balance === undefined ? (error ?? "Balance unavailable.") : null,
+            rate === undefined ? (error ?? "CU rate unavailable.") : null,
+          ],
+        )
+      } catch {
+        console.error("Unable to save metric sample.")
+      }
+    },
     recordSessions(sessions: Sessions, complete: boolean, updatedAt: number, accountId?: string) {
       if (!accountId) return
       try {
@@ -98,11 +144,11 @@ export function createHistory(path: string) {
         const historyDb = db
         const save = saveSession
         historyDb.transaction(() => {
-          if (complete)
-            historyDb.run("UPDATE session_history SET active = 0 WHERE account_id = ?", [accountId])
           for (const session of sessions) {
             const created =
-              session.createdAt && Number.isFinite(Date.parse(session.createdAt))
+              !session.estimated &&
+              session.createdAt &&
+              Number.isFinite(Date.parse(session.createdAt))
                 ? new Date(session.createdAt).toISOString()
                 : null
             save.run(
@@ -111,7 +157,7 @@ export function createHistory(path: string) {
               session.name,
               session.hardware,
               created,
-              created ? (session.estimated ? "estimated" : "actual") : null,
+              created ? "actual" : null,
               observed,
               observed,
               complete ? 1 : -1,
@@ -122,17 +168,52 @@ export function createHistory(path: string) {
         console.error("Unable to save session history.")
       }
     },
-    query(accountId: string) {
-      if (!accountId || !db) return { balances: [], sessions: [] }
+    query(accountId: string, range: HistoryRange = {}) {
+      const normalize = (value: string | undefined) => {
+        if (value === undefined) return undefined
+        if (
+          typeof value !== "string" ||
+          !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
+          !Number.isFinite(Date.parse(value))
+        )
+          throw new Error("Invalid history range")
+        return new Date(value).toISOString()
+      }
+      const start = normalize(range.start)
+      const end = normalize(range.end)
+      if (start && end && start > end) throw new Error("Invalid history range")
+      if (!accountId || !db) return { balances: [], samples: [], sessions: [] }
       return {
         balances: db
           .query(
-            "SELECT collected_at, balance FROM balance_history WHERE account_id = ? ORDER BY rowid",
+            "SELECT collected_at, balance FROM balance_history WHERE account_id = ? AND (? IS NULL OR collected_at >= ?) AND (? IS NULL OR collected_at <= ?) ORDER BY collected_at, rowid",
           )
-          .all(accountId),
+          .all(accountId, start ?? null, start ?? null, end ?? null, end ?? null) as {
+          collected_at: string
+          balance: number
+        }[],
+        samples: db
+          .query(`SELECT collected_at, balance, rate, balance_valid, rate_valid, balance_error, rate_error
+          FROM metric_samples WHERE account_id = ? AND (? IS NULL OR collected_at >= ?) AND (? IS NULL OR collected_at <= ?)
+          ORDER BY collected_at, rowid`)
+          .all(accountId, start ?? null, start ?? null, end ?? null, end ?? null) as {
+          collected_at: string
+          balance: number | null
+          rate: number | null
+          balance_valid: number
+          rate_valid: number
+          balance_error: string | null
+          rate_error: string | null
+        }[],
         sessions: db
           .query(
-            "SELECT endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active, ended_at FROM session_history WHERE account_id = ? ORDER BY endpoint",
+            `SELECT endpoint, name, hardware,
+              CASE WHEN created_at_source = 'actual' THEN created_at END AS created_at,
+              CASE WHEN created_at_source = 'actual' THEN created_at_source END AS created_at_source,
+              first_observed_at, last_observed_at,
+              CASE WHEN active = 0 THEN -1 ELSE active END AS active,
+              NULL AS ended_at
+             FROM session_history WHERE account_id = ? ORDER BY endpoint`,
           )
           .all(accountId),
       }

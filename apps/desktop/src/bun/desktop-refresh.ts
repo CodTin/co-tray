@@ -1,6 +1,7 @@
-import type { DesktopRPC } from "../rpc"
+import type { BalanceStatus, DesktopRPC } from "../rpc"
 import type { createColabData } from "./colab-data"
-import { createHistory } from "./history"
+import { createHistory, type HistoryRange } from "./history"
+import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
 function identityError(error: unknown) {
@@ -14,6 +15,7 @@ function identityError(error: unknown) {
 export function createDesktopRefresh(
   data: Pick<ReturnType<typeof createColabData>, "balance" | "sessions"> & {
     identity: () => Promise<{ id: string; email: string }>
+    trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
   },
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
@@ -23,7 +25,8 @@ export function createDesktopRefresh(
   let generation = 0
   let closed = false
   let paused = initiallyPaused
-  let lastBalance: { balance: number; updatedAt: string } | undefined
+  let verifiedAccountId: string | undefined
+  let lastBalance: BalanceStatus | undefined
   let lastSessions:
     | {
         sessions: NonNullable<Awaited<ReturnType<typeof data.sessions>>["sessions"]>
@@ -33,6 +36,7 @@ export function createDesktopRefresh(
   async function verifiedIdentity(current: number) {
     try {
       const account = await data.identity()
+      if (current === generation) verifiedAccountId = account.id
       return current === generation ? { account } : { error: "Signed out." }
     } catch (error) {
       return { error: current === generation ? identityError(error) : "Signed out." }
@@ -42,19 +46,51 @@ export function createDesktopRefresh(
     async () => {
       const current = generation
       const identity = await verifiedIdentity(current)
-      if (!identity.account) return { error: identity.error }
+      if (!identity.account) {
+        const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
+        const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
+        if (current === generation && accountId)
+          history.recordSample(
+            undefined,
+            undefined,
+            new Date().toISOString(),
+            accountId,
+            identity.error,
+          )
+        return { error: identity.error }
+      }
       const result = await data.balance()
       if (current !== generation) return { error: "Signed out." }
-      if (
-        "balance" in result &&
-        typeof result.balance === "number" &&
-        Number.isFinite(result.balance)
-      ) {
-        lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
-        history.recordBalance(lastBalance.balance, lastBalance.updatedAt, identity.account.id)
-        return lastBalance
-      }
-      return { ...lastBalance, error: "error" in result ? result.error : "Unable to read balance." }
+      const now = new Date().toISOString()
+      const previous = lastBalance ?? {}
+      const error = "error" in result ? result.error : undefined
+      const balance = finiteMetric("balance" in result ? result.balance : undefined)
+      const rate = finiteMetric("rate" in result ? result.rate : undefined)
+      const count = assignmentCount(
+        "assignmentsCount" in result ? result.assignmentsCount : undefined,
+      )
+      if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
+      history.recordSample(balance, rate, now, identity.account.id, error)
+      const next: BalanceStatus = { ...previous }
+      delete next.error
+      if (error) next.error = error
+      if (balance !== undefined) {
+        next.balance = balance
+        next.updatedAt = now
+        delete next.balanceError
+      } else next.balanceError = error ?? "Balance unavailable."
+      if (rate !== undefined) {
+        next.rate = rate
+        next.rateUpdatedAt = now
+        delete next.rateError
+      } else next.rateError = error ?? "CU rate unavailable."
+      if (count !== undefined) {
+        next.assignmentsCount = count
+        next.assignmentsUpdatedAt = now
+        delete next.assignmentsError
+      } else next.assignmentsError = error ?? "Assignment count unavailable."
+      lastBalance = next
+      return lastBalance
     },
     async () => {
       const current = generation
@@ -77,18 +113,25 @@ export function createDesktopRefresh(
     onUpdate,
     () => {
       generation++
+      verifiedAccountId = undefined
       lastBalance = undefined
       lastSessions = undefined
     },
   )
   return {
     ...scheduler,
-    async queryHistory() {
+    async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      const account = await data.identity()
+      let account: { id: string; email: string } | undefined
+      try {
+        account = await data.identity()
+      } catch (error) {
+        account = await data.trustedIdentity?.()
+        if (!account) throw error
+      }
       if (closed || current !== generation) throw new Error("History request cancelled")
-      return history.query(account.id)
+      return history.query(account.id, range)
     },
     refresh: (manual = false) =>
       closed

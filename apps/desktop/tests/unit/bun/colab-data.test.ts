@@ -110,3 +110,40 @@ test("bounds token acquisition and stops subsequent requests", async () => {
   expect(await api.balance()).toEqual({ error: "Unable to read balance." })
   expect(fetchMock).not.toHaveBeenCalled()
 })
+
+test("reads all reported account metrics, including zero", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ currentBalance: 0, consumptionRateHourly: 0, assignmentsCount: 0 }),
+    ),
+  )
+  expect(await createColabData(async () => "token").balance()).toEqual({
+    balance: 0,
+    rate: 0,
+    assignmentsCount: 0,
+  })
+})
+
+test("validates metrics independently when balance or count is invalid", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ currentBalance: null, consumptionRateHourly: 2.5, assignmentsCount: -1 }),
+    ),
+  )
+  expect(await createColabData(async () => "token").balance()).toEqual({ rate: 2.5 })
+})
+
+test.each([-1, 1.5, "2", null, 9007199254740992])(
+  "rejects invalid assignment count %s without discarding other fields",
+  async (assignmentsCount) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ currentBalance: 4, consumptionRateHourly: 3, assignmentsCount }),
+      ),
+    )
+    expect(await createColabData(async () => "token").balance()).toEqual({ balance: 4, rate: 3 })
+  },
+)

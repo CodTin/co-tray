@@ -196,7 +196,7 @@ test("Dense counts only GPU sessions and sorts without moving unknown uptimes ah
   vi.resetModules()
   await import("../../../src/renderer/main")
   await screen.findByRole("table")
-  expect(screen.getByText("GPUs").textContent).toBe("GPUs1")
+  expect(screen.getByText("Active").textContent).toBe("Active—")
   const names = () =>
     screen
       .getAllByRole("row")
@@ -321,4 +321,40 @@ test("a late refresh from the old account cannot replace switched account data",
   finishOld({ balance: { balance: 10 }, sessions: { sessions: [] } })
   await waitFor(() => expect(screen.getByText("20.00 CU")).toBeTruthy())
   expect(screen.queryByText("10.00 CU")).toBeNull()
+})
+
+test("panel shows reported rate and assignments independently of session rows", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: {
+      balance: 0,
+      rate: 0,
+      assignmentsCount: 0,
+      updatedAt: "2026-01-01T12:00:00Z",
+      rateUpdatedAt: "2026-01-01T12:00:00Z",
+      assignmentsUpdatedAt: "2026-01-01T12:00:00Z",
+    },
+    sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  await screen.findByText("0.00 CU")
+  expect(screen.getByText("CU rate").textContent).toContain("0.00 CU/h")
+  expect(screen.getByText("Active").textContent).toContain("0")
+  expect(screen.getAllByText(/Last updated/)).toHaveLength(3)
+})
+
+test("panel marks missing or stale metrics without replacing them with session counts", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { balance: 4, rate: 1.5, rateError: "Unavailable", assignmentsError: "Unavailable" },
+    sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  await screen.findByText("4.00 CU")
+  expect(screen.getByText("CU rate").textContent).toContain("1.50 CU/hStale")
+  expect(screen.getByText("Active").textContent).toContain("—Unavailable")
 })

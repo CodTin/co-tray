@@ -6,7 +6,18 @@ export type Session = {
   estimated?: boolean
 }
 
-type BalanceStatus = { balance?: number; updatedAt?: string; error?: string }
+export type BalanceStatus = {
+  balance?: number
+  updatedAt?: string
+  error?: string
+  balanceError?: string
+  rate?: number
+  rateUpdatedAt?: string
+  rateError?: string
+  assignmentsCount?: number
+  assignmentsUpdatedAt?: string
+  assignmentsError?: string
+}
 
 type SessionResult = { sessions: Session[]; updatedAt?: number; error?: string } | { error: string }
 
@@ -16,7 +27,22 @@ export type DesktopRPC = {
       oauthClientId: { params: undefined; response: string }
       oauthConfigured: { params: undefined; response: boolean }
       oauthIdentity: { params: undefined; response: { id: string; email: string } | null }
-      history: { params: undefined; response: { balances: unknown[]; sessions: unknown[] } }
+      history: {
+        params: { start?: string; end?: string } | undefined
+        response: {
+          balances: { collected_at: string; balance: number }[]
+          samples: {
+            collected_at: string
+            balance: number | null
+            rate: number | null
+            balance_valid: number
+            rate_valid: number
+            balance_error: string | null
+            rate_error: string | null
+          }[]
+          sessions: unknown[]
+        }
+      }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string } }
       switchAccount: { params: undefined; response: { error?: string } }
@@ -40,6 +66,7 @@ export type DesktopRPC = {
   webview: {
     requests: {}
     messages: {
+      accountReset: undefined
       refreshed: {
         balance?: BalanceStatus
         sessions?: SessionResult

@@ -1,3 +1,4 @@
+import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
 type Assignment = { endpoint: string; accelerator: string; variant: number }
@@ -60,10 +61,19 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     stop: () => shutdown.abort(),
     async balance() {
       try {
-        const body = (await query("ccu-info")) as { currentBalance?: unknown }
-        if (typeof body.currentBalance !== "number" || !Number.isFinite(body.currentBalance))
-          throw new Error("Invalid Colab response")
-        return { balance: body.currentBalance }
+        const body = (await query("ccu-info")) as {
+          currentBalance?: unknown
+          consumptionRateHourly?: unknown
+          assignmentsCount?: unknown
+        } | null
+        const balance = finiteMetric(body?.currentBalance)
+        const rate = finiteMetric(body?.consumptionRateHourly)
+        const count = assignmentCount(body?.assignmentsCount)
+        return {
+          ...(balance !== undefined ? { balance } : {}),
+          ...(rate !== undefined ? { rate } : {}),
+          ...(count !== undefined ? { assignmentsCount: count } : {}),
+        }
       } catch (error) {
         return { error: failure(error, "balance") }
       }

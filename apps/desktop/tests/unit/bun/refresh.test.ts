@@ -47,27 +47,21 @@ test("repeated manual refresh shares the in-flight request", async () => {
   expect(balance).toHaveBeenCalledTimes(1)
 })
 
-test("publishes partial results and preserves overlapping manual retry", async () => {
+test("manual and automatic refreshes share an in-flight request", async () => {
   let release!: (value: number) => void
-  const balance = vi
-    .fn()
-    .mockImplementationOnce(
-      () =>
-        new Promise<number>((resolve) => {
-          release = resolve
-        }),
-    )
-    .mockResolvedValue(2)
-  const updates = vi.fn()
-  const scheduler = createRefresh(balance, async () => ["ready"], updates)
-  const first = scheduler.refresh()
-  const retry = scheduler.refresh(true)
-  await Promise.resolve()
-  expect(updates).toHaveBeenCalledWith({ sessions: ["ready"] })
+  const balance = vi.fn(
+    () =>
+      new Promise<number>((resolve) => {
+        release = resolve
+      }),
+  )
+  const scheduler = createRefresh(balance, async () => [])
+  const automatic = scheduler.refresh()
+  const manual = scheduler.refresh(true)
+  expect(manual).toBe(automatic)
   release(1)
-  await first
-  await retry
-  expect(balance).toHaveBeenLastCalledWith(true)
+  await Promise.all([automatic, manual])
+  expect(balance).toHaveBeenCalledOnce()
 })
 
 test("invalidating clears cached state and ignores old results", async () => {

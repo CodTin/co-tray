@@ -5,8 +5,8 @@ type LoginOptions = {
   clientId: string
   clientSecret?: string | undefined
   open: (url: string) => Promise<void>
-  request: (params: URLSearchParams) => Promise<{ refresh_token?: string }>
-  save: (token: string, signal: AbortSignal) => Promise<void>
+  request: (params: URLSearchParams) => Promise<{ refresh_token?: string; access_token?: string }>
+  save: (token: string, signal: AbortSignal, accessToken: string | undefined) => Promise<void>
   signal?: AbortSignal
   timeoutMs?: number
 }
@@ -62,7 +62,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
     scope:
       "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,
@@ -102,7 +102,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
         )
         if (!active || options.signal?.aborted) throw new Error("OAuth login cancelled")
         if (!token.refresh_token) throw new Error("OAuth response missing refresh token")
-        await options.save(token.refresh_token, loginAbort.signal)
+        await options.save(token.refresh_token, loginAbort.signal, token.access_token)
       }),
     ])
   } finally {

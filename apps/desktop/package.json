@@ -8,7 +8,7 @@
     "build:release": "node scripts/build-release.mjs",
     "dev": "electrobun sync && node scripts/dev.mjs",
     "dev:watch": "electrobun sync && node scripts/dev.mjs --watch",
-    "test:history": "bun test ./tests/history.test.ts",
+    "test:history": "bun test ./tests/history.test.ts ./tests/identity.test.ts",
     "test:startup": "electrobun sync && electrobun build && node scripts/smoke.mjs"
   },
   "dependencies": {

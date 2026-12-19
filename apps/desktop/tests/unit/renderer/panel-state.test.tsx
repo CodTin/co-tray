@@ -16,6 +16,10 @@ function deferred<T>() {
 function setup(
   refreshPanel: () => Promise<Snapshot>,
   signedIn: () => Promise<boolean> = async () => true,
+  identity: () => Promise<{ id: string; email: string } | null> = async () => ({
+    id: "user",
+    email: "user@example.com",
+  }),
 ) {
   let update: ((value: Update) => void) | undefined
   const rpc = {
@@ -24,6 +28,7 @@ function setup(
       oauthClientId: async () => "client",
       oauthConfigured: async () => true,
       oauthSignedIn: signedIn,
+      oauthIdentity: identity,
       signIn: async () => ({}),
       signOut: async () => {},
     },
@@ -35,6 +40,63 @@ function setup(
   return { ...hook, push: (value: Update) => update?.(value) }
 }
 afterEach(cleanup)
+
+test("a successful refresh retries a temporarily unavailable identity", async () => {
+  const identity = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue({ id: "user", email: "user@example.com" })
+  const view = setup(
+    () => new Promise(() => {}),
+    async () => true,
+    identity,
+  )
+  await waitFor(() => expect(identity).toHaveBeenCalledTimes(1))
+  act(() => view.push({ balance: { balance: 8 } }))
+  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+})
+
+test("a late identity cannot restore the signed-out account", async () => {
+  const pending = deferred<{ id: string; email: string } | null>()
+  const view = setup(
+    () => new Promise(() => {}),
+    async () => true,
+    () => pending.promise,
+  )
+  await waitFor(() => expect(view.result.current.signedIn).toBe(true))
+  act(() => view.result.current.signOut())
+  await act(async () => pending.resolve({ id: "old", email: "old@example.com" }))
+  expect(view.result.current.identity).toBeNull()
+})
+
+test("a late Keychain error cannot override a successful refresh", async () => {
+  let reject!: (error: Error) => void
+  const auth = new Promise<boolean>((_resolve, fail) => {
+    reject = fail
+  })
+  const view = setup(
+    () => new Promise(() => {}),
+    () => auth,
+  )
+  act(() => view.push({ balance: { balance: 8 } }))
+  await act(async () => reject(new Error("Keychain unavailable")))
+  expect(view.result.current.signedIn).toBe(true)
+  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+})
+
+test("a successful refresh recovers after a Keychain error", async () => {
+  const view = setup(
+    () => new Promise(() => {}),
+    async () => {
+      throw new Error("Keychain unavailable")
+    },
+  )
+  await waitFor(() => expect(view.result.current.authError).toBe("Unable to access Keychain."))
+  act(() => view.push({ balance: { balance: 8 } }))
+  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+  expect(view.result.current.signedIn).toBe(true)
+  expect(view.result.current.authError).toBe("")
+})
 
 test("partial push updates each value before the full response arrives", async () => {
   const pending = deferred<Snapshot>()
@@ -86,4 +148,17 @@ test("sign-out ignores late initial auth, refresh, and prior push", async () => 
   })
   expect(view.result.current.signedIn).toBe(false)
   expect(view.result.current.balance).toBeNull()
+})
+
+test("sign-out notification clears visible account data", async () => {
+  const view = setup(async () => ({
+    balance: { balance: 8 },
+    sessions: { sessions: [{ name: "one", endpoint: "one", hardware: "CPU" }] },
+  }))
+  await waitFor(() => expect(view.result.current.sessions.list?.sessions).toHaveLength(1))
+  act(() => view.push({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } }))
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.balance).toBeNull()
+  expect(view.result.current.sessions.list).toBeNull()
+  expect(view.result.current.identity).toBeNull()
 })

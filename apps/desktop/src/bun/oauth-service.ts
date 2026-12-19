@@ -3,6 +3,31 @@ import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
 import { requestOAuthToken } from "./oauth-token"
 
+type Identity = { id: string; email: string }
+
+async function getIdentity(token: string, signal: AbortSignal): Promise<Identity> {
+  const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  })
+  if (!response.ok) throw new Error("Unable to verify Google identity")
+  const value: unknown = await response.json()
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("sub" in value) ||
+    typeof value.sub !== "string" ||
+    !value.sub ||
+    !("email" in value) ||
+    typeof value.email !== "string" ||
+    !value.email ||
+    !("email_verified" in value) ||
+    value.email_verified !== true
+  )
+    throw new Error("Unable to verify Google identity")
+  return { id: value.sub, email: value.email }
+}
+
 type Store = {
   load: () => Promise<string | undefined>
   save: (token: string) => Promise<void>
@@ -16,12 +41,51 @@ export function createOAuthService(
 ) {
   let clientId = initialClientId
   let clientSecret: string | undefined
+  let secretLoader: (() => Promise<string | undefined>) | undefined
+  let secretPending: Promise<void> | undefined
+  let secretGeneration = 0
   let changing = false
   let signingIn = false
+  let candidateCommitted = false
   let loginAbort: AbortController | undefined
   let writes = Promise.resolve()
   let generation = 0
   let closed = false
+  function invalidateSecretRead() {
+    secretGeneration++
+    secretPending = undefined
+  }
+  async function ensureClientSecret(current: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!secretLoader) return
+    const load = secretLoader
+    if (!secretPending) {
+      const secretCurrent = secretGeneration
+      const operation = (async () => {
+        const value = await load()
+        if (
+          closed ||
+          current !== generation ||
+          secretCurrent !== secretGeneration ||
+          secretLoader !== load
+        )
+          throw new Error("Service unavailable")
+        clientSecret = value
+        secretLoader = undefined
+      })().finally(() => {
+        if (secretPending === operation) secretPending = undefined
+      })
+      secretPending = operation
+    }
+    const pending = secretPending
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+      pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+      if (signal.aborted) abort()
+    })
+    if (closed || current !== generation || signal.aborted) throw new Error("Service unavailable")
+  }
   function makeSession() {
     const current = generation
     const shutdown = new AbortController()
@@ -33,7 +97,7 @@ export function createOAuthService(
       load: store.load,
       save: (token: string) => {
         const write = writes.then(async () => {
-          if (current !== generation || shutdown.signal.aborted)
+          if (current !== generation || shutdown.signal.aborted || candidateCommitted)
             throw new Error("Sign in cancelled")
           await store.save(token)
         })
@@ -41,15 +105,32 @@ export function createOAuthService(
         return write
       },
       signal: shutdown.signal,
-      request: (params: URLSearchParams) => requestOAuthToken(params, undefined, shutdown.signal),
+      request: async (params: URLSearchParams) => {
+        await ensureClientSecret(current, shutdown.signal)
+        if (clientSecret && !params.has("client_secret")) params.set("client_secret", clientSecret)
+        return requestOAuthToken(params, undefined, shutdown.signal)
+      },
     }
     const credentials = createOAuth(options)
     const data = createColabData(() => credentials.token())
-    return { shutdown, options, data }
+    let identity: Promise<Identity> | undefined
+    const getCurrentIdentity = () => {
+      identity ??= credentials
+        .token()
+        .then((token) => getIdentity(token, shutdown.signal))
+        .catch((error) => {
+          identity = undefined
+          throw error
+        })
+      return identity
+    }
+    return { shutdown, options, data, identity: getCurrentIdentity }
   }
   let session = makeSession()
   const invalidate = () => {
     generation++
+    invalidateSecretRead()
+    secretLoader = undefined
     session.shutdown.abort()
     session.data.stop()
   }
@@ -68,42 +149,87 @@ export function createOAuthService(
       if (!closed && current === generation) session = makeSession()
     },
     setClientSecret: (value: string | undefined) => {
+      invalidateSecretRead()
+      secretLoader = undefined
       clientSecret = value
     },
-    cancelSignIn: () => loginAbort?.abort(),
+    hasClientSecret: () => Boolean(clientSecret),
+    retryClientSecret: (load: () => Promise<string | undefined>) => {
+      invalidateSecretRead()
+      secretLoader = load
+    },
+    cancelSignIn: () => {
+      if (loginAbort) {
+        invalidateSecretRead()
+        loginAbort.abort()
+      }
+    },
     signIn: async () => {
       if (closed || changing || signingIn) throw new Error("Service unavailable")
       signingIn = true
       loginAbort = new AbortController()
+      const current = generation
+      let previousToken: string | undefined
       try {
-        const current = generation
+        const loginSignal = AbortSignal.any([session.shutdown.signal, loginAbort.signal])
+        await ensureClientSecret(current, loginSignal)
         await oauthLogin({
           ...session.options,
           open,
-          save: (token, signal) => {
+          save: async (token, signal, accessToken) => {
+            if (!accessToken) throw new Error("Unable to verify Google identity")
+            const candidate = await getIdentity(accessToken, signal)
+            const restored = await requestOAuthToken(
+              new URLSearchParams({
+                client_id: clientId,
+                ...(clientSecret ? { client_secret: clientSecret } : {}),
+                grant_type: "refresh_token",
+                refresh_token: token,
+              }),
+              undefined,
+              signal,
+            )
+            const restoredIdentity = await getIdentity(restored.access_token, signal)
+            if (candidate.id !== restoredIdentity.id)
+              throw new Error("Unable to verify Google identity")
             const write = writes.then(async () => {
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
               const previous = await store.load()
+              previousToken = previous
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
-              await store.save(token)
+              await store.save(restored.refresh_token ?? token)
               if (signal.aborted || current !== generation) {
                 if (previous) await store.save(previous)
                 else await store.delete()
                 throw new Error("Sign in cancelled")
               }
+              candidateCommitted = true
             })
             writes = write.catch(() => {})
             return write
           },
-          signal: AbortSignal.any([session.shutdown.signal, loginAbort.signal]),
+          signal: loginSignal,
         })
         if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()
         session = makeSession()
       } finally {
-        await writes
-        signingIn = false
-        loginAbort = undefined
+        try {
+          await writes
+          if (candidateCommitted && current === generation) {
+            const rollback = writes.then(async () => {
+              if (current !== generation) return
+              if (previousToken) await store.save(previousToken)
+              else await store.delete()
+            })
+            writes = rollback.catch(() => {})
+            await rollback
+          }
+        } finally {
+          candidateCommitted = false
+          signingIn = false
+          loginAbort = undefined
+        }
       }
     },
     async changeClientId(next: string) {
@@ -121,6 +247,12 @@ export function createOAuthService(
       } finally {
         changing = false
       }
+    },
+    identity: async () => {
+      const current = generation
+      const identity = await session.identity()
+      if (current !== generation || closed) throw new Error("Service unavailable")
+      return identity
     },
     balance: () =>
       changing ? Promise.resolve({ error: "Service unavailable" }) : session.data.balance(),

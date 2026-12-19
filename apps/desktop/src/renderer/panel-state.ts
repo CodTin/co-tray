@@ -17,7 +17,37 @@ export function usePanelState(
   const [refreshing, setRefreshing] = useState(true)
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
+  const verifiedByRefresh = useRef(false)
+  const keychainFailed = useRef(false)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [identityVersion, setIdentityVersion] = useState(0)
+  const [identity, setIdentity] = useState<{ id: string; email: string } | null>(null)
+  const identityRef = useRef(identity)
+  const identityPending = useRef(false)
+  useEffect(() => {
+    identityRef.current = identity
+  }, [identity])
+  useEffect(() => {
+    let active = true
+    const current = generation.current
+    setIdentity(null)
+    if (signedIn) {
+      identityPending.current = true
+      void rpc.request
+        .oauthIdentity()
+        .then((value) => {
+          if (active && current === generation.current) setIdentity(value)
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) identityPending.current = false
+        })
+    }
+    return () => {
+      active = false
+      identityPending.current = false
+    }
+  }, [signedIn, identityVersion, rpc.request])
   const [signingIn, setSigningIn] = useState(false)
   const [authError, setAuthError] = useState("")
   useEffect(() => {
@@ -28,8 +58,9 @@ export function usePanelState(
       },
       () => {
         if (current === generation.current) {
-          setSignedIn(false)
-          setAuthError("Unable to access Keychain.")
+          keychainFailed.current = true
+          setSignedIn(verifiedByRefresh.current)
+          if (!verifiedByRefresh.current) setAuthError("Unable to access Keychain.")
         }
       },
     )
@@ -51,12 +82,34 @@ export function usePanelState(
       sessions: list,
     }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
       if (!active || current !== generation.current) return
+      if (result?.error === "Signed out." || list?.error === "Signed out.") {
+        generation.current++
+        setSignedIn(false)
+        setIdentity(null)
+        setBalance(null)
+        setSessions({ list: null, updatedAt: null, error: null })
+        setSessionsLoaded(false)
+        return
+      }
       const authFailure = [result?.error, list?.error].find((error) =>
         error?.startsWith("Sign in "),
       )
       if (authFailure) {
         setSignedIn(false)
         setAuthError(authFailure)
+      }
+      if (
+        !authFailure &&
+        ((result && "balance" in result && !result.error) ||
+          (list && "sessions" in list && !list.error))
+      ) {
+        verifiedByRefresh.current = true
+        if (keychainFailed.current) {
+          setSignedIn(true)
+          setAuthError("")
+        }
+        if (!identityRef.current && !identityPending.current)
+          setIdentityVersion((value) => value + 1)
       }
       if (result) setBalance(result)
       if (!list) return
@@ -98,27 +151,33 @@ export function usePanelState(
     window.addEventListener("keydown", close)
     return () => window.removeEventListener("keydown", close)
   }, [accountOpen])
-  function signIn() {
+  function signIn(switching = false) {
     const current = ++generation.current
     setSigningIn(true)
     setBalance(null)
     setSessions({ list: null, updatedAt: null, error: null })
     setSessionsLoaded(false)
     setAuthError("")
-    void rpc.request
-      .signIn(undefined, { maxRequestTime: Infinity })
+    const request = switching ? rpc.request.switchAccount : rpc.request.signIn
+    void request(undefined, { maxRequestTime: Infinity })
       .then((result) => {
         if (current !== generation.current) return
-        if (result?.error) setAuthError(result.error)
-        else {
+        if (result?.error) {
+          setAuthError(result.error)
+          if (switching) refresh()
+        } else {
+          setIdentity(null)
+          setIdentityVersion((value) => value + 1)
           setSignedIn(true)
           setAccountOpen(false)
           refresh()
         }
       })
       .catch(() => {
-        if (current === generation.current)
+        if (current === generation.current) {
           setAuthError("Unable to sign in. Check your OAuth client configuration.")
+          if (switching) refresh()
+        }
       })
       .finally(() => {
         if (current === generation.current) {
@@ -131,7 +190,10 @@ export function usePanelState(
     setAuthError("")
     void rpc.request
       .cancelSignIn()
-      .then(() => setSigningIn(false))
+      .then(() => {
+        setSigningIn(false)
+        if (signedIn) refresh()
+      })
       .catch(() => {
         setSigningIn(false)
         setAuthError("Unable to cancel sign-in. Try again.")
@@ -140,6 +202,7 @@ export function usePanelState(
   function signOut() {
     generation.current++
     setSigningIn(false)
+    setIdentity(null)
     setBalance(null)
     setSessions({ list: null, updatedAt: null, error: null })
     setSessionsLoaded(false)
@@ -155,6 +218,7 @@ export function usePanelState(
   return {
     balance,
     accountOpen,
+    identity,
     setAccountOpen,
     refreshing,
     signedIn,
@@ -163,7 +227,8 @@ export function usePanelState(
     sessions,
     sessionsLoaded,
     refresh,
-    signIn,
+    signIn: () => signIn(),
+    switchAccount: () => signIn(true),
     cancelSignIn,
     signOut,
   }

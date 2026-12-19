@@ -7,7 +7,9 @@ const { requests } = vi.hoisted(() => ({
     oauthClientId: vi.fn().mockResolvedValue(""),
     oauthConfigured: vi.fn().mockResolvedValue(false),
     oauthSignedIn: vi.fn().mockResolvedValue(false),
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
     signIn: vi.fn().mockResolvedValue(undefined),
+    switchAccount: vi.fn().mockResolvedValue({}),
     signOut: vi.fn().mockResolvedValue(undefined),
     cancelSignIn: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue("test"),
@@ -150,6 +152,7 @@ test("restores sign-in controls from stored credentials and allows signing out",
   vi.resetModules()
   await import("../../../src/renderer/main")
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  expect(await screen.findByText("user@example.com")).toBeTruthy()
   fireEvent.click(await screen.findByRole("button", { name: "Sign out" }))
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
@@ -256,4 +259,66 @@ test("missing permissions offers an explanation and sign-in retry", async () => 
   await import("../../../src/renderer/main")
   expect(await screen.findByText(/Colab and email permissions/)).toBeTruthy()
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+})
+
+test("switching accounts replaces the displayed identity and data", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.oauthIdentity
+    .mockResolvedValueOnce({ id: "a", email: "a@example.com" })
+    .mockResolvedValueOnce({ id: "b", email: "b@example.com" })
+  requests.refreshPanel
+    .mockResolvedValueOnce({ balance: { balance: 10 }, sessions: { sessions: [] } })
+    .mockResolvedValue({ balance: { balance: 20 }, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  await screen.findByText("a@example.com")
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
+  await screen.findByText("20.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Account" }))
+  expect(await screen.findByText("b@example.com")).toBeTruthy()
+  expect(screen.queryByText("a@example.com")).toBeNull()
+})
+
+test("failed account switch keeps the original identity and allows refresh", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.oauthIdentity.mockResolvedValueOnce({ id: "a", email: "a@example.com" })
+  requests.switchAccount.mockResolvedValueOnce({ error: "Unable to verify Google identity." })
+  requests.refreshPanel.mockResolvedValue({ balance: { balance: 10 }, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  await screen.findByText("a@example.com")
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
+  await screen.findByText("Unable to verify Google identity.")
+  expect(screen.getByText("a@example.com")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: /Back/ }))
+  expect(await screen.findByText("10.00 CU")).toBeTruthy()
+})
+
+test("a late refresh from the old account cannot replace switched account data", async () => {
+  let finishOld!: (value: object) => void
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.oauthIdentity.mockResolvedValue({ id: "b", email: "b@example.com" })
+  requests.switchAccount.mockResolvedValueOnce({})
+  requests.refreshPanel
+    .mockReset()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = resolve
+        }),
+    )
+    .mockResolvedValue({ balance: { balance: 20 }, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
+  await screen.findByText("20.00 CU")
+  finishOld({ balance: { balance: 10 }, sessions: { sessions: [] } })
+  await waitFor(() => expect(screen.getByText("20.00 CU")).toBeTruthy())
+  expect(screen.queryByText("10.00 CU")).toBeNull()
 })

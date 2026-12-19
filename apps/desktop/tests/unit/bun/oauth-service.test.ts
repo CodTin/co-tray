@@ -14,6 +14,8 @@ test.each([
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       if (!url.includes("oauth2.googleapis.com")) return Response.json({ currentBalance: 7 })
       const params = init?.body as URLSearchParams
       if (params.get("grant_type") === "refresh_token")
@@ -74,6 +76,8 @@ test("sign-in recovers after a refresh token is revoked", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       if (!url.includes("oauth2.googleapis.com")) return Response.json({ currentBalance: 9 })
       const params = init?.body as URLSearchParams
       if (params.get("refresh_token") === "revoked")
@@ -251,6 +255,8 @@ test("signing in again replaces the cached access token", async () => {
           }),
         )
       }
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       seen.push(new Headers(init?.headers).get("Authorization") ?? "")
       return new Response(JSON.stringify({ currentBalance: 1 }))
     }),
@@ -336,14 +342,16 @@ test("cancelling during credential storage restores the previous login", async (
   })
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () =>
-      Response.json({
-        access_token: "access",
-        expires_in: 3600,
-        refresh_token: "new",
-        scope:
-          "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
-      }),
+    vi.fn(async (url: string) =>
+      url.includes("openidconnect.googleapis.com")
+        ? Response.json({ sub: "user", email: "user@example.com", email_verified: true })
+        : Response.json({
+            access_token: "access",
+            expires_in: 3600,
+            refresh_token: "new",
+            scope:
+              "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+          }),
     ),
   )
   const service = createOAuthService(
@@ -382,4 +390,145 @@ test("cancelling during credential storage restores the previous login", async (
   release()
   await result
   expect(saved).toBe("old")
+})
+
+test("switch rejects credentials whose restored identity differs from the candidate", async () => {
+  let saved = "old-refresh"
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("oauth2.googleapis.com")) {
+        const params = init?.body as URLSearchParams
+        return Response.json({
+          access_token:
+            params.get("grant_type") === "authorization_code" ? "candidate" : "old-access",
+          expires_in: 3600,
+          refresh_token:
+            params.get("grant_type") === "authorization_code" ? "new-refresh" : undefined,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      }
+      if (url.includes("openidconnect.googleapis.com")) {
+        const token = new Headers(init?.headers).get("Authorization")
+        return Response.json({
+          sub: token === "Bearer candidate" ? "b" : "a",
+          email: "user@example.com",
+          email_verified: true,
+        })
+      }
+      return Response.json({ currentBalance: 10 })
+    }),
+  )
+  const service = createOAuthService(
+    "client",
+    {
+      load: async () => saved,
+      save: async (token) => {
+        saved = token
+      },
+      delete: async () => {
+        saved = ""
+      },
+    },
+    async (url) => {
+      const { get } = await import("node:http")
+      const auth = new URL(url)
+      const callback = new URL(auth.searchParams.get("redirect_uri")!)
+      callback.searchParams.set("state", auth.searchParams.get("state")!)
+      callback.searchParams.set("code", "code")
+      await new Promise<void>((resolve, reject) =>
+        get(callback, (response) => {
+          response.resume()
+          response.on("end", resolve)
+        }).on("error", reject),
+      )
+    },
+  )
+  await expect(service.signIn()).rejects.toThrow("Unable to verify Google identity")
+  expect(await service.identity()).toEqual({ id: "a", email: "user@example.com" })
+  expect(await service.balance()).toEqual({ balance: 10 })
+  expect(saved).toBe("old-refresh")
+  service.stop()
+})
+
+test("switch keeps the old account after identity or storage failure and restores the new account after restart", async () => {
+  let saved = "a-refresh"
+  let failIdentity = true
+  let failSave = false
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("oauth2.googleapis.com")) {
+        const params = init?.body as URLSearchParams
+        const account =
+          params.get("grant_type") === "authorization_code" ||
+          params.get("refresh_token") === "b-refresh"
+            ? "b"
+            : "a"
+        return Response.json({
+          access_token: account,
+          expires_in: 3600,
+          ...(params.get("grant_type") === "authorization_code"
+            ? { refresh_token: "b-refresh" }
+            : {}),
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      }
+      if (url.includes("openidconnect.googleapis.com")) {
+        const account = new Headers(init?.headers).get("Authorization") === "Bearer b" ? "b" : "a"
+        if (account === "b" && failIdentity) return new Response("unavailable", { status: 503 })
+        return Response.json({
+          sub: account,
+          email: `${account}@example.com`,
+          email_verified: true,
+        })
+      }
+      return Response.json({
+        currentBalance: new Headers(init?.headers).get("Authorization") === "Bearer b" ? 20 : 10,
+      })
+    }),
+  )
+  const store = {
+    load: async () => saved,
+    save: async (token: string) => {
+      if (failSave) throw new Error("Unable to save token in Keychain")
+      saved = token
+    },
+    delete: async () => {
+      saved = ""
+    },
+  }
+  const open = async (url: string) => {
+    const { get } = await import("node:http")
+    const auth = new URL(url)
+    expect(auth.searchParams.get("prompt")).toContain("select_account")
+    const callback = new URL(auth.searchParams.get("redirect_uri")!)
+    callback.searchParams.set("state", auth.searchParams.get("state")!)
+    callback.searchParams.set("code", "code")
+    await new Promise<void>((resolve, reject) =>
+      get(callback, (response) => {
+        response.resume()
+        response.on("end", resolve)
+      }).on("error", reject),
+    )
+  }
+  const service = createOAuthService("client", store, open)
+  await expect(service.signIn()).rejects.toThrow()
+  expect(await service.identity()).toEqual({ id: "a", email: "a@example.com" })
+  expect(await service.balance()).toEqual({ balance: 10 })
+  failIdentity = false
+  failSave = true
+  await expect(service.signIn()).rejects.toThrow("Unable to save token in Keychain")
+  expect(await service.balance()).toEqual({ balance: 10 })
+  failSave = false
+  await service.signIn()
+  expect(await service.identity()).toEqual({ id: "b", email: "b@example.com" })
+  expect(await service.balance()).toEqual({ balance: 20 })
+  service.stop()
+  const restarted = createOAuthService("client", store, open)
+  expect(await restarted.identity()).toEqual({ id: "b", email: "b@example.com" })
+  expect(await restarted.balance()).toEqual({ balance: 20 })
+  restarted.stop()
 })

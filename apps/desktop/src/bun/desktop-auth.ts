@@ -19,7 +19,10 @@ type Options = {
   configDir: string
   configFile: string
   oauth: ReturnType<typeof createOAuthService>
-  refresh: Pick<ReturnType<typeof createDesktopRefresh>, "invalidate" | "refresh">
+  refresh: Pick<
+    ReturnType<typeof createDesktopRefresh>,
+    "invalidate" | "refresh" | "pause" | "resume"
+  >
   loadRefreshToken: () => Promise<string | undefined>
   saveClientSecret: (value: string) => Promise<void>
   deleteClientSecret: () => Promise<void>
@@ -35,6 +38,28 @@ export async function loadStableRefreshToken(
   return existsSync(configFile + ".pending") ? undefined : token
 }
 
+export async function initialRefreshPaused(load: () => Promise<string | undefined>) {
+  try {
+    return !(await load())
+  } catch {
+    return false
+  }
+}
+
+export async function initializeClientSecret(
+  oauth: Pick<ReturnType<typeof createOAuthService>, "setClientSecret" | "retryClientSecret">,
+  load: () => Promise<string | undefined>,
+) {
+  try {
+    const secret = await load()
+    oauth.setClientSecret(secret)
+    return Boolean(secret)
+  } catch {
+    oauth.retryClientSecret(load)
+    return false
+  }
+}
+
 export function createDesktopAuth(options: Options) {
   let { clientId, hasClientSecret } = options
   const {
@@ -48,6 +73,7 @@ export function createDesktopAuth(options: Options) {
     onSignedOut,
   } = options
   let signingIn = false
+  let signingOut = false
   let loginDone: Promise<void> | undefined
   let authGeneration = 0
   let credentialTransition: Promise<void> | undefined
@@ -71,9 +97,10 @@ export function createDesktopAuth(options: Options) {
       rmSync(temporary, { force: true })
     }
   }
-  return {
+  const auth = {
     oauthClientId: () => clientId,
-    oauthConfigured: () => !pending() && Boolean(clientId && hasClientSecret),
+    oauthConfigured: () =>
+      !pending() && Boolean(clientId && (hasClientSecret || oauth.hasClientSecret?.())),
     oauthSignedIn: async () => Boolean(await loadStableRefreshToken(configFile, loadRefreshToken)),
     signIn: async ({
       clientId: next,
@@ -83,6 +110,7 @@ export function createDesktopAuth(options: Options) {
       clientSecret?: string
     }) => {
       if (signingIn) return { error: "Sign in is already in progress." }
+      if (signingOut) return { error: "Sign out is in progress." }
       signingIn = true
       let finishLogin!: () => void
       loginDone = new Promise<void>((resolve) => {
@@ -147,6 +175,8 @@ export function createDesktopAuth(options: Options) {
           }
           await oauth.signIn()
           if (current !== authGeneration) return { error: "Sign in cancelled." }
+          refresh.invalidate()
+          refresh.resume()
           void refresh.refresh()
           return {}
         } catch (error) {
@@ -191,6 +221,7 @@ export function createDesktopAuth(options: Options) {
         finishLogin()
       }
     },
+    switchAccount: () => auth.signIn({ clientId }),
     cancelSignIn: async () => {
       authGeneration++
       await credentialTransition?.catch(() => {})
@@ -198,11 +229,18 @@ export function createDesktopAuth(options: Options) {
       await loginDone
     },
     signOut: async () => {
-      authGeneration++
-      refresh.invalidate()
-      await credentialTransition?.catch(() => {})
-      await oauth.signOut()
-      onSignedOut()
+      if (signingOut) throw new Error("Sign out is in progress")
+      signingOut = true
+      try {
+        authGeneration++
+        refresh.pause()
+        onSignedOut()
+        await credentialTransition?.catch(() => {})
+        await oauth.signOut()
+      } finally {
+        signingOut = false
+      }
     },
   }
+  return auth
 }

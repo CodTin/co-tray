@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -10,8 +10,14 @@ import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
 import type { DesktopRPC } from "../rpc"
+import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
-import { createDesktopAuth, loadStableRefreshToken } from "./desktop-auth"
+import {
+  createDesktopAuth,
+  initializeClientSecret,
+  initialRefreshPaused,
+  loadStableRefreshToken,
+} from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
 import {
   loadRefreshToken,
@@ -47,15 +53,20 @@ const oauth = createOAuthService(
     if (!openExternal(url)) throw new Error("Unable to open browser")
   },
 )
-let hasClientSecret = false
-try {
-  const secret = existsSync(configFile + ".pending") ? undefined : await loadClientSecret()
-  oauth.setClientSecret(secret)
-  hasClientSecret = Boolean(secret)
-} catch {}
-const refresh = createDesktopRefresh(oauth, join(configDir, "history.sqlite"), (value) => {
-  if (panel) rpc.send.refreshed(value)
-})
+const hasClientSecret = await initializeClientSecret(oauth, () =>
+  loadStableRefreshToken(configFile, loadClientSecret),
+)
+const initiallyPaused = await initialRefreshPaused(() =>
+  loadStableRefreshToken(configFile, loadRefreshToken),
+)
+const refresh = createDesktopRefresh(
+  oauth,
+  join(configDir, "history.sqlite"),
+  (value) => {
+    if (panel) rpc.send.refreshed(value)
+  },
+  initiallyPaused,
+)
 const auth = createDesktopAuth({
   clientId,
   hasClientSecret,
@@ -136,6 +147,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       platform: () => process.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       ...auth,
+      ...accountRequests(oauth, refresh),
       signIn: createBundledSignIn(auth.signIn, {
         clientId: dev
           ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()

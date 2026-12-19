@@ -17,15 +17,10 @@ export function usePanelState(
   const [refreshing, setRefreshing] = useState(true)
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
-  const [clientId, setClientId] = useState("")
-  const [configured, setConfigured] = useState(false)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [signingIn, setSigningIn] = useState(false)
   const [authError, setAuthError] = useState("")
-  const [clientSecret, setClientSecret] = useState("")
   useEffect(() => {
-    void rpc.request.oauthClientId().then(setClientId)
-    void rpc.request.oauthConfigured().then(setConfigured)
     const current = generation.current
     void rpc.request.oauthSignedIn().then(
       (value) => {
@@ -106,14 +101,12 @@ export function usePanelState(
     setSessionsLoaded(false)
     setAuthError("")
     void rpc.request
-      .signIn({ clientId, clientSecret })
+      .signIn()
       .then((result) => {
         if (current !== generation.current) return
-        setClientSecret("")
         if (result?.error) setAuthError(result.error)
         else {
           setSignedIn(true)
-          setConfigured(true)
           setAccountOpen(false)
           refresh()
         }
@@ -124,7 +117,6 @@ export function usePanelState(
       })
       .finally(() => {
         if (current === generation.current) {
-          setClientSecret("")
           setSigningIn(false)
         }
       })
@@ -149,14 +141,9 @@ export function usePanelState(
     accountOpen,
     setAccountOpen,
     refreshing,
-    clientId,
-    setClientId,
-    configured,
     signedIn,
     signingIn,
     authError,
-    clientSecret,
-    setClientSecret,
     sessions,
     sessionsLoaded,
     refresh,

@@ -21,13 +21,14 @@ vi.mock("electrobun/view", () => ({
   },
 }))
 
-test("retry refreshes sessions after balance clears the authentication gate", async () => {
+test("retry refreshes sessions after a collection failure", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockImplementation(async ({ manual }: { manual: boolean }) =>
     manual
       ? { balance: { balance: 5 }, sessions: { sessions: [] } }
       : {
           balance: { error: "Colab authentication is required." },
-          sessions: { error: "Sign in first" },
+          sessions: { error: "Sessions unavailable" },
         },
   )
   document.body.innerHTML = '<div id="root"></div>'
@@ -92,6 +93,7 @@ test("retry refreshes sessions after balance clears the authentication gate", as
 })
 
 test("keeps the last successful balance and time through failures and recovers independently", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel
     .mockResolvedValueOnce({
       balance: { balance: 12.5, updatedAt: "2026-01-01T12:00:00.000Z" },
@@ -203,4 +205,18 @@ test("Dense counts only GPU sessions and sorts without moving unknown uptimes ah
   expect(names()).toEqual(["Alpha", "Beta", "Gamma"])
   fireEvent.click(screen.getByRole("button", { name: "Device" }))
   expect(names()).toEqual(["Gamma", "Alpha", "Beta"])
+})
+
+test("signed-out panel offers Google sign-in without asking for client credentials", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(false)
+  requests.refreshPanel.mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
+  requests.signIn.mockClear().mockResolvedValueOnce({})
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  const button = await screen.findByRole("button", { name: /sign in/i })
+  expect(screen.queryByLabelText(/client (id|secret)/i)).toBeNull()
+  expect(screen.queryByText("Balance")).toBeNull()
+  fireEvent.click(button)
+  await waitFor(() => expect(requests.signIn).toHaveBeenCalledWith())
 })

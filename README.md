@@ -13,6 +13,15 @@ pnpm dev
 
 首次安装需要联网。prepare 会安装 Vite+ Git hooks，调用 Electrobun 同步平台 SDK，并生成类型声明。Hutch 管理应用内的 Bun 版本。若跳过了安装脚本，执行 `pnpm prepare`。升级 Electrobun 时同步修改 pnpm Catalog 和桌面端的 Hutch 版本配置，再运行 `pnpm sdk`。
 
+桌面开发登录需要在仓库根目录的 `.env.local` 配置 Google 桌面 OAuth 客户端：
+
+```dotenv
+CO_TRAY_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+CO_TRAY_GOOGLE_CLIENT_SECRET=your-client-secret
+```
+
+启动时会提示缺失的配置项。`.env.local` 不纳入版本控制；Client Secret 随桌面应用分发时不能视为保密信息。
+
 ## 工作区
 
 - `apps/web` 使用 React 和 Vite 开发服务器，默认地址为 http://localhost:5173。

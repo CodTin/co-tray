@@ -6,7 +6,7 @@
     "sync": "electrobun sync",
     "build": "electrobun sync && electrobun build",
     "dev": "electrobun sync && node scripts/dev.mjs",
-    "dev:watch": "electrobun sync && electrobun dev --watch",
+    "dev:watch": "electrobun sync && node scripts/dev.mjs --watch",
     "test:history": "bun test ./tests/history.test.ts",
     "test:startup": "electrobun sync && electrobun build && node scripts/smoke.mjs"
   },

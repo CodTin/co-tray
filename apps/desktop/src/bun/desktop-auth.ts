@@ -10,7 +10,6 @@ import {
   writeFileSync,
 } from "node:fs"
 
-import type { DesktopRPC } from "../rpc"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { createOAuthService } from "./oauth-service"
 
@@ -78,7 +77,10 @@ export function createDesktopAuth(options: Options) {
     signIn: async ({
       clientId: next,
       clientSecret,
-    }: DesktopRPC["bun"]["requests"]["signIn"]["params"]) => {
+    }: {
+      clientId: string
+      clientSecret?: string
+    }) => {
       if (signingIn) return { error: "Sign in is already in progress." }
       signingIn = true
       try {

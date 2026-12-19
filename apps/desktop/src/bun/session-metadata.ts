@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -21,33 +21,5 @@ export function enrichSessions<T extends Session>(
         }
     } catch {}
   }
-  try {
-    const dir = join(root, "history")
-    for (const file of readdirSync(dir).filter((name) => name.endsWith(".jsonl"))) {
-      try {
-        for (const line of readFileSync(join(dir, file), "utf8").split("\n")) {
-          try {
-            const event = JSON.parse(line)
-            if (
-              event.event_type !== "session_created" ||
-              typeof event.endpoint !== "string" ||
-              typeof event.timestamp !== "string" ||
-              !Number.isFinite(Date.parse(event.timestamp))
-            )
-              continue
-            const session = sessions.find((item) => item.endpoint === event.endpoint)
-            if (
-              session &&
-              (!session.createdAt ||
-                (session.estimated && Date.parse(event.timestamp) > Date.parse(session.createdAt)))
-            ) {
-              session.createdAt = event.timestamp
-              session.estimated = true
-            }
-          } catch {}
-        }
-      } catch {}
-    }
-  } catch {}
   return sessions
 }

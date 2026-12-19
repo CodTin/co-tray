@@ -6,7 +6,7 @@ import { expect, test } from "vite-plus/test"
 
 import { enrichSessions } from "../../../src/bun/session-metadata"
 
-test("matches names and ready events by endpoint without replacing trusted creation time", () => {
+test("uses CLI names without deriving creation times from events", () => {
   const home = mkdtempSync(join(tmpdir(), "cotray-metadata-"))
   try {
     const root = join(home, ".config", "colab-cli")
@@ -45,8 +45,6 @@ test("matches names and ready events by endpoint without replacing trusted creat
         name: "alpha",
         endpoint: "one",
         hardware: "GPU",
-        createdAt: "2026-01-01T01:00:00Z",
-        estimated: true,
       },
       { name: "beta", endpoint: "two", hardware: "CPU", createdAt: "2025-01-01T00:00:00Z" },
     ])

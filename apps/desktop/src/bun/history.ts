@@ -98,11 +98,11 @@ export function createHistory(path: string) {
         const historyDb = db
         const save = saveSession
         historyDb.transaction(() => {
-          if (complete)
-            historyDb.run("UPDATE session_history SET active = 0 WHERE account_id = ?", [accountId])
           for (const session of sessions) {
             const created =
-              session.createdAt && Number.isFinite(Date.parse(session.createdAt))
+              !session.estimated &&
+              session.createdAt &&
+              Number.isFinite(Date.parse(session.createdAt))
                 ? new Date(session.createdAt).toISOString()
                 : null
             save.run(
@@ -111,7 +111,7 @@ export function createHistory(path: string) {
               session.name,
               session.hardware,
               created,
-              created ? (session.estimated ? "estimated" : "actual") : null,
+              created ? "actual" : null,
               observed,
               observed,
               complete ? 1 : -1,
@@ -132,7 +132,13 @@ export function createHistory(path: string) {
           .all(accountId),
         sessions: db
           .query(
-            "SELECT endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active, ended_at FROM session_history WHERE account_id = ? ORDER BY endpoint",
+            `SELECT endpoint, name, hardware,
+              CASE WHEN created_at_source = 'actual' THEN created_at END AS created_at,
+              CASE WHEN created_at_source = 'actual' THEN created_at_source END AS created_at_source,
+              first_observed_at, last_observed_at,
+              CASE WHEN active = 0 THEN -1 ELSE active END AS active,
+              NULL AS ended_at
+             FROM session_history WHERE account_id = ? ORDER BY endpoint`,
           )
           .all(accountId),
       }

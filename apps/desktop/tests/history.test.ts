@@ -8,6 +8,69 @@ import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
 
+test("history hides estimated creation times and never ends omitted sessions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-observations-"))
+  const path = join(dir, "history.sqlite")
+  let sessions: any[] = [
+    {
+      endpoint: "one",
+      name: "same",
+      hardware: "T4",
+      createdAt: "2025-01-01T00:00:00Z",
+      estimated: true,
+    },
+    { endpoint: "two", name: "same", hardware: "CPU" },
+  ]
+  const data = {
+    balance: async () => ({ error: "offline" }),
+    sessions: async () => ({ sessions, complete: true }),
+  }
+  let desktop = createDesktopRefresh(data, path)
+  try {
+    await desktop.refresh()
+    sessions = []
+    await desktop.refresh()
+    desktop.close()
+    desktop = createDesktopRefresh(data, path)
+    const history = await desktop.queryHistory()
+    expect(history.sessions).toHaveLength(2)
+    expect(history.sessions).toMatchObject([
+      { endpoint: "one", created_at: null, created_at_source: null, ended_at: null, active: 1 },
+      { endpoint: "two", created_at: null, ended_at: null, active: 1 },
+    ])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history does not expose old unverified session times or inferred endings", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-old-estimate-"))
+  const path = join(dir, "history.sqlite")
+  try {
+    const initial = createHistory(path)
+    initial.recordSessions(
+      [{ endpoint: "one", name: "one", hardware: "CPU" }],
+      true,
+      Date.now(),
+      "test-account",
+    )
+    initial.close()
+    const db = new Database(path)
+    db.run(
+      "UPDATE session_history SET created_at = '2025-01-01', created_at_source = 'estimated', active = 0, ended_at = '2025-01-02'",
+    )
+    db.close()
+    const history = createHistory(path)
+    expect(history.query("test-account").sessions).toMatchObject([
+      { created_at: null, created_at_source: null, active: -1, ended_at: null },
+    ])
+    history.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 function createDesktopRefresh(
   data:
     | Parameters<typeof createVerifiedDesktopRefresh>[0]
@@ -97,8 +160,8 @@ test("refresh retains sessions by endpoint across restarts even when balance fai
       endpoint: "one",
       name: "same",
       hardware: "A100",
-      created_at: "2025-01-01T00:00:00.000Z",
-      created_at_source: "estimated",
+      created_at: null,
+      created_at_source: null,
     })
     expect(rows[1]).toMatchObject({
       endpoint: "two",
@@ -260,7 +323,7 @@ test("unverified assignment responses do not mark missing sessions inactive", as
   }
 })
 
-test("incomplete lists cannot reactivate inactive sessions", async () => {
+test("omitted sessions remain observed across incomplete lists", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-incomplete-"))
   const path = join(dir, "history.sqlite")
   let result = { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }], complete: true }
@@ -285,7 +348,7 @@ test("incomplete lists cannot reactivate inactive sessions", async () => {
     expect(
       db.query("SELECT endpoint, hardware, active FROM session_history ORDER BY endpoint").all(),
     ).toEqual([
-      { endpoint: "one", hardware: "T4", active: 0 },
+      { endpoint: "one", hardware: "T4", active: 1 },
       { endpoint: "two", hardware: "CPU", active: -1 },
     ])
     db.close()
@@ -300,7 +363,7 @@ test("incomplete lists cannot reactivate inactive sessions", async () => {
     expect(
       verified.query("SELECT endpoint, active FROM session_history ORDER BY endpoint").all(),
     ).toEqual([
-      { endpoint: "one", active: 0 },
+      { endpoint: "one", active: 1 },
       { endpoint: "two", active: 1 },
     ])
     verified.close()

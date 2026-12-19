@@ -17,6 +17,23 @@ const icons: Record<Page, string> = {
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
 
+function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
+  if (
+    !next.error ||
+    next.balance !== undefined ||
+    next.rate !== undefined ||
+    next.assignmentsCount !== undefined
+  )
+    return next
+  return {
+    ...previous,
+    ...next,
+    balanceError: next.error,
+    rateError: next.error,
+    assignmentsError: next.error,
+  }
+}
+
 export function Dashboard({
   rpc,
   subscribe,
@@ -27,6 +44,13 @@ export function Dashboard({
   subscribe: (update: (value: Update) => void, reset: () => void) => () => void
 }) {
   const [page, setPage] = useState<Page>("Overview")
+  const [dateRange, setDateRange] = useState("7")
+  const [startDate, setStartDate] = useState("")
+  const [endDate, setEndDate] = useState("")
+  const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
+    "loading",
+  )
+  const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const sidebarChanged = useRef(false)
@@ -50,6 +74,9 @@ export function Dashboard({
   }
   const [balance, setBalance] = useState<BalanceStatus | null>(null)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const [signInError, setSignInError] = useState("")
   const generation = useRef(0)
   useEffect(() => {
     let active = true
@@ -62,9 +89,10 @@ export function Dashboard({
           setBalance(null)
           setAccountGeneration((value) => value + 1)
           setSignedIn(false)
+          setRefreshing(false)
           return
         }
-        setBalance(value.balance)
+        setBalance((previous) => preserveCached(previous, value.balance!))
         setSignedIn(true)
       },
       () => {
@@ -72,6 +100,7 @@ export function Dashboard({
         setBalance(null)
         setAccountGeneration((value) => value + 1)
         setSignedIn(false)
+        setRefreshing(false)
       },
     )
     void rpc.request
@@ -81,7 +110,8 @@ export function Dashboard({
         setSignedIn(signed)
         if (!signed) return
         const result = await rpc.request.refreshPanel({ manual: false })
-        if (active && current === generation.current) setBalance(result.balance)
+        if (active && current === generation.current)
+          setBalance((previous) => preserveCached(previous, result.balance))
       })
       .catch(() => {
         if (active && current === generation.current)
@@ -93,6 +123,77 @@ export function Dashboard({
     }
   }, [rpc, subscribe])
 
+  useEffect(() => {
+    if (page !== "Usage" || !signedIn || pageContent?.Usage) return
+    if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
+    let active = true
+    setHistoryState("loading")
+    const range =
+      dateRange === "all"
+        ? undefined
+        : dateRange === "custom"
+          ? {
+              start: new Date(`${startDate}T00:00:00`).toISOString(),
+              end: new Date(`${endDate}T23:59:59.999`).toISOString(),
+            }
+          : { start: new Date(Date.now() - Number(dateRange) * 86400000).toISOString() }
+    void rpc.request
+      .history(range)
+      .then((result) => {
+        if (active) setHistoryState(result.samples.length ? "ready" : "empty")
+      })
+      .catch(() => {
+        if (active) setHistoryState("error")
+      })
+    return () => {
+      active = false
+    }
+  }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  async function refresh() {
+    const current = generation.current
+    setRefreshing(true)
+    try {
+      const result = await rpc.request.refreshPanel({ manual: true })
+      if (current === generation.current && result.balance.error === "Signed out.") {
+        generation.current++
+        setBalance(null)
+        setAccountGeneration((value) => value + 1)
+        setSignedIn(false)
+        setRefreshing(false)
+        return
+      }
+      if (current === generation.current) {
+        setBalance((previous) => preserveCached(previous, result.balance))
+        setHistoryRetry((value) => value + 1)
+      }
+    } catch {
+      if (current === generation.current)
+        setBalance((previous) =>
+          preserveCached(previous, { error: "Unable to refresh. Try again." }),
+        )
+    } finally {
+      if (current === generation.current) setRefreshing(false)
+    }
+  }
+
+  async function signIn() {
+    setSigningIn(true)
+    setSignInError("")
+    try {
+      const result = await rpc.request.signIn(undefined, { maxRequestTime: Infinity })
+      if (result?.error) setSignInError(result.error)
+      else {
+        setSignedIn(true)
+        await refresh()
+      }
+    } catch {
+      setSignInError("Unable to sign in. Try again.")
+    } finally {
+      setSigningIn(false)
+    }
+  }
+
   const metric = (label: string, value: string, updatedAt?: string, error?: string) => (
     <div className="min-w-0 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
       <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
@@ -102,7 +203,20 @@ export function Dashboard({
           Last updated {new Date(updatedAt).toLocaleString()}
         </small>
       )}
-      {error && <small className="mt-1 block">{value === "—" ? "Unavailable" : "Stale"}</small>}
+      {error && (
+        <div className="mt-1 text-sm">
+          <span>
+            {value === "—" ? "Unavailable" : "Stale"}: {error}
+          </span>{" "}
+          <button
+            disabled={refreshing}
+            aria-label={`Retry ${label}`}
+            onClick={() => void refresh()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
     </div>
   )
   return (
@@ -163,12 +277,94 @@ export function Dashboard({
             aria-label={`${item} page`}
             className="h-full overflow-auto p-8"
           >
-            <h1 className="mb-6 text-2xl font-semibold">{item}</h1>
+            <header className="mb-6 flex items-center gap-4">
+              <h1 className="text-2xl font-semibold">{item}</h1>
+              <span className="ml-auto text-sm">
+                {balance?.updatedAt
+                  ? `Updated ${new Date(balance.updatedAt).toLocaleString()}`
+                  : "Not yet updated"}
+              </span>
+              {item === "Usage" && (
+                <div>
+                  <label>
+                    Date range{" "}
+                    <select
+                      value={dateRange}
+                      onChange={(event) => setDateRange(event.target.value)}
+                    >
+                      <option value="1">Last 24 hours</option>
+                      <option value="7">Last 7 days</option>
+                      <option value="30">Last 30 days</option>
+                      <option value="all">All history</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </label>
+                  {dateRange === "custom" && (
+                    <>
+                      <label>
+                        Start date{" "}
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(event) => setStartDate(event.target.value)}
+                        />
+                      </label>
+                      <label>
+                        End date{" "}
+                        <input
+                          type="date"
+                          value={endDate}
+                          onChange={(event) => setEndDate(event.target.value)}
+                        />
+                      </label>
+                      {startDate && endDate && startDate > endDate && (
+                        <span role="alert">Start date must be before end date.</span>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {(signedIn === false || balance?.error?.startsWith("Sign in ")) && (
+                <button disabled={signingIn} onClick={() => void signIn()}>
+                  Sign in again
+                </button>
+              )}
+              {signInError && <span role="alert">{signInError}</span>}
+              {refreshing && <output>Refreshing…</output>}
+              <button disabled={refreshing} onClick={() => void refresh()}>
+                Refresh
+              </button>
+            </header>
             {item !== "Overview"
-              ? (pageContent?.[item] ?? <p>Coming soon.</p>)
+              ? (pageContent?.[item] ??
+                (item === "Usage" && signedIn ? (
+                  historyState === "loading" ? (
+                    <output>Loading history…</output>
+                  ) : historyState === "empty" ? (
+                    <p>No history for this date range yet.</p>
+                  ) : historyState === "error" ? (
+                    <p>
+                      Unable to load history.{" "}
+                      <button onClick={() => setHistoryRetry((value) => value + 1)}>Retry</button>
+                    </p>
+                  ) : (
+                    <p>Coming soon.</p>
+                  )
+                ) : (
+                  <p>Coming soon.</p>
+                )))
               : (pageContent?.Overview ??
                 (signedIn === false ? (
-                  <p>Sign in from the menu bar to view account metrics.</p>
+                  <p>Sign in to view account metrics.</p>
+                ) : balance === null ? (
+                  <output aria-label="Loading dashboard" className="grid grid-cols-3 gap-3">
+                    {[0, 1, 2].map((item) => (
+                      <div
+                        key={item}
+                        className="h-24 animate-pulse rounded-lg bg-[#1518291a] dark:bg-[#ffffff1a]"
+                      />
+                    ))}
+                  </output>
                 ) : (
                   <>
                     <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">

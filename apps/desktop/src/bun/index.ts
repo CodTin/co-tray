@@ -12,18 +12,12 @@ import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "elect
 import type { DesktopRPC } from "../rpc"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
-import {
-  createDesktopAuth,
-  initializeClientSecret,
-  initialRefreshPaused,
-  loadStableRefreshToken,
-} from "./desktop-auth"
+import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
 import {
   loadRefreshToken,
   saveRefreshToken,
   deleteRefreshToken,
-  loadClientSecret,
   saveClientSecret,
   deleteClientSecret,
   loadVerifiedIdentity,
@@ -41,14 +35,27 @@ const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
 const configDir = join(homedir(), "Library", "Application Support", "co-tray")
 const configFile = join(configDir, "oauth-client-id")
+const bundledCredentials = {
+  clientId: dev
+    ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
+    : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
+  clientSecret: dev
+    ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
+    : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
+}
 let clientId = ""
 try {
   clientId = readFileSync(configFile, "utf8").trim()
 } catch {}
+let credentialsReady = false
+let panel: BrowserWindow | undefined
+let dashboard: BrowserWindow | undefined
+const loadReadyRefreshToken = () =>
+  credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
 const oauth = createOAuthService(
   clientId,
   {
-    load: () => loadStableRefreshToken(configFile, loadRefreshToken),
+    load: () => loadStableRefreshToken(configFile, loadReadyRefreshToken),
     save: saveRefreshToken,
     delete: deleteRefreshToken,
     loadIdentity: () => loadStableRefreshToken(configFile, loadVerifiedIdentity),
@@ -59,12 +66,6 @@ const oauth = createOAuthService(
     if (!openExternal(url)) throw new Error("Unable to open browser")
   },
 )
-const hasClientSecret = await initializeClientSecret(oauth, () =>
-  loadStableRefreshToken(configFile, loadClientSecret),
-)
-const initiallyPaused = await initialRefreshPaused(() =>
-  loadStableRefreshToken(configFile, loadRefreshToken),
-)
 const refresh = createDesktopRefresh(
   oauth,
   join(configDir, "history.sqlite"),
@@ -72,11 +73,11 @@ const refresh = createDesktopRefresh(
     if (panel) rpc.send.refreshed(value)
     if (dashboard) dashboardRpc.send.refreshed(value)
   },
-  initiallyPaused,
+  true,
 )
 const auth = createDesktopAuth({
   clientId,
-  hasClientSecret,
+  hasClientSecret: false,
   configDir,
   configFile,
   oauth,
@@ -87,7 +88,7 @@ const auth = createDesktopAuth({
       if (dashboard) dashboardRpc.send.accountReset()
     },
   },
-  loadRefreshToken,
+  loadRefreshToken: loadReadyRefreshToken,
   saveClientSecret,
   deleteClientSecret,
   onSignedOut: () => {
@@ -96,6 +97,29 @@ const auth = createDesktopAuth({
     if (dashboard) dashboardRpc.send.accountReset()
   },
 })
+let initializing: Promise<void> | undefined
+function initializeBundled() {
+  if (!initializing) {
+    initializing = auth
+      .initializeBundled(bundledCredentials)
+      .then(() => {
+        credentialsReady = true
+      })
+      .finally(() => {
+        initializing = undefined
+      })
+  }
+  return initializing
+}
+try {
+  await initializeBundled()
+  if (
+    !(await initialRefreshPaused(() => loadStableRefreshToken(configFile, loadReadyRefreshToken)))
+  )
+    refresh.resume()
+} catch {}
+const { initializeBundled: _initializeBundled, ...authHandlers } = auth
+let signInGeneration = 0
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
@@ -103,8 +127,6 @@ const tray = new Tray({ image: "views://main/gpu.png", template: true })
 setTimeout(function compactTrayAfterLayout() {
   tray.setTitle("")
 }, 0)
-let panel: BrowserWindow | undefined
-let dashboard: BrowserWindow | undefined
 const url =
   dev && process.env.CO_TRAY_HMR === "1" ? "http://127.0.0.1:5174" : "views://main/index.html"
 
@@ -162,16 +184,33 @@ const makeRPC = () =>
       requests: {
         platform: () => process.platform,
         refreshPanel: ({ manual }) => refresh.refresh(manual),
-        ...auth,
+        ...authHandlers,
         ...accountRequests(oauth, refresh),
-        signIn: createBundledSignIn(auth.signIn, {
-          clientId: dev
-            ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
-            : (globalThis.coTrayBundledOAuth?.clientId ?? ""),
-          clientSecret: dev
-            ? (process.env.CO_TRAY_GOOGLE_CLIENT_SECRET ?? "").trim()
-            : (globalThis.coTrayBundledOAuth?.clientSecret ?? ""),
-        }),
+        signIn: createBundledSignIn(async (credentials) => {
+          const current = signInGeneration
+          if (!credentialsReady) {
+            try {
+              await initializeBundled()
+            } catch {
+              return {
+                error:
+                  "Unable to update credentials. Check Keychain and storage access, then retry.",
+              }
+            }
+          }
+          if (current !== signInGeneration) return { error: "Sign in cancelled." }
+          return auth.signIn(credentials)
+        }, bundledCredentials),
+        signOut: async () => {
+          signInGeneration++
+          await initializing?.catch(() => {})
+          await auth.signOut()
+        },
+        cancelSignIn: async () => {
+          signInGeneration++
+          await initializing?.catch(() => {})
+          await auth.cancelSignIn()
+        },
         smoke: () => smoke,
         openDashboard: () => {
           openDashboard()

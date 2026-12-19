@@ -75,6 +75,7 @@ export function createDesktopAuth(options: Options) {
   let signingIn = false
   let signingOut = false
   let loginDone: Promise<void> | undefined
+  let bundledSecret: string | undefined
   let authGeneration = 0
   let credentialTransition: Promise<void> | undefined
   const pendingFile = configFile + ".pending"
@@ -98,6 +99,23 @@ export function createDesktopAuth(options: Options) {
     }
   }
   const auth = {
+    initializeBundled: async (credentials: { clientId: string; clientSecret: string }) => {
+      if (!credentials.clientId || !credentials.clientSecret)
+        throw new Error("Google sign-in is not configured")
+      if (pending() || credentials.clientId !== clientId) {
+        const wasPending = pending()
+        markPending()
+        if (wasPending && credentials.clientId === clientId) await oauth.signOut()
+        else await oauth.changeClientId(credentials.clientId)
+        await deleteClientSecret()
+        writeClientId(credentials.clientId)
+        clientId = credentials.clientId
+        rmSync(pendingFile, { force: true })
+      }
+      oauth.setClientSecret(credentials.clientSecret)
+      bundledSecret = credentials.clientSecret
+      hasClientSecret = true
+    },
     oauthClientId: () => clientId,
     oauthConfigured: () =>
       !pending() && Boolean(clientId && (hasClientSecret || oauth.hasClientSecret?.())),
@@ -157,7 +175,7 @@ export function createDesktopAuth(options: Options) {
             }
             if (current !== authGeneration) return { error: "Sign in cancelled." }
           }
-          if (clientSecret) {
+          if (clientSecret && clientSecret !== bundledSecret) {
             credentialTransition = (async () => {
               markPending()
               await oauth.signOut()

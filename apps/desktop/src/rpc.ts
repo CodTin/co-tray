@@ -66,6 +66,7 @@ export type DesktopRPC = {
   webview: {
     requests: {}
     messages: {
+      accountReset: undefined
       refreshed: {
         balance?: BalanceStatus
         sessions?: SessionResult

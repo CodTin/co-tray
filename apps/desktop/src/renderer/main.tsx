@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client"
 
 import "tailwindcss/index.css"
 import type { DesktopRPC } from "../rpc"
+import { Dashboard } from "./dashboard"
 import { usePanelState } from "./panel-state"
 import { Sessions } from "./sessions"
 
@@ -31,11 +32,23 @@ function Icon({ name }: { name: keyof typeof paths }) {
 
 const root = createRoot(document.getElementById("root")!)
 if (location.search === "?dashboard") {
-  root.render(
-    <main className="dashboard grid h-screen place-items-center bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[22px] leading-[normal] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
-      CoTray
-    </main>,
-  )
+  let onUpdate: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  let onReset: (() => void) | undefined
+  const rpc = Electroview.defineRPC<DesktopRPC>({
+    handlers: {
+      messages: { refreshed: (value) => onUpdate?.(value), accountReset: () => onReset?.() },
+    },
+  })
+  new Electroview({ rpc })
+  function subscribe(update: NonNullable<typeof onUpdate>, reset: NonNullable<typeof onReset>) {
+    onUpdate = update
+    onReset = reset
+    return () => {
+      onUpdate = undefined
+      onReset = undefined
+    }
+  }
+  root.render(<Dashboard rpc={rpc} subscribe={subscribe} />)
 } else {
   let onRefreshed:
     | ((value: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => void)

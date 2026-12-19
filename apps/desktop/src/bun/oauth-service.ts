@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import { createColabData } from "./colab-data"
 import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
@@ -32,6 +34,15 @@ type Store = {
   load: () => Promise<string | undefined>
   save: (token: string) => Promise<void>
   delete: () => Promise<void>
+  loadIdentity?: () => Promise<string | undefined>
+  saveIdentity?: (value: string) => Promise<void>
+  deleteIdentity?: () => Promise<void>
+}
+
+function credentialFingerprint(clientId: string, token: string) {
+  return createHash("sha256")
+    .update(JSON.stringify([clientId, token]))
+    .digest("hex")
 }
 
 export function createOAuthService(
@@ -143,7 +154,10 @@ export function createOAuthService(
       if (changing) throw new Error("Service unavailable")
       invalidate()
       const current = generation
-      const deletion = writes.then(() => store.delete())
+      const deletion = writes.then(async () => {
+        await store.deleteIdentity?.()
+        await store.delete()
+      })
       writes = deletion.catch(() => {})
       await deletion
       if (!closed && current === generation) session = makeSession()
@@ -170,6 +184,7 @@ export function createOAuthService(
       loginAbort = new AbortController()
       const current = generation
       let previousToken: string | undefined
+      let verified: { token: string; identity: Identity } | undefined
       try {
         const loginSignal = AbortSignal.any([session.shutdown.signal, loginAbort.signal])
         await ensureClientSecret(current, loginSignal)
@@ -204,6 +219,7 @@ export function createOAuthService(
                 throw new Error("Sign in cancelled")
               }
               candidateCommitted = true
+              verified = { token: restored.refresh_token ?? token, identity: restoredIdentity }
             })
             writes = write.catch(() => {})
             return write
@@ -213,6 +229,21 @@ export function createOAuthService(
         if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()
         session = makeSession()
+        const next = generation
+        if (verified && store.saveIdentity) {
+          const committed = verified
+          const write = writes.then(async () => {
+            if (closed || next !== generation || (await store.load()) !== committed.token) return
+            await store.saveIdentity!(
+              JSON.stringify({
+                fingerprint: credentialFingerprint(clientId, committed.token),
+                identity: committed.identity,
+              }),
+            )
+          })
+          writes = write.catch(() => {})
+          await writes
+        }
       } finally {
         try {
           await writes
@@ -238,7 +269,10 @@ export function createOAuthService(
       changing = true
       try {
         invalidate()
-        const deletion = writes.then(() => store.delete())
+        const deletion = writes.then(async () => {
+          await store.deleteIdentity?.()
+          await store.delete()
+        })
         writes = deletion.catch(() => {})
         await deletion
         if (closed) throw new Error("Service stopped")
@@ -250,9 +284,53 @@ export function createOAuthService(
     },
     identity: async () => {
       const current = generation
+      const before = await store.load().catch(() => undefined)
       const identity = await session.identity()
       if (current !== generation || closed) throw new Error("Service unavailable")
+      if (before && store.saveIdentity) {
+        const write = writes.then(async () => {
+          if (current !== generation || closed || (await store.load()) !== before) return
+          await store.saveIdentity!(
+            JSON.stringify({
+              fingerprint: credentialFingerprint(clientId, before),
+              identity,
+            }),
+          )
+        })
+        writes = write.catch(() => {})
+        await writes
+      }
+      if (current !== generation || closed) throw new Error("Service unavailable")
       return identity
+    },
+    trustedIdentity: async (): Promise<Identity | undefined> => {
+      const current = generation
+      if (!store.loadIdentity) return undefined
+      try {
+        await writes
+        const [token, raw] = await Promise.all([store.load(), store.loadIdentity()])
+        if (!token || !raw || current !== generation || closed) return undefined
+        const value: unknown = JSON.parse(raw)
+        if (
+          !value ||
+          typeof value !== "object" ||
+          !("fingerprint" in value) ||
+          value.fingerprint !== credentialFingerprint(clientId, token) ||
+          !("identity" in value) ||
+          !value.identity ||
+          typeof value.identity !== "object" ||
+          !("id" in value.identity) ||
+          typeof value.identity.id !== "string" ||
+          !value.identity.id ||
+          !("email" in value.identity) ||
+          typeof value.identity.email !== "string" ||
+          !value.identity.email
+        )
+          return undefined
+        return { id: value.identity.id, email: value.identity.email }
+      } catch {
+        return undefined
+      }
     },
     balance: () =>
       changing ? Promise.resolve({ error: "Service unavailable" }) : session.data.balance(),

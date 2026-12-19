@@ -1,12 +1,161 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
 import { get } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   createDesktopAuth,
   initialRefreshPaused,
   initializeClientSecret,
 } from "../src/bun/desktop-auth"
+import { createDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createOAuthService } from "../src/bun/oauth-service"
+
+test("successful sign-in makes the verified account available after an immediate offline restart", async () => {
+  let token: string | undefined
+  let trust: string | undefined
+  let online = true
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {
+      token = undefined
+    },
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      trust = value
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      if (!online) throw new Error("offline")
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          refresh_token: "refresh",
+          expires_in: 3600,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      return Response.json({ sub: "account", email: "a@example.com", email_verified: true })
+    },
+    { preconnect: original.preconnect },
+  )
+  let service = createOAuthService("client", store, async (url) => {
+    const auth = new URL(url)
+    const callback = new URL(auth.searchParams.get("redirect_uri")!)
+    callback.searchParams.set("state", auth.searchParams.get("state")!)
+    callback.searchParams.set("code", "code")
+    await new Promise<void>((resolve, reject) =>
+      get(callback, (response) => {
+        response.resume()
+        response.on("end", resolve)
+      }).on("error", reject),
+    )
+  })
+  try {
+    await service.signIn()
+    service.stop()
+    online = false
+    service = createOAuthService("client", store, async () => {})
+    expect(await service.trustedIdentity()).toEqual({ id: "account", email: "a@example.com" })
+  } finally {
+    service.stop()
+    globalThis.fetch = original
+  }
+})
+
+test("offline history stays bound to the verified credential across restart, switch and sign out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-offline-"))
+  let token: string | undefined = "token-a"
+  let trust: string | undefined
+  let online = true
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {
+      token = undefined
+    },
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      trust = value
+    },
+    deleteIdentity: async () => {
+      trust = undefined
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      if (!online) throw new Error("offline")
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          expires_in: 3600,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      if (url.includes("userinfo"))
+        return Response.json({
+          sub: token === "token-b" ? "account-b" : "account-a",
+          email: token === "token-b" ? "b@example.com" : "a@example.com",
+          email_verified: true,
+        })
+      if (url.includes("ccu-info"))
+        return Response.json({ currentBalance: token === "token-b" ? 42 : 7 })
+      return Response.json({ assignments: [] })
+    },
+    { preconnect: original.preconnect },
+  )
+  let oauth = createOAuthService("client", store, async () => {})
+  let desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+  try {
+    await desktop.refresh()
+    desktop.close()
+    oauth.stop()
+    online = false
+    oauth = createOAuthService("client", store, async () => {})
+    desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([7])
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).samples).toHaveLength(2)
+    token = "token-b"
+    desktop.invalidate()
+    await expect(desktop.queryHistory()).rejects.toThrow()
+    desktop.close()
+    oauth.stop()
+    online = true
+    oauth = createOAuthService("client", store, async () => {})
+    desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+    await desktop.refresh()
+    desktop.close()
+    oauth.stop()
+    online = false
+    oauth = createOAuthService("client", store, async () => {})
+    desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([42])
+    desktop.pause()
+    await oauth.signOut()
+    await expect(desktop.queryHistory()).rejects.toThrow()
+    desktop.resume()
+    await expect(desktop.queryHistory()).rejects.toThrow()
+    token = "token-b"
+    await expect(desktop.queryHistory()).rejects.toThrow()
+  } finally {
+    desktop.close()
+    oauth.stop()
+    globalThis.fetch = original
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("cancel sign-in during a Keychain read returns promptly and ignores the late secret", async () => {
   let release!: (value: string) => void

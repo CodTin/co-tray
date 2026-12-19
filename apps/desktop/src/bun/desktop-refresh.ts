@@ -15,6 +15,7 @@ function identityError(error: unknown) {
 export function createDesktopRefresh(
   data: Pick<ReturnType<typeof createColabData>, "balance" | "sessions"> & {
     identity: () => Promise<{ id: string; email: string }>
+    trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
   },
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
@@ -46,12 +47,14 @@ export function createDesktopRefresh(
       const current = generation
       const identity = await verifiedIdentity(current)
       if (!identity.account) {
-        if (current === generation && verifiedAccountId)
+        const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
+        const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
+        if (current === generation && accountId)
           history.recordSample(
             undefined,
             undefined,
             new Date().toISOString(),
-            verifiedAccountId,
+            accountId,
             identity.error,
           )
         return { error: identity.error }
@@ -120,7 +123,13 @@ export function createDesktopRefresh(
     async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      const account = await data.identity()
+      let account: { id: string; email: string } | undefined
+      try {
+        account = await data.identity()
+      } catch (error) {
+        account = await data.trustedIdentity?.()
+        if (!account) throw error
+      }
       if (closed || current !== generation) throw new Error("History request cancelled")
       return history.query(account.id, range)
     },

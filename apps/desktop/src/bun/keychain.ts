@@ -19,6 +19,7 @@ const core = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFou
 const service = Buffer.from("CoTray OAuth")
 const refreshAccount = Buffer.from("refresh-token")
 const secretAccount = Buffer.from("client-secret")
+const identityAccount = Buffer.from("verified-identity")
 const notFound = -25300
 
 function find(account: Buffer) {
@@ -110,3 +111,6 @@ export const deleteRefreshToken = () => remove(refreshAccount)
 export const loadClientSecret = () => load(secretAccount)
 export const saveClientSecret = (value: string) => save(secretAccount, value)
 export const deleteClientSecret = () => remove(secretAccount)
+export const loadVerifiedIdentity = () => load(identityAccount)
+export const saveVerifiedIdentity = (value: string) => save(identityAccount, value)
+export const deleteVerifiedIdentity = () => remove(identityAccount)

@@ -16,6 +16,7 @@ try {
       PATH: `${dir}:${process.env.PATH}`,
       CO_TRAY_SMOKE: "1",
       CO_TRAY_HMR: "0",
+      CO_TRAY_SMOKE_DIR: dir,
     },
     shell: process.platform === "win32",
     timeout: 30000,
@@ -31,6 +32,8 @@ for (const marker of [
   "CO_TRAY_DASHBOARD_OPEN",
   "CO_TRAY_DASHBOARD_REUSED",
   "CO_TRAY_DASHBOARD_CLOSED",
+  "CO_TRAY_REFRESH_WHILE_CLOSED",
+  "CO_TRAY_DASHBOARD_FRAME_RESTORED",
   "CO_TRAY_DASHBOARD_REOPENED",
   "CO_TRAY_QUIT",
 ]) {

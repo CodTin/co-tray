@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -35,6 +35,10 @@ const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
 const configDir = join(homedir(), "Library", "Application Support", "co-tray")
 const configFile = join(configDir, "oauth-client-id")
+const dashboardFrameFile =
+  smoke && process.env.CO_TRAY_SMOKE_DIR
+    ? join(process.env.CO_TRAY_SMOKE_DIR, "dashboard-frame.json")
+    : join(configDir, "dashboard-frame.json")
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -163,15 +167,54 @@ function togglePanel() {
 function openDashboard() {
   panel?.hide()
   if (dashboard) {
+    if (dashboard.isMinimized()) dashboard.unminimize()
     dashboard.activate()
     return dashboard
   }
+  let frame: { x?: number; y?: number; width: number; height: number } = {
+    width: 1100,
+    height: 740,
+  }
+  try {
+    const saved = JSON.parse(readFileSync(dashboardFrameFile, "utf8"))
+    if (
+      [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) &&
+      saved.width >= 860 &&
+      saved.height >= 600 &&
+      Screen.getAllDisplays().some(
+        ({ bounds }) =>
+          saved.x < bounds.x + bounds.width &&
+          saved.x + saved.width > bounds.x &&
+          saved.y < bounds.y + bounds.height &&
+          saved.y + saved.height > bounds.y,
+      )
+    )
+      frame = saved
+  } catch {}
   dashboard = new BrowserWindow({
     title: "CoTray",
     url: `${url}?dashboard`,
     rpc: dashboardRpc,
-    frame: { width: 880, height: 600 },
+    frame,
   })
+  const window = dashboard
+  const saveFrame = () => {
+    const current = window.getFrame()
+    if (current.width < 860 || current.height < 600) {
+      window.setSize(Math.max(current.width, 860), Math.max(current.height, 600))
+      return
+    }
+    try {
+      mkdirSync(
+        smoke && process.env.CO_TRAY_SMOKE_DIR ? process.env.CO_TRAY_SMOKE_DIR : configDir,
+        { recursive: true },
+      )
+      writeFileSync(dashboardFrameFile, JSON.stringify(current))
+    } catch {}
+  }
+  window.on("resize", saveFrame)
+  window.on("move", saveFrame)
+  window.on("will-close", saveFrame)
   dashboard.on("close", () => {
     dashboard = undefined
   })
@@ -218,21 +261,43 @@ const makeRPC = () =>
         smokeDashboard: async () => {
           if (!smoke || !dashboard?.isVisible()) throw new Error("Dashboard did not open")
           const first = dashboard
+          const initial = first.getFrame()
+          if (initial.width !== 1100 || initial.height !== 740)
+            throw new Error(`Unexpected dashboard size: ${initial.width}x${initial.height}`)
           console.log("CO_TRAY_DASHBOARD_OPEN")
           openDashboard()
           if (dashboard !== first || !dashboard.isVisible())
             throw new Error("Dashboard was replaced")
           console.log("CO_TRAY_DASHBOARD_REUSED")
+          first.setSize(700, 500)
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          const minimum = first.getSize()
+          if (minimum.width < 860 || minimum.height < 600)
+            throw new Error("Dashboard is smaller than its minimum size")
+          first.setFrame(initial.x + 20, initial.y + 20, 1000, 700)
+          await new Promise((resolve) => setTimeout(resolve, 300))
+          const resized = first.getFrame()
           await new Promise<void>((resolve) => {
             first.on("close", () => resolve())
             first.close()
           })
           if (dashboard) throw new Error("Dashboard did not close")
           console.log("CO_TRAY_DASHBOARD_CLOSED")
+          await refresh.refresh()
+          console.log("CO_TRAY_REFRESH_WHILE_CLOSED")
           const reopened = openDashboard()
           if (reopened === first || !reopened.isVisible()) {
             throw new Error("Dashboard did not reopen")
           }
+          const restored = reopened.getFrame()
+          if (
+            Object.keys(resized).some(
+              (key) =>
+                resized[key as keyof typeof resized] !== restored[key as keyof typeof restored],
+            )
+          )
+            throw new Error("Dashboard frame was not restored")
+          console.log("CO_TRAY_DASHBOARD_FRAME_RESTORED")
           console.log("CO_TRAY_DASHBOARD_REOPENED")
         },
         quitApp: () => {

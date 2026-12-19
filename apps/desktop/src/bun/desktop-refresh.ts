@@ -3,8 +3,18 @@ import type { createColabData } from "./colab-data"
 import { createHistory } from "./history"
 import { createRefresh } from "./refresh"
 
+function identityError(error: unknown) {
+  if (error instanceof Error && error.message === "Sign in required")
+    return "Sign in required. Please sign in again."
+  if (error instanceof Error && error.message === "Colab permission not granted")
+    return "Sign in again and select the Colab and email permissions on Google."
+  return "Unable to verify Google identity."
+}
+
 export function createDesktopRefresh(
-  data: Pick<ReturnType<typeof createColabData>, "balance" | "sessions">,
+  data: Pick<ReturnType<typeof createColabData>, "balance" | "sessions"> & {
+    identity: () => Promise<{ id: string; email: string }>
+  },
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
 ) {
@@ -21,6 +31,13 @@ export function createDesktopRefresh(
   const scheduler = createRefresh(
     async () => {
       const current = generation
+      let account: { id: string; email: string }
+      try {
+        account = await data.identity()
+      } catch (error) {
+        return { error: identityError(error) }
+      }
+      if (current !== generation) return { error: "Signed out." }
       const result = await data.balance()
       if (current !== generation) return { error: "Signed out." }
       if (
@@ -29,18 +46,30 @@ export function createDesktopRefresh(
         Number.isFinite(result.balance)
       ) {
         lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
-        history.recordBalance(lastBalance.balance, lastBalance.updatedAt)
+        history.recordBalance(lastBalance.balance, lastBalance.updatedAt, account.id)
         return lastBalance
       }
       return { ...lastBalance, error: "error" in result ? result.error : "Unable to read balance." }
     },
     async () => {
       const current = generation
+      let account: { id: string; email: string }
+      try {
+        account = await data.identity()
+      } catch (error) {
+        return { error: identityError(error) }
+      }
+      if (current !== generation) return { error: "Signed out." }
       const result = await data.sessions()
       if (current !== generation) return { error: "Signed out." }
       if ("sessions" in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
-        history.recordSessions(result.sessions, result.complete === true, lastSessions.updatedAt)
+        history.recordSessions(
+          result.sessions,
+          result.complete === true,
+          lastSessions.updatedAt,
+          account.id,
+        )
         return lastSessions
       }
       return { ...lastSessions, error: result.error ?? "Unable to read sessions." }
@@ -54,6 +83,12 @@ export function createDesktopRefresh(
   )
   return {
     ...scheduler,
+    async queryHistory() {
+      const current = generation
+      const account = await data.identity()
+      if (closed || current !== generation) throw new Error("History request cancelled")
+      return history.query(account.id)
+    },
     refresh: (manual = false) =>
       closed ? Promise.reject(new Error("Refresh closed")) : scheduler.refresh(manual),
     start: () => {

@@ -3,6 +3,31 @@ import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
 import { requestOAuthToken } from "./oauth-token"
 
+type Identity = { id: string; email: string }
+
+async function getIdentity(token: string, signal: AbortSignal): Promise<Identity> {
+  const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  })
+  if (!response.ok) throw new Error("Unable to verify Google identity")
+  const value: unknown = await response.json()
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("sub" in value) ||
+    typeof value.sub !== "string" ||
+    !value.sub ||
+    !("email" in value) ||
+    typeof value.email !== "string" ||
+    !value.email ||
+    !("email_verified" in value) ||
+    value.email_verified !== true
+  )
+    throw new Error("Unable to verify Google identity")
+  return { id: value.sub, email: value.email }
+}
+
 type Store = {
   load: () => Promise<string | undefined>
   save: (token: string) => Promise<void>
@@ -45,7 +70,18 @@ export function createOAuthService(
     }
     const credentials = createOAuth(options)
     const data = createColabData(() => credentials.token())
-    return { shutdown, options, data }
+    let identity: Promise<Identity> | undefined
+    const getCurrentIdentity = () => {
+      identity ??= credentials
+        .token()
+        .then((token) => getIdentity(token, shutdown.signal))
+        .catch((error) => {
+          identity = undefined
+          throw error
+        })
+      return identity
+    }
+    return { shutdown, options, data, identity: getCurrentIdentity }
   }
   let session = makeSession()
   const invalidate = () => {
@@ -80,7 +116,9 @@ export function createOAuthService(
         await oauthLogin({
           ...session.options,
           open,
-          save: (token, signal) => {
+          save: async (token, signal, accessToken) => {
+            if (!accessToken) throw new Error("Unable to verify Google identity")
+            await getIdentity(accessToken, signal)
             const write = writes.then(async () => {
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
               const previous = await store.load()
@@ -121,6 +159,12 @@ export function createOAuthService(
       } finally {
         changing = false
       }
+    },
+    identity: async () => {
+      const current = generation
+      const identity = await session.identity()
+      if (current !== generation || closed) throw new Error("Service unavailable")
+      return identity
     },
     balance: () =>
       changing ? Promise.resolve({ error: "Service unavailable" }) : session.data.balance(),

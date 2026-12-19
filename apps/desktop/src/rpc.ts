@@ -15,6 +15,8 @@ export type DesktopRPC = {
     requests: {
       oauthClientId: { params: undefined; response: string }
       oauthConfigured: { params: undefined; response: boolean }
+      oauthIdentity: { params: undefined; response: { id: string; email: string } | null }
+      history: { params: undefined; response: { balances: unknown[]; sessions: unknown[] } }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string } }
       cancelSignIn: { params: undefined; response: void }

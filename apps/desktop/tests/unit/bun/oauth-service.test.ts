@@ -14,6 +14,8 @@ test.each([
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       if (!url.includes("oauth2.googleapis.com")) return Response.json({ currentBalance: 7 })
       const params = init?.body as URLSearchParams
       if (params.get("grant_type") === "refresh_token")
@@ -74,6 +76,8 @@ test("sign-in recovers after a refresh token is revoked", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       if (!url.includes("oauth2.googleapis.com")) return Response.json({ currentBalance: 9 })
       const params = init?.body as URLSearchParams
       if (params.get("refresh_token") === "revoked")
@@ -251,6 +255,8 @@ test("signing in again replaces the cached access token", async () => {
           }),
         )
       }
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
       seen.push(new Headers(init?.headers).get("Authorization") ?? "")
       return new Response(JSON.stringify({ currentBalance: 1 }))
     }),
@@ -336,14 +342,16 @@ test("cancelling during credential storage restores the previous login", async (
   })
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () =>
-      Response.json({
-        access_token: "access",
-        expires_in: 3600,
-        refresh_token: "new",
-        scope:
-          "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
-      }),
+    vi.fn(async (url: string) =>
+      url.includes("openidconnect.googleapis.com")
+        ? Response.json({ sub: "user", email: "user@example.com", email_verified: true })
+        : Response.json({
+            access_token: "access",
+            expires_in: 3600,
+            refresh_token: "new",
+            scope:
+              "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+          }),
     ),
   )
   const service = createOAuthService(

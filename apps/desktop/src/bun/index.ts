@@ -10,6 +10,7 @@ import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
 import type { DesktopRPC } from "../rpc"
+import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
@@ -136,6 +137,7 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
       platform: () => process.platform,
       refreshPanel: ({ manual }) => refresh.refresh(manual),
       ...auth,
+      ...accountRequests(oauth, refresh),
       signIn: createBundledSignIn(auth.signIn, {
         clientId: dev
           ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()

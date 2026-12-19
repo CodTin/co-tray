@@ -39,7 +39,7 @@ test("sign in refreshes the panel and sign out invalidates it", async () => {
   expect(refresh.refresh).toHaveBeenCalledOnce()
   await auth.signOut()
   expect(oauth.signOut).toHaveBeenCalledOnce()
-  expect(refresh.invalidate).toHaveBeenCalledTimes(2)
+  expect(refresh.invalidate).toHaveBeenCalledTimes(3)
   expect(onSignedOut).toHaveBeenCalledOnce()
 })
 

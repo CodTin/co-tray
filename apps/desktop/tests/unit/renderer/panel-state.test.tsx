@@ -24,6 +24,7 @@ function setup(
       oauthClientId: async () => "client",
       oauthConfigured: async () => true,
       oauthSignedIn: signedIn,
+      oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
       signIn: async () => ({}),
       signOut: async () => {},
     },

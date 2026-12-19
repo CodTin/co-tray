@@ -7,6 +7,7 @@ const { requests } = vi.hoisted(() => ({
     oauthClientId: vi.fn().mockResolvedValue(""),
     oauthConfigured: vi.fn().mockResolvedValue(false),
     oauthSignedIn: vi.fn().mockResolvedValue(false),
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),
     cancelSignIn: vi.fn().mockResolvedValue(undefined),
@@ -150,6 +151,7 @@ test("restores sign-in controls from stored credentials and allows signing out",
   vi.resetModules()
   await import("../../../src/renderer/main")
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  expect(await screen.findByText("user@example.com")).toBeTruthy()
   fireEvent.click(await screen.findByRole("button", { name: "Sign out" }))
   expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()

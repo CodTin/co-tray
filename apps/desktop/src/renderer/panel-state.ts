@@ -18,6 +18,21 @@ export function usePanelState(
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [identity, setIdentity] = useState<{ id: string; email: string } | null>(null)
+  useEffect(() => {
+    let active = true
+    setIdentity(null)
+    if (signedIn)
+      void rpc.request
+        .oauthIdentity()
+        .then((value) => {
+          if (active) setIdentity(value)
+        })
+        .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [signedIn, rpc.request])
   const [signingIn, setSigningIn] = useState(false)
   const [authError, setAuthError] = useState("")
   useEffect(() => {
@@ -155,6 +170,7 @@ export function usePanelState(
   return {
     balance,
     accountOpen,
+    identity,
     setAccountOpen,
     refreshing,
     signedIn,

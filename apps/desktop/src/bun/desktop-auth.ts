@@ -147,6 +147,7 @@ export function createDesktopAuth(options: Options) {
           }
           await oauth.signIn()
           if (current !== authGeneration) return { error: "Sign in cancelled." }
+          refresh.invalidate()
           void refresh.refresh()
           return {}
         } catch (error) {

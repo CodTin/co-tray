@@ -5,8 +5,22 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { createColabData } from "../src/bun/colab-data"
-import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
+
+function createDesktopRefresh(
+  data:
+    | Parameters<typeof createVerifiedDesktopRefresh>[0]
+    | Omit<Parameters<typeof createVerifiedDesktopRefresh>[0], "identity">,
+  path: string,
+  onUpdate?: Parameters<typeof createVerifiedDesktopRefresh>[2],
+) {
+  return createVerifiedDesktopRefresh(
+    { identity: async () => ({ id: "test-account", email: "test@example.com" }), ...data },
+    path,
+    onUpdate,
+  )
+}
 
 test("refresh persists valid balances across restarts without sensitive responses", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-history-"))
@@ -314,6 +328,7 @@ test("closing prevents late writes and future refreshes", async () => {
   )
   try {
     const pending = desktop.refresh()
+    await Promise.resolve()
     desktop.close()
     release({ balance: 1 })
     await pending
@@ -337,6 +352,7 @@ test("history keeps actual creation times when later observations are estimated"
       [{ endpoint: "one", name: "one", hardware: "CPU", createdAt: "2025-01-01T00:00:00Z" }],
       true,
       Date.parse("2025-01-02T00:00:00Z"),
+      "test-account",
     )
     history.recordSessions(
       [
@@ -350,6 +366,7 @@ test("history keeps actual creation times when later observations are estimated"
       ],
       false,
       Date.parse("2025-01-04T00:00:00Z"),
+      "test-account",
     )
     history.close()
     const db = new Database(path, { readonly: true })
@@ -373,7 +390,7 @@ test("history rolls back a complete observation if one session cannot be saved",
   const history = createHistory(path)
   try {
     const session = { endpoint: "one", name: "one", hardware: "CPU" }
-    history.recordSessions([session], true, Date.parse("2025-01-01T00:00:00Z"))
+    history.recordSessions([session], true, Date.parse("2025-01-01T00:00:00Z"), "test-account")
     history.recordSessions(
       [
         { ...session, hardware: "T4" },
@@ -381,6 +398,7 @@ test("history rolls back a complete observation if one session cannot be saved",
       ],
       true,
       Date.parse("2025-01-02T00:00:00Z"),
+      "test-account",
     )
     history.close()
     const db = new Database(path, { readonly: true })
@@ -389,6 +407,234 @@ test("history rolls back a complete observation if one session cannot be saved",
     ])
     db.close()
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history isolates accounts sharing a session endpoint across restarts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-accounts-"))
+  const path = join(dir, "history.sqlite")
+  try {
+    let history = createHistory(path)
+    history.recordBalance(10, "2025-01-01T00:00:00.000Z", "google-a")
+    history.recordSessions(
+      [{ endpoint: "same", name: "same", hardware: "T4" }],
+      true,
+      Date.parse("2025-01-01T00:00:00Z"),
+      "google-a",
+    )
+    history.recordBalance(20, "2025-01-02T00:00:00.000Z", "google-b")
+    history.recordSessions(
+      [{ endpoint: "same", name: "same", hardware: "CPU" }],
+      true,
+      Date.parse("2025-01-02T00:00:00Z"),
+      "google-b",
+    )
+    history.close()
+    history = createHistory(path)
+    expect(history.query("google-a")).toMatchObject({
+      balances: [{ balance: 10 }],
+      sessions: [{ endpoint: "same", hardware: "T4" }],
+    })
+    expect(history.query("google-b")).toMatchObject({
+      balances: [{ balance: 20 }],
+      sessions: [{ endpoint: "same", hardware: "CPU" }],
+    })
+    expect(history.query("")).toEqual({ balances: [], sessions: [] })
+    history.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh records only verified accounts and isolates their history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-verified-"))
+  const path = join(dir, "history.sqlite")
+  let identity = ""
+  const data = {
+    identity: async () => {
+      if (!identity) throw new Error("unknown")
+      return { id: identity, email: `${identity}@example.com` }
+    },
+    balance: async () => ({ balance: identity === "a" ? 1 : 2 }),
+    sessions: async () => ({
+      sessions: [{ endpoint: "same", name: "same", hardware: identity }],
+      complete: true,
+    }),
+  }
+  const desktop = createDesktopRefresh(data, path)
+  try {
+    await desktop.refresh()
+    identity = "a"
+    await desktop.refresh()
+    identity = "b"
+    desktop.invalidate()
+    await desktop.refresh()
+    expect(await desktop.queryHistory()).toMatchObject({
+      balances: [{ balance: 2 }],
+      sessions: [{ hardware: "b" }],
+    })
+    identity = "a"
+    desktop.invalidate()
+    expect(await desktop.queryHistory()).toMatchObject({
+      balances: [{ balance: 1 }],
+      sessions: [{ hardware: "a" }],
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("legacy observations remain unclaimed through repeated upgrades", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-legacy-"))
+  const path = join(dir, "history.sqlite")
+  try {
+    const old = new Database(path)
+    old.run("CREATE TABLE balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)")
+    old.run("INSERT INTO balance_history VALUES ('old', 7)")
+    old.run(
+      "CREATE TABLE session_history (endpoint TEXT PRIMARY KEY, name TEXT NOT NULL, hardware TEXT NOT NULL, created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL, last_observed_at TEXT NOT NULL)",
+    )
+    old.run(
+      "INSERT INTO session_history VALUES ('same', 'same', 'CPU', NULL, NULL, 'first', 'last')",
+    )
+    old.close()
+    for (let i = 0; i < 2; i++) {
+      const history = createHistory(path)
+      expect(history.query("account")).toEqual({ balances: [], sessions: [] })
+      history.close()
+    }
+    const migrated = new Database(path, { readonly: true })
+    expect(migrated.query("SELECT account_id, balance FROM balance_history").all()).toEqual([
+      { account_id: null, balance: 7 },
+    ])
+    expect(migrated.query("SELECT account_id, endpoint FROM session_history").all()).toEqual([
+      { account_id: null, endpoint: "same" },
+    ])
+    migrated.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("missing credentials still prompt the user to sign in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-no-identity-"))
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => {
+        throw new Error("Sign in required")
+      },
+      balance: async () => ({ balance: 5 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    expect((await desktop.refresh()).balance).toEqual({
+      error: "Sign in required. Please sign in again.",
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC uses the verified account for matching endpoints", async () => {
+  const { defineElectrobunRPC } = await import("../.hutch/devkit/api/sdks/main/entries/rpc")
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rpc-"))
+  let id = "a"
+  const data = {
+    identity: async () => ({ id, email: `${id}@example.com` }),
+    balance: async () => ({ balance: id === "a" ? 1 : 2 }),
+    sessions: async () => ({
+      sessions: [{ endpoint: "same", name: "same", hardware: id }],
+      complete: true,
+    }),
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"))
+  const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
+    handlers: { requests: accountRequests(data, desktop) },
+  })
+  const view = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "webview">("webview", {
+    handlers: {},
+  })
+  let receiveMain!: (packet: unknown) => void
+  let receiveView!: (packet: unknown) => void
+  main.setTransport({
+    registerHandler: (handler) => {
+      receiveMain = handler
+    },
+    send: (packet) => receiveView(packet),
+  })
+  view.setTransport({
+    registerHandler: (handler) => {
+      receiveView = handler
+    },
+    send: (packet) => receiveMain(packet),
+  })
+  try {
+    await desktop.refresh()
+    id = "b"
+    desktop.invalidate()
+    await desktop.refresh()
+    expect(await view.request.oauthIdentity()).toEqual({ id: "b", email: "b@example.com" })
+    expect(await view.request.history()).toMatchObject({
+      balances: [{ balance: 2 }],
+      sessions: [{ hardware: "b" }],
+    })
+    id = "a"
+    desktop.invalidate()
+    expect(await view.request.history()).toMatchObject({
+      balances: [{ balance: 1 }],
+      sessions: [{ hardware: "a" }],
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("late account responses cannot enter the new account history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-late-"))
+  let id = "a"
+  let release!: (value: { balance: number }) => void
+  let started!: () => void
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const updates: unknown[] = []
+  const data = {
+    identity: async () => ({ id, email: `${id}@example.com` }),
+    balance: () =>
+      id === "a"
+        ? new Promise<{ balance: number }>((resolve) => {
+            release = resolve
+            started()
+          })
+        : Promise.resolve({ balance: 2 }),
+    sessions: async () => ({ sessions: [], complete: true }),
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"), (value) =>
+    updates.push(value),
+  )
+  try {
+    const old = desktop.refresh()
+    await began
+    id = "b"
+    desktop.invalidate()
+    updates.length = 0
+    await desktop.refresh()
+    release({ balance: 1 })
+    await old
+    expect(await desktop.queryHistory()).toMatchObject({ balances: [{ balance: 2 }] })
+    expect(updates).not.toContainEqual({ balance: { balance: 1 } })
+    id = "a"
+    desktop.invalidate()
+    expect((await desktop.queryHistory()).balances).toEqual([])
+  } finally {
+    desktop.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

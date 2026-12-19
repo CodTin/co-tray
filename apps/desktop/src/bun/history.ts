@@ -24,7 +24,14 @@ export function createHistory(path: string) {
     db.run(
       "CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)",
     )
-    insert = db.prepare("INSERT INTO balance_history (collected_at, balance) VALUES (?, ?)")
+    const balanceColumns = db.query("PRAGMA table_info(balance_history)").all() as {
+      name: string
+    }[]
+    if (!balanceColumns.some((column) => column.name === "account_id"))
+      db.run("ALTER TABLE balance_history ADD COLUMN account_id TEXT")
+    insert = db.prepare(
+      "INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, ?)",
+    )
     db.run(`CREATE TABLE IF NOT EXISTS session_history (
     endpoint TEXT PRIMARY KEY, name TEXT NOT NULL, hardware TEXT NOT NULL,
     created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
@@ -35,10 +42,24 @@ export function createHistory(path: string) {
       db.run("ALTER TABLE session_history ADD COLUMN active INTEGER NOT NULL DEFAULT -1")
     if (!columns.some((column) => column.name === "ended_at"))
       db.run("ALTER TABLE session_history ADD COLUMN ended_at TEXT")
+    if (!columns.some((column) => column.name === "account_id")) {
+      db.run("ALTER TABLE session_history RENAME TO session_history_legacy")
+      db.run(`CREATE TABLE session_history (
+        account_id TEXT, endpoint TEXT NOT NULL, name TEXT NOT NULL, hardware TEXT NOT NULL,
+        created_at TEXT, created_at_source TEXT, first_observed_at TEXT NOT NULL,
+        last_observed_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT -1, ended_at TEXT,
+        PRIMARY KEY (account_id, endpoint)
+      )`)
+      db.run(`INSERT INTO session_history (account_id, endpoint, name, hardware, created_at,
+        created_at_source, first_observed_at, last_observed_at, active, ended_at)
+        SELECT NULL, endpoint, name, hardware, created_at, created_at_source,
+        first_observed_at, last_observed_at, active, ended_at FROM session_history_legacy`)
+      db.run("DROP TABLE session_history_legacy")
+    }
     saveSession = db.prepare(`INSERT INTO session_history
-    (endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
+    (account_id, endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(account_id, endpoint) DO UPDATE SET name = excluded.name, hardware = excluded.hardware,
     created_at = CASE WHEN excluded.created_at IS NOT NULL AND
       (session_history.created_at_source IS NOT 'actual' OR excluded.created_at_source = 'actual')
       THEN excluded.created_at ELSE session_history.created_at END,
@@ -61,27 +82,31 @@ export function createHistory(path: string) {
     console.error("Unable to initialize history storage.")
   }
   return {
-    recordBalance(balance: number, updatedAt: string) {
+    recordBalance(balance: number, updatedAt: string, accountId?: string) {
+      if (!accountId) return
       try {
-        insert?.run(updatedAt, balance)
+        insert?.run(updatedAt, balance, accountId)
       } catch {
         console.error("Unable to save balance history.")
       }
     },
-    recordSessions(sessions: Sessions, complete: boolean, updatedAt: number) {
+    recordSessions(sessions: Sessions, complete: boolean, updatedAt: number, accountId?: string) {
+      if (!accountId) return
       try {
         const observed = new Date(updatedAt).toISOString()
         if (!db || !saveSession) throw new Error("History unavailable")
         const historyDb = db
         const save = saveSession
         historyDb.transaction(() => {
-          if (complete) historyDb.run("UPDATE session_history SET active = 0")
+          if (complete)
+            historyDb.run("UPDATE session_history SET active = 0 WHERE account_id = ?", [accountId])
           for (const session of sessions) {
             const created =
               session.createdAt && Number.isFinite(Date.parse(session.createdAt))
                 ? new Date(session.createdAt).toISOString()
                 : null
             save.run(
+              accountId,
               session.endpoint,
               session.name,
               session.hardware,
@@ -95,6 +120,21 @@ export function createHistory(path: string) {
         })()
       } catch {
         console.error("Unable to save session history.")
+      }
+    },
+    query(accountId: string) {
+      if (!accountId || !db) return { balances: [], sessions: [] }
+      return {
+        balances: db
+          .query(
+            "SELECT collected_at, balance FROM balance_history WHERE account_id = ? ORDER BY rowid",
+          )
+          .all(accountId),
+        sessions: db
+          .query(
+            "SELECT endpoint, name, hardware, created_at, created_at_source, first_observed_at, last_observed_at, active, ended_at FROM session_history WHERE account_id = ? ORDER BY endpoint",
+          )
+          .all(accountId),
       }
     },
     close() {

@@ -17,6 +17,7 @@ export type DesktopRPC = {
       oauthConfigured: { params: undefined; response: boolean }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string } }
+      cancelSignIn: { params: undefined; response: void }
       signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }
       refreshPanel: {

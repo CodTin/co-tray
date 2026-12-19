@@ -51,8 +51,13 @@ export function usePanelState(
       sessions: list,
     }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
       if (!active || current !== generation.current) return
-      if (result?.error?.startsWith("Sign in ") || list?.error?.startsWith("Sign in "))
+      const authFailure = [result?.error, list?.error].find((error) =>
+        error?.startsWith("Sign in "),
+      )
+      if (authFailure) {
         setSignedIn(false)
+        setAuthError(authFailure)
+      }
       if (result) setBalance(result)
       if (!list) return
       setSessionsLoaded(true)
@@ -101,7 +106,7 @@ export function usePanelState(
     setSessionsLoaded(false)
     setAuthError("")
     void rpc.request
-      .signIn()
+      .signIn(undefined, { maxRequestTime: Infinity })
       .then((result) => {
         if (current !== generation.current) return
         if (result?.error) setAuthError(result.error)
@@ -119,6 +124,17 @@ export function usePanelState(
         if (current === generation.current) {
           setSigningIn(false)
         }
+      })
+  }
+  function cancelSignIn() {
+    generation.current++
+    setAuthError("")
+    void rpc.request
+      .cancelSignIn()
+      .then(() => setSigningIn(false))
+      .catch(() => {
+        setSigningIn(false)
+        setAuthError("Unable to cancel sign-in. Try again.")
       })
   }
   function signOut() {
@@ -148,6 +164,7 @@ export function usePanelState(
     sessionsLoaded,
     refresh,
     signIn,
+    cancelSignIn,
     signOut,
   }
 }

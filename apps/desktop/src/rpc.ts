@@ -59,6 +59,7 @@ export type DesktopRPC = {
       smoke: { params: undefined; response: boolean }
       sidebarCollapsed: { params: undefined; response: boolean }
       setSidebarCollapsed: { params: { collapsed: boolean }; response: void }
+      closeDashboard: { params: undefined; response: void }
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }

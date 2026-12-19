@@ -424,3 +424,121 @@ test("background refresh shows progress while preserving content until completio
   expect(screen.queryByRole("status")).toBeNull()
   expect(screen.getByText("7.00 CU")).toBeTruthy()
 })
+
+test("language preference switches navigation and status between Chinese, English, and system", async () => {
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+  expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
+  expect(screen.getAllByText("尚未更新")[0]).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
+  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "system" } })
+  view.unmount()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("keyboard shortcuts work only in the focused dashboard", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const refreshPanel = vi.fn().mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
+  const closeDashboard = vi.fn().mockResolvedValue(undefined)
+  const quitApp = vi.fn().mockResolvedValue(undefined)
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => false,
+      refreshPanel,
+      closeDashboard,
+      quitApp,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{ Sessions: <input aria-label="Search sessions" data-dashboard-search /> }}
+    />,
+  )
+  fireEvent.keyDown(window, { key: "3", metaKey: true })
+  expect(screen.getByRole("button", { name: "Sessions" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.keyDown(window, { key: "f", metaKey: true })
+  expect(document.activeElement).toBe(screen.getByLabelText("Search sessions"))
+  fireEvent.keyDown(window, { key: ",", metaKey: true })
+  expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.keyDown(window, { key: "r", metaKey: true })
+  await waitFor(() => expect(refreshPanel).toHaveBeenCalledWith({ manual: true }))
+  fireEvent.keyDown(window, { key: "w", metaKey: true })
+  fireEvent.keyDown(window, { key: "q", metaKey: true })
+  expect(closeDashboard).toHaveBeenCalledOnce()
+  expect(quitApp).toHaveBeenCalledOnce()
+  focus.mockReturnValue(false)
+  fireEvent.keyDown(window, { key: "1", metaKey: true })
+  expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page")
+  focus.mockRestore()
+})
+
+test("system language and saved preference survive reopening", () => {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN")
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const subscribe = () => () => {}
+  const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+  language.mockRestore()
+})
+
+test("search shortcut is not consumed when the current page has no registered search", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{ Sessions: <input data-dashboard-search /> }}
+    />,
+  )
+  const event = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true })
+  window.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(false)
+  focus.mockRestore()
+})
+
+test("Escape closes only the topmost open dashboard dialog", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{
+        Overview: (
+          <>
+            <dialog open aria-label="First" />
+            <dialog open aria-label="Second" />
+          </>
+        ),
+      }}
+    />,
+  )
+  const first = screen.getByRole("dialog", { name: "First" }) as HTMLDialogElement
+  const second = screen.getByRole("dialog", { name: "Second" }) as HTMLDialogElement
+  second.close = () => second.removeAttribute("open")
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(first.hasAttribute("open")).toBe(true)
+  expect(second.hasAttribute("open")).toBe(false)
+  focus.mockRestore()
+})

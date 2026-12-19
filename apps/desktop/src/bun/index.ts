@@ -284,6 +284,9 @@ const makeRPC = () =>
           mkdirSync(configDir, { recursive: true })
           writeFileSync(sidebarFile, JSON.stringify(collapsed))
         },
+        closeDashboard: () => {
+          dashboard?.close()
+        },
         openDashboard: () => {
           openDashboard()
         },

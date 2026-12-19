@@ -9,6 +9,7 @@ const { requests } = vi.hoisted(() => ({
     oauthSignedIn: vi.fn().mockResolvedValue(false),
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),
+    cancelSignIn: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue("test"),
     smoke: vi.fn().mockResolvedValue(false),
   },
@@ -218,5 +219,41 @@ test("signed-out panel offers Google sign-in without asking for client credentia
   expect(screen.queryByLabelText(/client (id|secret)/i)).toBeNull()
   expect(screen.queryByText("Balance")).toBeNull()
   fireEvent.click(button)
-  await waitFor(() => expect(requests.signIn).toHaveBeenCalledWith())
+  await waitFor(() =>
+    expect(requests.signIn).toHaveBeenCalledWith(undefined, { maxRequestTime: Infinity }),
+  )
+})
+
+test("cancel ignores a late sign-in result and restores retry", async () => {
+  let finish!: (value: object) => void
+  requests.oauthSignedIn.mockResolvedValueOnce(false)
+  requests.signIn.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  requests.refreshPanel.mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  await screen.findByRole("button", { name: "Sign in" })
+  finish({})
+  await waitFor(() => expect(requests.cancelSignIn).toHaveBeenCalled())
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+})
+
+test("missing permissions offers an explanation and sign-in retry", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: { error: "Sign in again and select the Colab and email permissions on Google." },
+    sessions: { error: "Sign in again and select the Colab and email permissions on Google." },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  expect(await screen.findByText(/Colab and email permissions/)).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
 })

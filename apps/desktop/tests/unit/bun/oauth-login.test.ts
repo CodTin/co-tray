@@ -52,3 +52,65 @@ test("cancels an outstanding login", async () => {
     }),
   ).rejects.toThrow("cancelled")
 })
+
+test("cancellation during token exchange prevents a late login", async () => {
+  const controller = new AbortController()
+  let finish!: (value: { refresh_token: string }) => void
+  let started!: () => void
+  const exchanging = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let saved = false
+  const login = oauthLogin({
+    clientId: "client",
+    signal: controller.signal,
+    open: async (address) => {
+      const url = new URL(address)
+      const callback = new URL(url.searchParams.get("redirect_uri")!)
+      callback.searchParams.set("state", url.searchParams.get("state")!)
+      callback.searchParams.set("code", "code")
+      await fetch(callback)
+    },
+    request: () => {
+      started()
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    },
+    save: async () => {
+      saved = true
+    },
+  })
+  await exchanging
+  controller.abort()
+  finish({ refresh_token: "late" })
+  await expect(login).rejects.toThrow("cancelled")
+  expect(saved).toBe(false)
+})
+
+test("timeout during token exchange prevents a late login", async () => {
+  let finish!: (value: { refresh_token: string }) => void
+  let saved = false
+  const login = oauthLogin({
+    clientId: "client",
+    timeoutMs: 30,
+    open: async (address) => {
+      const url = new URL(address)
+      const callback = new URL(url.searchParams.get("redirect_uri")!)
+      callback.searchParams.set("state", url.searchParams.get("state")!)
+      callback.searchParams.set("code", "code")
+      await fetch(callback)
+    },
+    request: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    save: async () => {
+      saved = true
+    },
+  })
+  await expect(login).rejects.toThrow("timed out")
+  finish({ refresh_token: "late" })
+  await Promise.resolve()
+  expect(saved).toBe(false)
+})

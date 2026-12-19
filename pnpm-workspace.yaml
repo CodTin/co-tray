@@ -24,7 +24,7 @@ catalog:
   "@testing-library/react": "^16"
   "@testing-library/dom": "^10"
   "jsdom": "^28"
-  "@commitlint/cli": "^20"
+  "@commitlint/cli": "^21"
   "@commitlint/config-conventional": "^20"
   "@vitest/coverage-v8": 5.1.2
   "oxc-parser": "0.161.0"

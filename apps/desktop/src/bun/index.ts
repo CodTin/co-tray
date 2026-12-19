@@ -178,6 +178,11 @@ const rpc = BrowserView.defineRPC<DesktopRPC>({
         await initializing?.catch(() => {})
         await auth.signOut()
       },
+      cancelSignIn: async () => {
+        signInGeneration++
+        await initializing?.catch(() => {})
+        await auth.cancelSignIn()
+      },
       smoke: () => smoke,
       openDashboard: () => {
         openDashboard()

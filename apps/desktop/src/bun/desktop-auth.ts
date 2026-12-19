@@ -49,6 +49,7 @@ export function createDesktopAuth(options: Options) {
   } = options
   let signingIn = false
   let bundledSecret: string | undefined
+  let loginDone: Promise<void> | undefined
   let authGeneration = 0
   let credentialTransition: Promise<void> | undefined
   const pendingFile = configFile + ".pending"
@@ -100,6 +101,10 @@ export function createDesktopAuth(options: Options) {
     }) => {
       if (signingIn) return { error: "Sign in is already in progress." }
       signingIn = true
+      let finishLogin!: () => void
+      loginDone = new Promise<void>((resolve) => {
+        finishLogin = resolve
+      })
       try {
         const value = next.trim()
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
@@ -166,6 +171,7 @@ export function createDesktopAuth(options: Options) {
             return {
               error: "Unable to update credentials. Check Keychain and storage access, then retry.",
             }
+          if (current !== authGeneration) return { error: "Sign in cancelled." }
           const message = error instanceof Error ? error.message : ""
           if (
             message === "Unable to save token in Keychain" ||
@@ -184,7 +190,7 @@ export function createDesktopAuth(options: Options) {
                 "Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry.",
             }
           if (message === "Colab permission not granted")
-            return { error: "Sign in again and select the Colab access permission on Google." }
+            return { error: "Sign in again and select the Colab and email permissions on Google." }
           if (message === "Unable to contact the OAuth server")
             return {
               error: "Unable to contact the OAuth server. Check your connection and retry.",
@@ -199,7 +205,14 @@ export function createDesktopAuth(options: Options) {
         }
       } finally {
         signingIn = false
+        finishLogin()
       }
+    },
+    cancelSignIn: async () => {
+      authGeneration++
+      await credentialTransition?.catch(() => {})
+      oauth.cancelSignIn()
+      await loginDone
     },
     signOut: async () => {
       authGeneration++

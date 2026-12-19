@@ -47,3 +47,27 @@ test("rejects tokens without the Colab permission", async () => {
     ),
   ).rejects.toThrow("Colab permission not granted")
 })
+
+test("distinguishes revoked refresh grants from temporary server errors", async () => {
+  const params = new URLSearchParams({ grant_type: "refresh_token" })
+  await expect(
+    requestOAuthToken(params, async () =>
+      Response.json({ error: "invalid_grant" }, { status: 400 }),
+    ),
+  ).rejects.toThrow("Sign in required")
+  await expect(
+    requestOAuthToken(params, async () => new Response("unavailable", { status: 503 })),
+  ).rejects.toThrow("Unable to contact the OAuth server")
+})
+
+test("rejects tokens without the email permission", async () => {
+  await expect(
+    requestOAuthToken(new URLSearchParams(), async () =>
+      Response.json({
+        access_token: "access",
+        expires_in: 3600,
+        scope: "https://www.googleapis.com/auth/colaboratory",
+      }),
+    ),
+  ).rejects.toThrow("Colab permission not granted")
+})

@@ -7,6 +7,7 @@ function setup(configDir = "/unused") {
   const oauth = {
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),
+    cancelSignIn: vi.fn(),
     changeClientId: vi.fn().mockResolvedValue(undefined),
     setClientSecret: vi.fn(),
   }
@@ -526,4 +527,22 @@ test("failed refresh token deletion leaves credential updates blocked", async ()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("cancelled sign-in ignores a late result and permits retry", async () => {
+  const { auth, oauth, refresh } = setup()
+  let finish!: () => void
+  oauth.signIn.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+  )
+  const login = auth.signIn({ clientId: "example.apps.googleusercontent.com" })
+  const cancelled = auth.cancelSignIn()
+  finish()
+  await cancelled
+  expect(await login).toEqual({ error: "Sign in cancelled." })
+  expect(refresh.refresh).not.toHaveBeenCalled()
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
 })

@@ -111,6 +111,184 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+test("bundled configuration retains the same client's login across restarts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-upgrade-"))
+  try {
+    writeFileSync(join(dir, "client"), "example.apps.googleusercontent.com")
+    const first = setup(dir)
+    await first.auth.initializeBundled({
+      clientId: "example.apps.googleusercontent.com",
+      clientSecret: "bundled",
+    })
+    expect(await first.auth.oauthSignedIn()).toBe(true)
+    expect(first.oauth.signOut).not.toHaveBeenCalled()
+    expect(first.oauth.changeClientId).not.toHaveBeenCalled()
+    expect(first.oauth.setClientSecret).toHaveBeenCalledWith("bundled")
+    await first.auth.signIn({
+      clientId: "example.apps.googleusercontent.com",
+      clientSecret: "bundled",
+    })
+    expect(first.oauth.signOut).not.toHaveBeenCalled()
+    expect(first.saveClientSecret).not.toHaveBeenCalled()
+    const restarted = setup(dir)
+    await restarted.auth.initializeBundled({
+      clientId: "example.apps.googleusercontent.com",
+      clientSecret: "bundled",
+    })
+    expect(await restarted.auth.oauthSignedIn()).toBe(true)
+    expect(restarted.oauth.signOut).not.toHaveBeenCalled()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("upgrade to another client requires sign-in and preserves history across restarts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-upgrade-client-"))
+  let token: string | undefined = "old-refresh"
+  let deletes = 0
+  const fetch = vi.fn()
+  vi.stubGlobal("fetch", fetch)
+  const start = async () => {
+    const clientId = readFileSync(join(dir, "client"), "utf8")
+    const oauth = createOAuthService(
+      clientId,
+      {
+        load: async () => token,
+        save: async (value) => {
+          token = value
+        },
+        delete: async () => {
+          deletes++
+          token = undefined
+        },
+      },
+      async () => {},
+    )
+    const auth = createDesktopAuth({
+      clientId,
+      hasClientSecret: true,
+      configDir: dir,
+      configFile: join(dir, "client"),
+      oauth,
+      refresh: { invalidate: vi.fn(), refresh: vi.fn(), pause: vi.fn(), resume: vi.fn() },
+      loadRefreshToken: async () => token,
+      saveClientSecret: vi.fn(),
+      deleteClientSecret: vi.fn(),
+      onSignedOut: vi.fn(),
+    })
+    await auth.initializeBundled({
+      clientId: "new.apps.googleusercontent.com",
+      clientSecret: "new-secret",
+    })
+    return { auth, oauth }
+  }
+  try {
+    writeFileSync(join(dir, "client"), "old.apps.googleusercontent.com")
+    writeFileSync(join(dir, "history.sqlite"), "history")
+    const first = await start()
+    expect(await first.auth.oauthSignedIn()).toBe(false)
+    expect(await first.oauth.balance()).toEqual({
+      error: "Sign in required. Please sign in again.",
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    first.oauth.stop()
+    const restarted = await start()
+    expect(await restarted.auth.oauthSignedIn()).toBe(false)
+    expect(deletes).toBe(1)
+    expect(readFileSync(join(dir, "history.sqlite"), "utf8")).toBe("history")
+    restarted.oauth.stop()
+  } finally {
+    vi.unstubAllGlobals()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("interrupted upgrade blocks old credentials until migration succeeds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-upgrade-retry-"))
+  try {
+    const first = setup(dir)
+    first.deleteClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
+    await expect(
+      first.auth.initializeBundled({
+        clientId: "other.apps.googleusercontent.com",
+        clientSecret: "bundled",
+      }),
+    ).rejects.toThrow()
+    expect(await first.auth.oauthSignedIn()).toBe(false)
+    const restarted = setup(dir)
+    expect(await restarted.auth.oauthSignedIn()).toBe(false)
+    await restarted.auth.initializeBundled({
+      clientId: "other.apps.googleusercontent.com",
+      clientSecret: "bundled",
+    })
+    expect(readFileSync(join(dir, "client"), "utf8")).toBe("other.apps.googleusercontent.com")
+    expect(restarted.oauth.changeClientId).toHaveBeenCalledWith("other.apps.googleusercontent.com")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("same-client upgrade refreshes with bundled credentials after each restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-upgrade-refresh-"))
+  const requests: URLSearchParams[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("oauth2.googleapis.com")) {
+        requests.push(init?.body as URLSearchParams)
+        return new Response(
+          JSON.stringify({
+            access_token: "access",
+            expires_in: 3600,
+            scope:
+              "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+          }),
+        )
+      }
+      return new Response(JSON.stringify({ currentBalance: 7 }))
+    }),
+  )
+  try {
+    writeFileSync(join(dir, "client"), "example.apps.googleusercontent.com")
+    writeFileSync(join(dir, "history.sqlite"), "history")
+    for (let i = 0; i < 2; i++) {
+      const oauth = createOAuthService(
+        "example.apps.googleusercontent.com",
+        { load: async () => "old-refresh", save: vi.fn(), delete: vi.fn() },
+        async () => {},
+      )
+      const auth = createDesktopAuth({
+        clientId: "example.apps.googleusercontent.com",
+        hasClientSecret: false,
+        configDir: dir,
+        configFile: join(dir, "client"),
+        oauth,
+        refresh: { invalidate: vi.fn(), refresh: vi.fn(), pause: vi.fn(), resume: vi.fn() },
+        loadRefreshToken: async () => "old-refresh",
+        saveClientSecret: vi.fn(),
+        deleteClientSecret: vi.fn(),
+        onSignedOut: vi.fn(),
+      })
+      await auth.initializeBundled({
+        clientId: "example.apps.googleusercontent.com",
+        clientSecret: "bundled",
+      })
+      expect(await oauth.balance()).toEqual({ balance: 7 })
+      oauth.stop()
+    }
+    expect(requests).toHaveLength(2)
+    for (const request of requests) {
+      expect(request.get("client_id")).toBe("example.apps.googleusercontent.com")
+      expect(request.get("client_secret")).toBe("bundled")
+      expect(request.get("refresh_token")).toBe("old-refresh")
+    }
+    expect(readFileSync(join(dir, "history.sqlite"), "utf8")).toBe("history")
+  } finally {
+    vi.unstubAllGlobals()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("sign out waits for a client switch to finish before cancelling login", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-auth-race-"))
   try {

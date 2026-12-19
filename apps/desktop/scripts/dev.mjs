@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url"
 
 import { createServer } from "vite-plus"
 
-const envFile = fileURLToPath(new URL("../../../.env.local", import.meta.url))
+const envFile = fileURLToPath(new URL("../.env.local", import.meta.url))
 if (existsSync(envFile)) process.loadEnvFile(envFile)
 for (const name of ["CO_TRAY_GOOGLE_CLIENT_ID", "CO_TRAY_GOOGLE_CLIENT_SECRET"]) {
   if (!process.env[name]?.trim())

@@ -88,3 +88,16 @@ test("sign-out ignores late initial auth, refresh, and prior push", async () => 
   expect(view.result.current.signedIn).toBe(false)
   expect(view.result.current.balance).toBeNull()
 })
+
+test("sign-out notification clears visible account data", async () => {
+  const view = setup(async () => ({
+    balance: { balance: 8 },
+    sessions: { sessions: [{ name: "one", endpoint: "one", hardware: "CPU" }] },
+  }))
+  await waitFor(() => expect(view.result.current.sessions.list?.sessions).toHaveLength(1))
+  act(() => view.push({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } }))
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.balance).toBeNull()
+  expect(view.result.current.sessions.list).toBeNull()
+  expect(view.result.current.identity).toBeNull()
+})

@@ -67,6 +67,15 @@ export function usePanelState(
       sessions: list,
     }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
       if (!active || current !== generation.current) return
+      if (result?.error === "Signed out." || list?.error === "Signed out.") {
+        generation.current++
+        setSignedIn(false)
+        setIdentity(null)
+        setBalance(null)
+        setSessions({ list: null, updatedAt: null, error: null })
+        setSessionsLoaded(false)
+        return
+      }
       const authFailure = [result?.error, list?.error].find((error) =>
         error?.startsWith("Sign in "),
       )
@@ -165,6 +174,7 @@ export function usePanelState(
   function signOut() {
     generation.current++
     setSigningIn(false)
+    setIdentity(null)
     setBalance(null)
     setSessions({ list: null, updatedAt: null, error: null })
     setSessionsLoaded(false)

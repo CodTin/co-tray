@@ -732,3 +732,33 @@ test("sign out stops collection, rejects late responses, and restores only the r
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("refresh exposes independent account metrics and their last successful times", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-metrics-"))
+  let metrics: any = { balance: 0, rate: 0, assignmentsCount: 0 }
+  const desktop = createDesktopRefresh(
+    { balance: async () => metrics, sessions: async () => ({ sessions: [] }) },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const first = (await desktop.refresh()).balance
+    expect(first).toMatchObject({ balance: 0, rate: 0, assignmentsCount: 0 })
+    expect(first.updatedAt).toBeDefined()
+    expect(first.rateUpdatedAt).toBeDefined()
+    expect(first.assignmentsUpdatedAt).toBeDefined()
+    metrics = { rate: 2 }
+    const second = (await desktop.refresh()).balance
+    expect(second).toMatchObject({
+      balance: 0,
+      rate: 2,
+      assignmentsCount: 0,
+      updatedAt: first.updatedAt,
+      assignmentsUpdatedAt: first.assignmentsUpdatedAt,
+      balanceError: expect.any(String),
+      assignmentsError: expect.any(String),
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

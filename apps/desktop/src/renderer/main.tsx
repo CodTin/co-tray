@@ -189,14 +189,29 @@ if (location.search === "?dashboard") {
                 )}
               </div>
               <div>
-                Active<strong>{rows?.length ?? "—"}</strong>
+                CU rate
+                <strong>
+                  {balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`}
+                </strong>
+                {balance?.rateUpdatedAt && (
+                  <small title={new Date(balance.rateUpdatedAt).toLocaleString()}>
+                    Last updated {formatTime(balance.rateUpdatedAt)}
+                  </small>
+                )}
+                {balance?.rateError && (
+                  <small>{balance.rate === undefined ? "Unavailable" : "Stale"}</small>
+                )}
               </div>
               <div>
-                GPUs
-                <strong>
-                  {rows?.filter((row) => row.hardware && !/^(CPU|TPU)\b/i.test(row.hardware))
-                    .length ?? "—"}
-                </strong>
+                Active<strong>{balance?.assignmentsCount ?? "—"}</strong>
+                {balance?.assignmentsUpdatedAt && (
+                  <small title={new Date(balance.assignmentsUpdatedAt).toLocaleString()}>
+                    Last updated {formatTime(balance.assignmentsUpdatedAt)}
+                  </small>
+                )}
+                {balance?.assignmentsError && (
+                  <small>{balance.assignmentsCount === undefined ? "Unavailable" : "Stale"}</small>
+                )}
               </div>
             </div>
             <div
@@ -204,6 +219,12 @@ if (location.search === "?dashboard") {
               aria-live="polite"
             >
               {balance && balance.balance === undefined && <p>Balance unknown.</p>}
+              {balance?.balanceError && !balance.error && (
+                <p>
+                  {balance.balance !== undefined ? "Stale. " : ""}
+                  {balance.balanceError}
+                </p>
+              )}
               {balance?.error && (
                 <p>
                   {balance.balance !== undefined ? "Stale. " : ""}
@@ -216,7 +237,11 @@ if (location.search === "?dashboard") {
                   {sessions.error}
                 </p>
               )}
-              {(balance?.error || sessions.error) && (
+              {(balance?.error ||
+                balance?.balanceError ||
+                balance?.rateError ||
+                balance?.assignmentsError ||
+                sessions.error) && (
                 <button
                   className="retry mt-1 inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-[#282b4010] p-1.5 font-semibold text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:bg-[#ffffff12] dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                   onClick={refresh}

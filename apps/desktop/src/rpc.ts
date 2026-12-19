@@ -6,7 +6,18 @@ export type Session = {
   estimated?: boolean
 }
 
-type BalanceStatus = { balance?: number; updatedAt?: string; error?: string }
+export type BalanceStatus = {
+  balance?: number
+  updatedAt?: string
+  error?: string
+  balanceError?: string
+  rate?: number
+  rateUpdatedAt?: string
+  rateError?: string
+  assignmentsCount?: number
+  assignmentsUpdatedAt?: string
+  assignmentsError?: string
+}
 
 type SessionResult = { sessions: Session[]; updatedAt?: number; error?: string } | { error: string }
 

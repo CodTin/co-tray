@@ -60,10 +60,25 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     stop: () => shutdown.abort(),
     async balance() {
       try {
-        const body = (await query("ccu-info")) as { currentBalance?: unknown }
-        if (typeof body.currentBalance !== "number" || !Number.isFinite(body.currentBalance))
-          throw new Error("Invalid Colab response")
-        return { balance: body.currentBalance }
+        const body = (await query("ccu-info")) as {
+          currentBalance?: unknown
+          consumptionRateHourly?: unknown
+          assignmentsCount?: unknown
+        } | null
+        return {
+          ...(typeof body?.currentBalance === "number" && Number.isFinite(body.currentBalance)
+            ? { balance: body.currentBalance }
+            : {}),
+          ...(typeof body?.consumptionRateHourly === "number" &&
+          Number.isFinite(body.consumptionRateHourly)
+            ? { rate: body.consumptionRateHourly }
+            : {}),
+          ...(typeof body?.assignmentsCount === "number" &&
+          Number.isSafeInteger(body.assignmentsCount) &&
+          body.assignmentsCount >= 0
+            ? { assignmentsCount: body.assignmentsCount }
+            : {}),
+        }
       } catch (error) {
         return { error: failure(error, "balance") }
       }

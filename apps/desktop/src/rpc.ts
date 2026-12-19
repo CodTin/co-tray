@@ -19,6 +19,7 @@ export type DesktopRPC = {
       history: { params: undefined; response: { balances: unknown[]; sessions: unknown[] } }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string } }
+      switchAccount: { params: undefined; response: { error?: string } }
       cancelSignIn: { params: undefined; response: void }
       signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }

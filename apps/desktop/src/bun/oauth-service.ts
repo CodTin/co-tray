@@ -43,6 +43,7 @@ export function createOAuthService(
   let clientSecret: string | undefined
   let changing = false
   let signingIn = false
+  let candidateCommitted = false
   let loginAbort: AbortController | undefined
   let writes = Promise.resolve()
   let generation = 0
@@ -58,7 +59,7 @@ export function createOAuthService(
       load: store.load,
       save: (token: string) => {
         const write = writes.then(async () => {
-          if (current !== generation || shutdown.signal.aborted)
+          if (current !== generation || shutdown.signal.aborted || candidateCommitted)
             throw new Error("Sign in cancelled")
           await store.save(token)
         })
@@ -111,24 +112,40 @@ export function createOAuthService(
       if (closed || changing || signingIn) throw new Error("Service unavailable")
       signingIn = true
       loginAbort = new AbortController()
+      const current = generation
+      let previousToken: string | undefined
       try {
-        const current = generation
         await oauthLogin({
           ...session.options,
           open,
           save: async (token, signal, accessToken) => {
             if (!accessToken) throw new Error("Unable to verify Google identity")
-            await getIdentity(accessToken, signal)
+            const candidate = await getIdentity(accessToken, signal)
+            const restored = await requestOAuthToken(
+              new URLSearchParams({
+                client_id: clientId,
+                ...(clientSecret ? { client_secret: clientSecret } : {}),
+                grant_type: "refresh_token",
+                refresh_token: token,
+              }),
+              undefined,
+              signal,
+            )
+            const restoredIdentity = await getIdentity(restored.access_token, signal)
+            if (candidate.id !== restoredIdentity.id)
+              throw new Error("Unable to verify Google identity")
             const write = writes.then(async () => {
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
               const previous = await store.load()
+              previousToken = previous
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
-              await store.save(token)
+              await store.save(restored.refresh_token ?? token)
               if (signal.aborted || current !== generation) {
                 if (previous) await store.save(previous)
                 else await store.delete()
                 throw new Error("Sign in cancelled")
               }
+              candidateCommitted = true
             })
             writes = write.catch(() => {})
             return write
@@ -139,9 +156,22 @@ export function createOAuthService(
         invalidate()
         session = makeSession()
       } finally {
-        await writes
-        signingIn = false
-        loginAbort = undefined
+        try {
+          await writes
+          if (candidateCommitted && current === generation) {
+            const rollback = writes.then(async () => {
+              if (current !== generation) return
+              if (previousToken) await store.save(previousToken)
+              else await store.delete()
+            })
+            writes = rollback.catch(() => {})
+            await rollback
+          }
+        } finally {
+          candidateCommitted = false
+          signingIn = false
+          loginAbort = undefined
+        }
       }
     },
     async changeClientId(next: string) {

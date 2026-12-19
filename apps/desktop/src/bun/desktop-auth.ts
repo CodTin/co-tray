@@ -71,7 +71,7 @@ export function createDesktopAuth(options: Options) {
       rmSync(temporary, { force: true })
     }
   }
-  return {
+  const auth = {
     oauthClientId: () => clientId,
     oauthConfigured: () => !pending() && Boolean(clientId && hasClientSecret),
     oauthSignedIn: async () => Boolean(await loadStableRefreshToken(configFile, loadRefreshToken)),
@@ -192,6 +192,7 @@ export function createDesktopAuth(options: Options) {
         finishLogin()
       }
     },
+    switchAccount: () => auth.signIn({ clientId }),
     cancelSignIn: async () => {
       authGeneration++
       await credentialTransition?.catch(() => {})
@@ -206,4 +207,5 @@ export function createDesktopAuth(options: Options) {
       onSignedOut()
     },
   }
+  return auth
 }

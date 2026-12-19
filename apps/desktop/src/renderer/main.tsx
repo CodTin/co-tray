@@ -61,6 +61,7 @@ if (location.search === "?dashboard") {
       sessionsLoaded,
       refresh,
       signIn,
+      switchAccount,
       cancelSignIn,
       signOut,
     } = usePanelState(rpc, setRefreshed)
@@ -144,6 +145,14 @@ if (location.search === "?dashboard") {
                   Cancel
                 </button>
               </div>
+            )}
+            {signedIn === true && !signingIn && (
+              <button
+                className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+                onClick={switchAccount}
+              >
+                Switch account
+              </button>
             )}
             {signedIn === true && !signingIn && (
               <button

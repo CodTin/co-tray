@@ -1,6 +1,20 @@
 import { expect, test, vi } from "vite-plus/test"
 
-import { createDesktopAuth, loadStableRefreshToken } from "../../../src/bun/desktop-auth"
+import {
+  createDesktopAuth,
+  initialRefreshPaused,
+  loadStableRefreshToken,
+} from "../../../src/bun/desktop-auth"
+
+test("a temporary Keychain failure does not permanently pause refresh", async () => {
+  expect(
+    await initialRefreshPaused(async () => {
+      throw new Error("Keychain unavailable")
+    }),
+  ).toBe(false)
+  expect(await initialRefreshPaused(async () => undefined)).toBe(true)
+  expect(await initialRefreshPaused(async () => "token")).toBe(false)
+})
 import { createOAuthService } from "../../../src/bun/oauth-service"
 
 function setup(configDir = "/unused") {

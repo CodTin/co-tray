@@ -30,16 +30,19 @@ export function createDesktopRefresh(
         updatedAt: number
       }
     | undefined
+  async function verifiedIdentity(current: number) {
+    try {
+      const account = await data.identity()
+      return current === generation ? { account } : { error: "Signed out." }
+    } catch (error) {
+      return { error: current === generation ? identityError(error) : "Signed out." }
+    }
+  }
   const scheduler = createRefresh(
     async () => {
       const current = generation
-      let account: { id: string; email: string }
-      try {
-        account = await data.identity()
-      } catch (error) {
-        return { error: identityError(error) }
-      }
-      if (current !== generation) return { error: "Signed out." }
+      const identity = await verifiedIdentity(current)
+      if (!identity.account) return { error: identity.error }
       const result = await data.balance()
       if (current !== generation) return { error: "Signed out." }
       if (
@@ -48,20 +51,15 @@ export function createDesktopRefresh(
         Number.isFinite(result.balance)
       ) {
         lastBalance = { balance: result.balance, updatedAt: new Date().toISOString() }
-        history.recordBalance(lastBalance.balance, lastBalance.updatedAt, account.id)
+        history.recordBalance(lastBalance.balance, lastBalance.updatedAt, identity.account.id)
         return lastBalance
       }
       return { ...lastBalance, error: "error" in result ? result.error : "Unable to read balance." }
     },
     async () => {
       const current = generation
-      let account: { id: string; email: string }
-      try {
-        account = await data.identity()
-      } catch (error) {
-        return { error: identityError(error) }
-      }
-      if (current !== generation) return { error: "Signed out." }
+      const identity = await verifiedIdentity(current)
+      if (!identity.account) return { error: identity.error }
       const result = await data.sessions()
       if (current !== generation) return { error: "Signed out." }
       if ("sessions" in result && Array.isArray(result.sessions) && !result.error) {
@@ -70,7 +68,7 @@ export function createDesktopRefresh(
           result.sessions,
           result.complete === true,
           lastSessions.updatedAt,
-          account.id,
+          identity.account.id,
         )
         return lastSessions
       }

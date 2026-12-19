@@ -38,6 +38,14 @@ export async function loadStableRefreshToken(
   return existsSync(configFile + ".pending") ? undefined : token
 }
 
+export async function initialRefreshPaused(load: () => Promise<string | undefined>) {
+  try {
+    return !(await load())
+  } catch {
+    return false
+  }
+}
+
 export function createDesktopAuth(options: Options) {
   let { clientId, hasClientSecret } = options
   const {

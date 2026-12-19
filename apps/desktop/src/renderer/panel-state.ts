@@ -17,21 +17,35 @@ export function usePanelState(
   const [refreshing, setRefreshing] = useState(true)
   const [retry, setRetry] = useState(0)
   const generation = useRef(0)
+  const verifiedByRefresh = useRef(false)
+  const keychainFailed = useRef(false)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [identityVersion, setIdentityVersion] = useState(0)
   const [identity, setIdentity] = useState<{ id: string; email: string } | null>(null)
+  const identityRef = useRef(identity)
+  const identityPending = useRef(false)
+  useEffect(() => {
+    identityRef.current = identity
+  }, [identity])
   useEffect(() => {
     let active = true
+    const current = generation.current
     setIdentity(null)
-    if (signedIn)
+    if (signedIn) {
+      identityPending.current = true
       void rpc.request
         .oauthIdentity()
         .then((value) => {
-          if (active) setIdentity(value)
+          if (active && current === generation.current) setIdentity(value)
         })
         .catch(() => {})
+        .finally(() => {
+          if (active) identityPending.current = false
+        })
+    }
     return () => {
       active = false
+      identityPending.current = false
     }
   }, [signedIn, identityVersion, rpc.request])
   const [signingIn, setSigningIn] = useState(false)
@@ -44,8 +58,9 @@ export function usePanelState(
       },
       () => {
         if (current === generation.current) {
-          setSignedIn(false)
-          setAuthError("Unable to access Keychain.")
+          keychainFailed.current = true
+          setSignedIn(verifiedByRefresh.current)
+          if (!verifiedByRefresh.current) setAuthError("Unable to access Keychain.")
         }
       },
     )
@@ -82,6 +97,19 @@ export function usePanelState(
       if (authFailure) {
         setSignedIn(false)
         setAuthError(authFailure)
+      }
+      if (
+        !authFailure &&
+        ((result && "balance" in result && !result.error) ||
+          (list && "sessions" in list && !list.error))
+      ) {
+        verifiedByRefresh.current = true
+        if (keychainFailed.current) {
+          setSignedIn(true)
+          setAuthError("")
+        }
+        if (!identityRef.current && !identityPending.current)
+          setIdentityVersion((value) => value + 1)
       }
       if (result) setBalance(result)
       if (!list) return

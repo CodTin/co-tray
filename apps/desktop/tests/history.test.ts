@@ -314,12 +314,17 @@ test("closing prevents late writes and future refreshes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-close-"))
   const path = join(dir, "history.sqlite")
   let release!: (value: { balance: number }) => void
+  let started!: () => void
+  const balanceStarted = new Promise<void>((resolve) => {
+    started = resolve
+  })
   const updates: unknown[] = []
   const desktop = createDesktopRefresh(
     {
       balance: () =>
         new Promise((resolve) => {
           release = resolve
+          started()
         }),
       sessions: async () => ({ sessions: [], complete: true }),
     },
@@ -328,7 +333,7 @@ test("closing prevents late writes and future refreshes", async () => {
   )
   try {
     const pending = desktop.refresh()
-    await Promise.resolve()
+    await balanceStarted
     desktop.close()
     release({ balance: 1 })
     await pending

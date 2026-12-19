@@ -12,7 +12,7 @@ import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "elect
 import type { DesktopRPC } from "../rpc"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
-import { createDesktopAuth, loadStableRefreshToken } from "./desktop-auth"
+import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
 import {
   loadRefreshToken,
@@ -54,16 +54,16 @@ try {
   oauth.setClientSecret(secret)
   hasClientSecret = Boolean(secret)
 } catch {}
-const initiallySignedIn = await loadStableRefreshToken(configFile, loadRefreshToken)
-  .then(Boolean)
-  .catch(() => false)
+const initiallyPaused = await initialRefreshPaused(() =>
+  loadStableRefreshToken(configFile, loadRefreshToken),
+)
 const refresh = createDesktopRefresh(
   oauth,
   join(configDir, "history.sqlite"),
   (value) => {
     if (panel) rpc.send.refreshed(value)
   },
-  !initiallySignedIn,
+  initiallyPaused,
 )
 const auth = createDesktopAuth({
   clientId,

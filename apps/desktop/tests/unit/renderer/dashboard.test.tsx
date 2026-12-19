@@ -117,6 +117,8 @@ test("switching pages preserves each page state until an account reset, while a 
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("second")
   expect(sessions.scrollTop).toBe(120)
   act(() => reset?.())
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
   expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("")
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("first")
   expect(screen.getByRole("region", { name: "Sessions page" }).scrollTop).toBe(0)
@@ -541,4 +543,78 @@ test("Escape closes only the topmost open dashboard dialog", () => {
   expect(first.hasAttribute("open")).toBe(true)
   expect(second.hasAttribute("open")).toBe(false)
   focus.mockRestore()
+})
+
+test("account reset restores usage date controls and page scroll", async () => {
+  let reset: (() => void) | undefined
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
+  fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
+  screen.getByRole("region", { name: "Usage page" }).scrollTop = 120
+  act(() => reset?.())
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
+  expect(screen.getByRole("region", { name: "Usage page" }).scrollTop).toBe(0)
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  expect((screen.getByLabelText("Start date") as HTMLInputElement).value).toBe("")
+  expect((screen.getByLabelText("End date") as HTMLInputElement).value).toBe("")
+})
+
+test("history load failure is translated in Chinese and can be retried", async () => {
+  const history = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "用量" }))
+  expect(await screen.findByText(/无法加载历史记录。/)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  expect(await screen.findByText("此日期范围暂无历史记录。")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("authentication status from RPC controls recovery independent of error wording", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { error: "Authorization expired.", authState: "required" },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByRole("button", { name: "Sign in again" })).toBeTruthy()
 })

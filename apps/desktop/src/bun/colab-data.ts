@@ -75,7 +75,13 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
           ...(count !== undefined ? { assignmentsCount: count } : {}),
         }
       } catch (error) {
-        return { error: failure(error, "balance") }
+        return {
+          error: failure(error, "balance"),
+          ...(error instanceof Error &&
+          (error.message === "Sign in required" || error.message === "Colab permission not granted")
+            ? { authState: "required" as const }
+            : {}),
+        }
       }
     },
     async sessions(names: Record<string, string> = {}) {

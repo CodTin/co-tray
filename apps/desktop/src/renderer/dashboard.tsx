@@ -2,10 +2,11 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import type { BalanceStatus, DesktopRPC } from "../rpc"
+import { translateDashboard, type Language } from "./dashboard-i18n"
+import { pages, type Page } from "./dashboard-pages"
+import { useDashboardShortcuts } from "./dashboard-shortcuts"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
-const pages = ["Overview", "Usage", "Sessions", "Resources", "Alerts"] as const
-type Page = (typeof pages)[number] | "Settings"
 const icons: Record<Page, string> = {
   Overview: "◫",
   Usage: "⌁",
@@ -14,82 +15,6 @@ const icons: Record<Page, string> = {
   Alerts: "♧",
   Settings: "⚙",
 }
-
-const chinese: Record<string, string> = {
-  Overview: "总览",
-  Usage: "用量",
-  Sessions: "会话",
-  Resources: "资源",
-  Alerts: "提醒",
-  Settings: "设置",
-  Sidebar: "侧边栏",
-  Dashboard: "仪表盘",
-  Account: "账号",
-  "Expand sidebar": "展开侧边栏",
-  "Collapse sidebar": "折叠侧边栏",
-  "Not yet updated": "尚未更新",
-  "Date range": "日期范围",
-  "Last 24 hours": "过去 24 小时",
-  "Last 7 days": "过去 7 天",
-  "Last 30 days": "过去 30 天",
-  "All history": "全部历史",
-  Custom: "自定义",
-  "Start date": "开始日期",
-  "End date": "结束日期",
-  "Start date must be before end date.": "开始日期必须早于结束日期。",
-  "Sign in again": "重新登录",
-  "Refreshing…": "正在刷新…",
-  Refresh: "刷新",
-  "Loading history…": "正在加载历史记录…",
-  "No history for this date range yet.": "此日期范围暂无历史记录。",
-  "Unable to load history.": "无法加载历史记录。",
-  Retry: "重试",
-  "Coming soon.": "即将推出。",
-  "Sign in to view account metrics.": "登录后查看账号指标。",
-  "Loading dashboard": "正在加载仪表盘",
-  Balance: "余额",
-  "CU rate": "CU 费率",
-  Active: "活跃分配",
-  Unavailable: "不可用",
-  Stale: "已过期",
-  Language: "语言",
-  System: "系统语言",
-  "Last updated": "上次更新",
-  Updated: "更新于",
-  "Unable to refresh. Try again.": "无法刷新，请重试。",
-  "Unable to sign in. Try again.": "无法登录，请重试。",
-  "Sign in required. Please sign in again.": "需要登录，请重新登录。",
-  "Signed out.": "已退出登录。",
-  "Balance unavailable.": "余额不可用。",
-  "CU rate unavailable.": "CU 费率不可用。",
-  "Assignment count unavailable.": "活跃分配数不可用。",
-  "Unable to verify Google identity.": "无法验证 Google 身份。",
-  "Sign in again and select the Colab and email permissions on Google.":
-    "请重新登录并在 Google 中选择 Colab 和电子邮件权限。",
-  "Unable to contact the OAuth server. Check your connection and retry.":
-    "无法连接 OAuth 服务器，请检查网络后重试。",
-  "Unable to access Keychain. Check Keychain access and retry.":
-    "无法访问钥匙串，请检查访问权限后重试。",
-  "Unable to contact Colab for balance. Check your network.": "无法从 Colab 获取余额，请检查网络。",
-  "Unable to read balance: invalid server response.": "无法读取余额：服务器响应无效。",
-  "Balance request timed out.": "余额请求超时。",
-  "Unable to read balance.": "无法读取余额。",
-  "Google sign-in is not configured.": "尚未配置 Google 登录。",
-  "Sign in is already in progress.": "正在登录。",
-  "Sign out is in progress.": "正在退出登录。",
-  "Sign in cancelled.": "登录已取消。",
-  "Unable to update credentials. Check Keychain and storage access, then retry.":
-    "无法更新凭据，请检查钥匙串和存储权限后重试。",
-  "Unable to save credentials in Keychain. Check Keychain access and retry.":
-    "无法将凭据保存到钥匙串，请检查访问权限后重试。",
-  "Browser authorization timed out. Sign in and complete it again.":
-    "浏览器授权超时，请重新登录并完成授权。",
-  "Browser authorization was not completed. Sign in and try again.":
-    "浏览器授权未完成，请重新登录。",
-  "Unable to start browser sign-in. Check your system and retry.":
-    "无法启动浏览器登录，请检查系统后重试。",
-}
-type Language = "system" | "zh-CN" | "en"
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
 
@@ -101,13 +26,15 @@ function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): Ba
     next.assignmentsCount !== undefined
   )
     return next
-  return {
+  const result = {
     ...previous,
     ...next,
     balanceError: next.error,
     rateError: next.error,
     assignmentsError: next.error,
   }
+  if (!next.authState) delete result.authState
+  return result
 }
 
 export function Dashboard({
@@ -126,11 +53,7 @@ export function Dashboard({
   const zh =
     language === "zh-CN" ||
     (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
-  const t = (text: string) => {
-    if (!zh) return text
-    const httpError = /^Balance request failed \(Colab API HTTP (\d{3})\)\.$/.exec(text)
-    return httpError ? `余额请求失败（Colab API HTTP ${httpError[1]}）。` : (chinese[text] ?? text)
-  }
+  const t = (text: string) => translateDashboard(text, zh)
   const [page, setPage] = useState<Page>("Overview")
   const [dateRange, setDateRange] = useState("7")
   const [startDate, setStartDate] = useState("")
@@ -166,6 +89,18 @@ export function Dashboard({
   const [signingIn, setSigningIn] = useState(false)
   const [signInError, setSignInError] = useState("")
   const generation = useRef(0)
+  function resetAccount() {
+    generation.current++
+    setBalance(null)
+    setAccountGeneration((value) => value + 1)
+    setSignedIn(false)
+    setRefreshing(false)
+    setPage("Overview")
+    setDateRange("7")
+    setStartDate("")
+    setEndDate("")
+    setSignInError("")
+  }
   useEffect(() => {
     let active = true
     const current = generation.current
@@ -173,23 +108,18 @@ export function Dashboard({
       (value) => {
         if (value.refreshing !== undefined) setRefreshing(value.refreshing)
         if (!value.balance) return
-        if (value.balance.error === "Signed out.") {
-          generation.current++
-          setBalance(null)
-          setAccountGeneration((value) => value + 1)
-          setSignedIn(false)
-          setRefreshing(false)
+        if (
+          value.balance.authState === "signedOut" ||
+          (!value.balance.authState && value.balance.error === "Signed out.")
+        ) {
+          resetAccount()
           return
         }
         setBalance((previous) => preserveCached(previous, value.balance!))
         setSignedIn(true)
       },
       () => {
-        generation.current++
-        setBalance(null)
-        setAccountGeneration((value) => value + 1)
-        setSignedIn(false)
-        setRefreshing(false)
+        resetAccount()
       },
     )
     void rpc.request
@@ -244,12 +174,12 @@ export function Dashboard({
     setRefreshing(true)
     try {
       const result = await rpc.request.refreshPanel({ manual: true })
-      if (current === generation.current && result.balance.error === "Signed out.") {
-        generation.current++
-        setBalance(null)
-        setAccountGeneration((value) => value + 1)
-        setSignedIn(false)
-        setRefreshing(false)
+      if (
+        current === generation.current &&
+        (result.balance.authState === "signedOut" ||
+          (!result.balance.authState && result.balance.error === "Signed out."))
+      ) {
+        resetAccount()
         return
       }
       if (current === generation.current) {
@@ -283,46 +213,12 @@ export function Dashboard({
     }
   }
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!document.hasFocus() || event.defaultPrevented || event.isComposing) return
-      if (
-        event.key === "Escape" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        const dialogs = document.querySelectorAll<HTMLDialogElement>(
-          "section:not([hidden]) dialog[open]",
-        )
-        const dialog = dialogs[dialogs.length - 1]
-        if (dialog) {
-          const cancel = new Event("cancel", { cancelable: true })
-          if (dialog.dispatchEvent(cancel)) dialog.close()
-          event.preventDefault()
-        }
-        return
-      }
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return
-      const key = event.key.toLowerCase()
-      if (/^[1-5]$/.test(key)) setPage(pages[Number(key) - 1]!)
-      else if (key === ",") setPage("Settings")
-      else if (key === "r") {
-        if (!refreshing) void refresh()
-      } else if (key === "w") void rpc.request.closeDashboard()
-      else if (key === "q") void rpc.request.quitApp()
-      else if (key === "f") {
-        const search = document.querySelector<HTMLElement>(
-          "section:not([hidden]) [data-dashboard-search]",
-        )
-        if (!search) return
-        search.focus()
-      } else return
-      event.preventDefault()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
+  useDashboardShortcuts({
+    setPage,
+    refresh,
+    refreshing,
+    closeDashboard: () => rpc.request.closeDashboard(),
+    quitApp: () => rpc.request.quitApp(),
   })
 
   const metric = (label: string, value: string, updatedAt?: string, error?: string) => (
@@ -455,7 +351,9 @@ export function Dashboard({
                   )}
                 </div>
               )}
-              {(signedIn === false || balance?.error?.startsWith("Sign in ")) && (
+              {(signedIn === false ||
+                balance?.authState === "required" ||
+                (!balance?.authState && balance?.error?.startsWith("Sign in "))) && (
                 <button disabled={signingIn} onClick={() => void signIn()}>
                   {t("Sign in again")}
                 </button>
@@ -492,7 +390,7 @@ export function Dashboard({
                     <p>{t("No history for this date range yet.")}</p>
                   ) : historyState === "error" ? (
                     <p>
-                      Unable to load history.{" "}
+                      {t("Unable to load history.")}{" "}
                       <button onClick={() => setHistoryRetry((value) => value + 1)}>
                         {t("Retry")}
                       </button>

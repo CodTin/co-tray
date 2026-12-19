@@ -659,6 +659,7 @@ test("missing credentials still prompt the user to sign in", async () => {
   try {
     expect((await desktop.refresh()).balance).toEqual({
       error: "Sign in required. Please sign in again.",
+      authState: "required",
     })
   } finally {
     desktop.close()

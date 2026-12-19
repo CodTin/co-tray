@@ -119,7 +119,10 @@ test("sign-in recovers after a refresh token is revoked", async () => {
       )
     },
   )
-  expect(await service.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+  expect(await service.balance()).toEqual({
+    error: "Sign in required. Please sign in again.",
+    authState: "required",
+  })
   await service.signIn()
   expect(await service.balance()).toEqual({ balance: 9 })
   service.stop()
@@ -202,7 +205,10 @@ test("sign out waits for in-flight writes and discards stale refresh", async () 
   await logout
   await query
   expect(saved).toBeUndefined()
-  expect(await service.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+  expect(await service.balance()).toEqual({
+    error: "Sign in required. Please sign in again.",
+    authState: "required",
+  })
 })
 
 test("changing client ID deletes previous credentials before using the new client", async () => {
@@ -224,7 +230,10 @@ test("changing client ID deletes previous credentials before using the new clien
   )
   await service.changeClientId("new-client")
   expect(events).toEqual(["delete"])
-  expect(await service.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+  expect(await service.balance()).toEqual({
+    error: "Sign in required. Please sign in again.",
+    authState: "required",
+  })
 })
 
 test("signing in again replaces the cached access token", async () => {

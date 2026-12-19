@@ -55,6 +55,7 @@ test("returns a sanitized error for failed responses", async () => {
   )
   expect(await createColabData(async () => "secret").balance()).toEqual({
     error: "Sign in required. Please sign in again.",
+    authState: "required",
   })
 })
 

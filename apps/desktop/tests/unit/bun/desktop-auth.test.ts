@@ -198,6 +198,7 @@ test("upgrade to another client requires sign-in and preserves history across re
     expect(await first.auth.oauthSignedIn()).toBe(false)
     expect(await first.oauth.balance()).toEqual({
       error: "Sign in required. Please sign in again.",
+      authState: "required",
     })
     expect(fetch).not.toHaveBeenCalled()
     first.oauth.stop()
@@ -397,7 +398,10 @@ test("client switch and concurrent sign out keep OAuth, config and credentials c
     expect(auth.oauthConfigured()).toBe(false)
     expect(secret).toBeUndefined()
     expect(token).toBeUndefined()
-    expect(await oauth.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+    expect(await oauth.balance()).toEqual({
+      error: "Sign in required. Please sign in again.",
+      authState: "required",
+    })
     expect(refresh.refresh).not.toHaveBeenCalled()
   } finally {
     oauth.stop()

@@ -45,9 +45,21 @@ export function createDesktopRefresh(
     try {
       const account = await data.identity()
       if (current === generation) verifiedAccountId = account.id
-      return current === generation ? { account } : { error: "Signed out." }
+      return current === generation
+        ? { account }
+        : { error: "Signed out.", authState: "signedOut" as const }
     } catch (error) {
-      return { error: current === generation ? identityError(error) : "Signed out." }
+      return {
+        error: current === generation ? identityError(error) : "Signed out.",
+        authState:
+          current !== generation
+            ? ("signedOut" as const)
+            : error instanceof Error &&
+                (error.message === "Sign in required" ||
+                  error.message === "Colab permission not granted")
+              ? ("required" as const)
+              : undefined,
+      }
     }
   }
   const scheduler = createRefresh(
@@ -65,12 +77,18 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
-        if (current !== generation) return { error: "Signed out." }
-        if (!accountId) return { error: identity.error }
-        const cached = cachedBalance(accountId)
+        if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
+        if (!accountId)
+          return {
+            error: identity.error,
+            ...(identity.authState ? { authState: identity.authState } : {}),
+          }
+        const cached = { ...cachedBalance(accountId) }
+        delete cached.authState
         lastBalance = {
           ...cached,
           error: identity.error,
+          ...(identity.authState ? { authState: identity.authState } : {}),
           balanceError: identity.error,
           rateError: identity.error,
           assignmentsError: identity.error,
@@ -78,7 +96,7 @@ export function createDesktopRefresh(
         return lastBalance
       }
       const result = await data.balance()
-      if (current !== generation) return { error: "Signed out." }
+      if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
       const now = new Date().toISOString()
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
@@ -91,6 +109,8 @@ export function createDesktopRefresh(
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
       delete next.error
+      delete next.authState
+      if ("authState" in result && result.authState) next.authState = result.authState
       if (error) next.error = error
       if (balance !== undefined) {
         next.balance = balance
@@ -115,7 +135,7 @@ export function createDesktopRefresh(
       const identity = await verifiedIdentity(current)
       if (!identity.account) return { error: identity.error }
       const result = await data.sessions()
-      if (current !== generation) return { error: "Signed out." }
+      if (current !== generation) return { error: "Signed out.", authState: "signedOut" as const }
       if ("sessions" in result && Array.isArray(result.sessions) && !result.error) {
         lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
         history.recordSessions(
@@ -158,7 +178,7 @@ export function createDesktopRefresh(
         ? Promise.reject(new Error("Refresh closed"))
         : paused
           ? Promise.resolve({
-              balance: { error: "Signed out." },
+              balance: { error: "Signed out.", authState: "signedOut" as const },
               sessions: { error: "Signed out." },
             })
           : scheduler.refresh(manual),

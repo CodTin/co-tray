@@ -7,6 +7,7 @@ export type Session = {
 }
 
 export type BalanceStatus = {
+  authState?: "required" | "signedOut"
   balance?: number
   updatedAt?: string
   error?: string

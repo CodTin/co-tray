@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vite-plus/test"
+import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import {
   createDesktopAuth,
@@ -17,7 +17,16 @@ test("a temporary Keychain failure does not permanently pause refresh", async ()
 })
 import { createOAuthService } from "../../../src/bun/oauth-service"
 
-function setup(configDir = "/unused") {
+const temporaryDirs: string[] = []
+afterEach(() => {
+  for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function setup(configDir?: string) {
+  if (!configDir) {
+    configDir = mkdtempSync(join(tmpdir(), "co-tray-auth-test-"))
+    temporaryDirs.push(configDir)
+  }
   const oauth = {
     signIn: vi.fn().mockResolvedValue(undefined),
     signOut: vi.fn().mockResolvedValue(undefined),

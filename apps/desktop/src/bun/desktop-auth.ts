@@ -236,7 +236,15 @@ export function createDesktopAuth(options: Options) {
         refresh.pause()
         onSignedOut()
         await credentialTransition?.catch(() => {})
+        let markerError: unknown
+        try {
+          markPending()
+        } catch (error) {
+          markerError = error
+        }
         await oauth.signOut()
+        if (markerError) throw markerError
+        rmSync(pendingFile, { force: true })
       } finally {
         signingOut = false
       }

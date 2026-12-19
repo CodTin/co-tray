@@ -324,7 +324,6 @@ if (location.search === "?dashboard") {
     if (await rpc.request.smoke()) {
       await rpc.request.openDashboard()
       await rpc.request.smokeDashboard()
-      await rpc.request.quitApp()
     }
   })()
 }

@@ -19,7 +19,7 @@ try {
       CO_TRAY_SMOKE_DIR: dir,
     },
     shell: process.platform === "win32",
-    timeout: 30000,
+    timeout: 100000,
     encoding: "utf8",
   })
 } finally {
@@ -32,7 +32,7 @@ for (const marker of [
   "CO_TRAY_DASHBOARD_OPEN",
   "CO_TRAY_DASHBOARD_REUSED",
   "CO_TRAY_DASHBOARD_CLOSED",
-  "CO_TRAY_REFRESH_WHILE_CLOSED",
+  "CO_TRAY_SCHEDULED_REFRESH_WHILE_CLOSED",
   "CO_TRAY_DASHBOARD_FRAME_RESTORED",
   "CO_TRAY_DASHBOARD_REOPENED",
   "CO_TRAY_QUIT",

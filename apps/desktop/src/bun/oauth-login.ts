@@ -62,6 +62,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
     scope:
       "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
     access_type: "offline",
+    prompt: "consent",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,

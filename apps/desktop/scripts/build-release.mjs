@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-const envFile = fileURLToPath(new URL("../../../.env.local", import.meta.url))
+const envFile = fileURLToPath(new URL("../.env.local", import.meta.url))
 if (existsSync(envFile)) process.loadEnvFile(envFile)
 const names = ["CO_TRAY_GOOGLE_CLIENT_ID", "CO_TRAY_GOOGLE_CLIENT_SECRET"]
 const missing = names.filter((name) => !process.env[name]?.trim())

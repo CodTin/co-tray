@@ -1,5 +1,6 @@
 const translations = {
   account: ["Account", "账号"],
+  accountSummary: ["Account summary", "账号概览"],
   active: ["Active", "活跃分配"],
   activeSessions: ["Active sessions", "活跃会话"],
   alerts: ["Alerts", "提醒"],
@@ -41,6 +42,8 @@ const translations = {
     "开始日期必须早于结束日期。",
   ],
   system: ["System", "系统语言"],
+  subscription: ["Subscription", "订阅"],
+  unknown: ["Unknown", "未知"],
   unableToLoadHistory: ["Unable to load history.", "无法加载历史记录。"],
   unavailable: ["Unavailable", "不可用"],
   updated: ["Updated", "更新于"],

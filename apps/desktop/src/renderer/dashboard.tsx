@@ -2,7 +2,14 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type { BalanceStatus, DesktopRPC, Session, SessionResult } from "../rpc"
+import type {
+  AccountIdentity,
+  BalanceStatus,
+  DesktopRPC,
+  Session,
+  SessionResult,
+  SubscriptionTier,
+} from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import { pages, type Page } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
@@ -144,11 +151,17 @@ export function Dashboard({
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
+  const [identity, setIdentity] = useState<AccountIdentity | null>(null)
+  const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
+  const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
   const generation = useRef(0)
   function resetAccount() {
     generation.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
+    setIdentity(null)
+    setSubscription(null)
+    setSubscriptionLoaded(false)
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
@@ -219,6 +232,37 @@ export function Dashboard({
       unsubscribe()
     }
   }, [rpc, subscribe])
+
+  useEffect(() => {
+    if (signedIn !== true) return
+    let active = true
+    const current = generation.current
+    const identityRequest = rpc.request.oauthIdentity?.()
+    if (identityRequest !== undefined) {
+      void identityRequest.then(
+        (value) => {
+          if (active && current === generation.current) setIdentity(value)
+        },
+        () => {},
+      )
+    }
+    const subscriptionRequest = rpc.request.oauthSubscription?.()
+    if (subscriptionRequest !== undefined) {
+      void subscriptionRequest
+        .then(
+          (value) => {
+            if (active && current === generation.current) setSubscription(value)
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (active && current === generation.current) setSubscriptionLoaded(true)
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [signedIn, rpc])
 
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
@@ -333,6 +377,43 @@ export function Dashboard({
       )}
     </div>
   )
+  const subscriptionText = !subscriptionLoaded
+    ? "…"
+    : ["SUBSCRIPTION_TIER_FREE", "FREE", "free", "Free"].includes(subscription as string)
+      ? "Free"
+      : ["SUBSCRIPTION_TIER_PRO", "PRO", "pro", "Pro"].includes(subscription as string)
+        ? "Pro"
+        : ["SUBSCRIPTION_TIER_PRO_PLUS", "PRO_PLUS", "proPlus", "Pro+"].includes(
+              subscription as string,
+            )
+          ? "Pro+"
+          : t("unknown")
+  const accountSummary = (compact: boolean) => (
+    <div className="flex min-w-0 items-center gap-2" data-account-summary>
+      {identity?.picture ? (
+        <img
+          src={identity.picture}
+          alt={identity.email + " avatar"}
+          className="size-8 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1518291a] dark:bg-[#ffffff1a]"
+        >
+          ◯
+        </span>
+      )}
+      {!compact && (
+        <div className="min-w-0">
+          <strong className="block truncate font-medium">{identity?.email ?? t("account")}</strong>
+          <span className="block text-xs text-[#62646d] dark:text-[#b3b5bf]">
+            {t("subscription")}: <strong className="font-medium">{subscriptionText}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  )
   return (
     <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
       <aside
@@ -378,8 +459,7 @@ export function Dashboard({
             aria-label={t("account")}
             className="mt-2 border-t border-[#1518291a] p-2 dark:border-[#ffffff1a]"
           >
-            <span aria-hidden="true">◯</span>
-            {!collapsed && <span className="ml-3">{t("account")}</span>}
+            {accountSummary(collapsed)}
           </div>
         </div>
       </aside>
@@ -504,6 +584,12 @@ export function Dashboard({
                   </output>
                 ) : (
                   <>
+                    <div
+                      aria-label={t("accountSummary")}
+                      className="mb-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                    >
+                      {accountSummary(false)}
+                    </div>
                     <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
                       {metric(
                         t("balance"),

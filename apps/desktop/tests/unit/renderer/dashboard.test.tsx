@@ -6,6 +6,99 @@ import type { DesktopRPC } from "../../../src/rpc"
 
 afterEach(cleanup)
 
+test("dashboard shows account avatar, email, and subscription in sidebar and overview", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({
+        id: "user",
+        email: "user@example.com",
+        picture: "https://example.com/avatar.png",
+      }),
+      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_PRO_PLUS"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Pro+")).toHaveLength(2)
+  expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
+})
+
+test("subscription failure keeps account identity and does not default the tier", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockRejectedValue(new Error("offline")),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(screen.queryByText("Free")).toBeNull()
+})
+
+test("account reset clears account profile and ignores late profile responses", async () => {
+  let reset: (() => void) | undefined
+  let finishIdentity!: (value: { id: string; email: string }) => void
+  let finishSubscription!: (value: "SUBSCRIPTION_TIER_FREE") => void
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockImplementation(
+        () =>
+          new Promise<{ id: string; email: string }>((resolve) => {
+            finishIdentity = resolve
+          }),
+      ),
+      oauthSubscription: vi.fn().mockImplementation(
+        () =>
+          new Promise<"SUBSCRIPTION_TIER_FREE">((resolve) => {
+            finishSubscription = resolve
+          }),
+      ),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => reset?.())
+  expect(screen.queryByText("Free")).toBeNull()
+  await act(async () => {
+    finishIdentity({ id: "old", email: "old@example.com" })
+    finishSubscription("SUBSCRIPTION_TIER_FREE")
+  })
+  expect(screen.queryByText("old@example.com")).toBeNull()
+  expect(screen.queryByText("Free")).toBeNull()
+})
+
 test("dashboard shows shared metrics and clears the previous account on switch and sign out", async () => {
   type Update = DesktopRPC["webview"]["messages"]["refreshed"]
   let push: ((value: Update) => void) | undefined

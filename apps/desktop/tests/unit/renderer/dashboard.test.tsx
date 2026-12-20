@@ -6,6 +6,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
@@ -52,6 +53,79 @@ test("dashboard shows account avatar, email, and subscription in sidebar and ove
   expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
   expect(screen.getAllByText("Pro+")).toHaveLength(2)
   expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
+})
+
+test("Account settings shows subscription failure without blocking sign out", async () => {
+  const signOut = vi.fn().mockResolvedValue(undefined)
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+    oauthSubscription: vi.fn().mockRejectedValue(new Error("offline")),
+    signOut,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await screen.findAllByText("user@example.com")
+  const account = await screen.findByRole("region", { name: "Account" })
+  expect(within(account).getByText("user@example.com")).toBeTruthy()
+  expect(within(account).getByText("Unknown")).toBeTruthy()
+  fireEvent.click(within(account).getByRole("button", { name: "Sign out" }))
+  await waitFor(() => expect(signOut).toHaveBeenCalledOnce())
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
+})
+
+test("cancelling account switch keeps the original dashboard identity", async () => {
+  let finishSwitch!: (value: object) => void
+  const cancelSignIn = vi.fn().mockResolvedValue(undefined)
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
+    oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_FREE"),
+    switchAccount: vi.fn(
+      () =>
+        new Promise<object>((resolve) => {
+          finishSwitch = resolve
+        }),
+    ),
+    cancelSignIn,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await screen.findAllByText("a@example.com")
+  const account = await screen.findByRole("region", { name: "Account" })
+  expect(within(account).getByText("a@example.com")).toBeTruthy()
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  expect(await within(account).findByText(/Switching account/)).toBeTruthy()
+  fireEvent.click(within(account).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(cancelSignIn).toHaveBeenCalledOnce())
+  expect(within(account).getByText("a@example.com")).toBeTruthy()
+  finishSwitch({ error: "Sign in cancelled.", errorCode: "signInCancelled" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(within(account).getByText("a@example.com")).toBeTruthy()
+  expect(within(account).queryByText("b@example.com")).toBeNull()
+})
+
+test("successful account switch refreshes identity and subscription", async () => {
+  const identity = vi
+    .fn()
+    .mockResolvedValueOnce({ id: "a", email: "a@example.com" })
+    .mockResolvedValue({ id: "b", email: "b@example.com" })
+  const subscription = vi
+    .fn()
+    .mockResolvedValueOnce("SUBSCRIPTION_TIER_FREE")
+    .mockResolvedValue("SUBSCRIPTION_TIER_PRO_PLUS")
+  const rpc = dashboardRpc({
+    oauthIdentity: identity,
+    oauthSubscription: subscription,
+    switchAccount: vi.fn().mockResolvedValue({}),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await screen.findAllByText("a@example.com")
+  const account = await screen.findByRole("region", { name: "Account" })
+  expect(within(account).getByText("a@example.com")).toBeTruthy()
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  expect(await screen.findAllByText("b@example.com")).not.toHaveLength(0)
+  expect(within(screen.getByRole("region", { name: "Account" })).getByText("Pro+")).toBeTruthy()
+  expect(screen.queryAllByText("a@example.com")).toHaveLength(0)
 })
 
 test("Resources renders every returned spec by category, shape, and eligibility", async () => {

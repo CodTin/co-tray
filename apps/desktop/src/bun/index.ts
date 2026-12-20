@@ -112,7 +112,6 @@ const auth = createDesktopAuth({
     ...refresh,
     invalidate: () => {
       refresh.invalidate()
-      if (dashboard) dashboardRpc.send.accountReset()
     },
   },
   loadRefreshToken: loadReadyRefreshToken,
@@ -121,7 +120,10 @@ const auth = createDesktopAuth({
   onSignedOut: () => {
     if (panel)
       rpc.send.refreshed({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } })
-    if (dashboard) dashboardRpc.send.accountReset()
+    if (dashboard) dashboardRpc.send.accountReset({})
+  },
+  onAccountChanged: () => {
+    if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
   },
 })
 let initializing: Promise<void> | undefined

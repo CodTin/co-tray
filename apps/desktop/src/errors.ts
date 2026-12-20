@@ -52,7 +52,14 @@ export const errorMessages = {
   notConfigured: ["Google sign-in is not configured.", "尚未配置 Google 登录。"],
   signInInProgress: ["Sign in is already in progress.", "正在登录。"],
   signOutInProgress: ["Sign out is in progress.", "正在退出登录。"],
+  signOutFailed: ["Unable to sign out. Try again.", "无法退出登录，请重试。"],
   signInCancelled: ["Sign in cancelled.", "登录已取消。"],
+  launchAtLoginFailed: ["Unable to update launch at login.", "无法更新登录时启动设置。"],
+  launchAtLoginUnsupported: [
+    "Launch at login is only supported on macOS.",
+    "登录时启动仅支持 macOS。",
+  ],
+  settingsSaveFailed: ["Unable to save settings. Try again.", "无法保存设置，请重试。"],
   credentialsUpdate: [
     "Unable to update credentials. Check Keychain and storage access, then retry.",
     "无法更新凭据，请检查钥匙串和存储权限后重试。",

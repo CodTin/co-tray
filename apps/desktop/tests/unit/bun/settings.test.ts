@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -73,4 +73,14 @@ test("invalid persisted refresh interval falls back to default", () => {
   saveDeviceSettings(path, { refreshInterval: 123_456 as never })
 
   expect(loadDeviceSettings(path).refreshInterval).toBe(DEFAULT_REFRESH_INTERVAL)
+})
+
+test("settings replacement leaves no temporary file behind", () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
+  const path = join(directory, "settings.json")
+  saveDeviceSettings(path, { language: "zh-CN" })
+  saveDeviceSettings(path, { theme: "dark" })
+
+  expect(loadDeviceSettings(path)).toMatchObject({ language: "zh-CN", theme: "dark" })
+  expect(readdirSync(directory).filter((name) => name.includes(".tmp"))).toEqual([])
 })

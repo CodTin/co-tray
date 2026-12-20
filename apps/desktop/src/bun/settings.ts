@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 
 import {
@@ -19,9 +20,15 @@ export function loadDeviceSettings(path: string): DeviceSettings {
 
 export function saveDeviceSettings(path: string, settings: DeviceSettings | DeviceSettingsPatch) {
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(
-    path,
-    JSON.stringify(normalizeDeviceSettings({ ...loadDeviceSettings(path), ...settings })) + "\n",
-    "utf8",
-  )
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(
+      temporary,
+      JSON.stringify(normalizeDeviceSettings({ ...loadDeviceSettings(path), ...settings })) + "\n",
+      { encoding: "utf8", flag: "wx", flush: true },
+    )
+    renameSync(temporary, path)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }

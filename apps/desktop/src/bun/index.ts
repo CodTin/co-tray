@@ -11,7 +11,7 @@ import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "elect
 
 import { APP_VERSION, PROJECT_URL } from "../app-info"
 import { normalizeDeviceSettings } from "../device-settings"
-import { CodedError } from "../errors"
+import { CodedError, errorText } from "../errors"
 import { normalizeRefreshInterval } from "../refresh-interval"
 import type { BalanceStatus, DesktopRPC } from "../rpc"
 import { trayDisplayText } from "../tray-display"
@@ -29,7 +29,7 @@ import {
   saveVerifiedIdentity,
   deleteVerifiedIdentity,
 } from "./keychain"
-import { createLaunchAtLogin } from "./launch-at-login"
+import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings } from "./settings"
@@ -49,7 +49,9 @@ const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const settingsFile = join(configDir, "settings.json")
 let deviceSettings = loadDeviceSettings(settingsFile)
-const launchAtLogin = createLaunchAtLogin({ executablePath: process.execPath })
+const launchAtLogin = createLaunchAtLogin({
+  executablePath: packagedLauncherPath(process.execPath),
+})
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -76,9 +78,29 @@ function updateTrayDisplay(balance?: BalanceStatus) {
     tray.setImage(deviceSettings.trayDisplayMode === "balance-only" ? "" : "views://main/gpu.png")
   }
 }
+function clearTrayMetrics() {
+  latestBalance = undefined
+  updateTrayDisplay()
+}
 function broadcastDeviceSettings() {
   if (panel) rpc.send.deviceSettings(deviceSettings)
   if (dashboard) dashboardRpc.send.deviceSettings(deviceSettings)
+}
+function persistDeviceSettings(patch: Partial<typeof deviceSettings>) {
+  const previous = deviceSettings
+  const next = normalizeDeviceSettings({ ...previous, ...patch })
+  try {
+    saveDeviceSettings(settingsFile, next)
+    refresh.setRefreshInterval(next.refreshInterval)
+    deviceSettings = next
+  } catch (error) {
+    deviceSettings = previous
+    refresh.setRefreshInterval(previous.refreshInterval)
+    throw error
+  }
+  updateTrayDisplay()
+  broadcastDeviceSettings()
+  return deviceSettings
 }
 const loadReadyRefreshToken = () =>
   credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
@@ -128,18 +150,21 @@ const auth = createDesktopAuth({
   oauth,
   refresh: {
     ...refresh,
-    invalidate: () => {
-      refresh.invalidate()
-    },
+    invalidate: () => refresh.invalidate(),
   },
   loadRefreshToken: loadReadyRefreshToken,
   saveClientSecret,
   deleteClientSecret,
   onSignedOut: () => {
+    clearTrayMetrics()
     if (panel)
-      rpc.send.refreshed({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } })
+      rpc.send.refreshed({
+        balance: { error: "Signed out.", errorCode: "signedOut" },
+        sessions: { error: "Signed out.", errorCode: "signedOut" },
+      })
     if (dashboard) dashboardRpc.send.accountReset({})
   },
+  onAccountSwitch: clearTrayMetrics,
   onAccountChanged: () => {
     if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
   },
@@ -273,25 +298,21 @@ const makeRPC = () =>
         platform: () => process.platform,
         appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
         launchAtLogin: () => launchAtLogin.getState(),
-        setLaunchAtLogin: ({ enabled }) => launchAtLogin.setEnabled(enabled),
+        setLaunchAtLogin: ({ enabled }) => {
+          try {
+            return launchAtLogin.setEnabled(enabled)
+          } catch (error) {
+            const code =
+              error instanceof LaunchAtLoginError ? error.code : ("launchAtLoginFailed" as const)
+            return { ...launchAtLogin.getState(), errorCode: code, error: errorText(code) }
+          }
+        },
         refreshInterval: () => refresh.refreshInterval,
-        setRefreshInterval: ({ milliseconds }) => {
-          const interval = normalizeRefreshInterval(milliseconds)
-          refresh.setRefreshInterval(interval)
-          deviceSettings = { ...deviceSettings, refreshInterval: interval }
-          saveDeviceSettings(settingsFile, deviceSettings)
-          broadcastDeviceSettings()
-          return interval
-        },
+        setRefreshInterval: ({ milliseconds }) =>
+          persistDeviceSettings({ refreshInterval: normalizeRefreshInterval(milliseconds) })
+            .refreshInterval,
         deviceSettings: () => deviceSettings,
-        setDeviceSettings: (patch) => {
-          deviceSettings = normalizeDeviceSettings({ ...deviceSettings, ...patch })
-          refresh.setRefreshInterval(deviceSettings.refreshInterval)
-          saveDeviceSettings(settingsFile, deviceSettings)
-          updateTrayDisplay()
-          broadcastDeviceSettings()
-          return deviceSettings
-        },
+        setDeviceSettings: (patch) => persistDeviceSettings(patch),
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),

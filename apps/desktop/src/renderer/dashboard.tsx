@@ -57,7 +57,7 @@ import {
   subscriptionTierLabels,
   type SubscriptionTier,
 } from "./subscription-tier"
-import { applyTheme } from "./theme"
+import { useTheme } from "./theme"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -257,10 +257,7 @@ export function Dashboard({
     settings?: (value: DeviceSettings) => void,
   ) => () => void
 }) {
-  const [language, setLanguage] = useState<DeviceLanguage>(() => {
-    const saved = localStorage.getItem("dashboard-language")
-    return saved === "zh-CN" || saved === "en" ? saved : "system"
-  })
+  const [language, setLanguage] = useState<DeviceLanguage>(DEFAULT_DEVICE_SETTINGS.language)
   const [theme, setTheme] = useState<DeviceTheme>(DEFAULT_DEVICE_SETTINGS.theme)
   const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
     DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
@@ -274,20 +271,7 @@ export function Dashboard({
     setTheme(settings.theme)
     setTrayDisplayMode(settings.trayDisplayMode)
   }
-  useEffect(() => {
-    applyTheme(theme)
-    document.documentElement.lang = zh ? "zh-CN" : "en"
-    if (theme !== "system") return
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)")
-    if (!media) return
-    const update = () => applyTheme(theme)
-    media.addEventListener?.("change", update)
-    media.addListener?.(update)
-    return () => {
-      media.removeEventListener?.("change", update)
-      media.removeListener?.(update)
-    }
-  }, [theme, zh])
+  useTheme(theme, zh ? "zh-CN" : "en")
   const displayError = (message?: string, code?: ErrorCode, status?: number) => {
     const legacyHttp =
       !code && message
@@ -349,6 +333,7 @@ export function Dashboard({
   const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(DEFAULT_REFRESH_INTERVAL)
   const [appInfo, setAppInfo] = useState({ version: APP_VERSION, projectUrl: PROJECT_URL })
   const [refreshIntervalError, setRefreshIntervalError] = useState(false)
+  const [deviceSettingsError, setDeviceSettingsError] = useState(false)
   const [launchAtLogin, setLaunchAtLogin] = useState<LaunchAtLoginState>({
     enabled: false,
     supported: true,
@@ -625,23 +610,31 @@ export function Dashboard({
     try {
       const saved = await rpc.request.setRefreshInterval({ milliseconds: next })
       setRefreshInterval(normalizeRefreshInterval(saved))
+      setDeviceSettingsError(false)
     } catch {
       setRefreshInterval(previous)
       setRefreshIntervalError(true)
+      setDeviceSettingsError(true)
     }
   }
 
   async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
+    const previous = { language, theme, trayDisplayMode }
     if (patch.language) {
       setLanguage(patch.language)
-      localStorage.setItem("dashboard-language", patch.language)
     }
     if (patch.theme) setTheme(patch.theme)
     if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
     if (typeof rpc.request.setDeviceSettings !== "function") return
     try {
       applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
-    } catch {}
+      setDeviceSettingsError(false)
+    } catch {
+      setLanguage(previous.language)
+      setTheme(previous.theme)
+      setTrayDisplayMode(previous.trayDisplayMode)
+      setDeviceSettingsError(true)
+    }
   }
 
   async function changeLaunchAtLogin(enabled: boolean) {
@@ -716,6 +709,8 @@ export function Dashboard({
       setSigningIn(false)
       setSwitchingAccount(false)
     } catch {
+      setSigningIn(false)
+      setSwitchingAccount(false)
       setSignInError({ errorCode: "signInFailed" })
     }
   }
@@ -729,7 +724,7 @@ export function Dashboard({
       await rpc.request.signOut()
       resetAccount()
     } catch {
-      setSignInError({ error: "Unable to sign out." })
+      setSignInError({ errorCode: "signOutFailed" })
     } finally {
       setSigningOut(false)
     }
@@ -957,7 +952,9 @@ export function Dashboard({
                         ))}
                       </select>
                     </label>
-                    {refreshIntervalError && <p role="alert">{t("unableToSaveSettings")}</p>}
+                    {(refreshIntervalError || deviceSettingsError) && (
+                      <p role="alert">{t("unableToSaveSettings")}</p>
+                    )}
                     <label className="flex items-center gap-2">
                       <input
                         type="checkbox"
@@ -969,8 +966,16 @@ export function Dashboard({
                       <span>{t("launchAtLogin")}</span>
                     </label>
                     <p className="text-sm">{t("launchAtLoginSettings")}</p>
-                    {(launchAtLogin.error || !launchAtLogin.supported) && (
-                      <p role="alert">{t("unableToSaveSettings")}</p>
+                    {(launchAtLogin.errorCode ||
+                      launchAtLogin.error ||
+                      !launchAtLogin.supported) && (
+                      <p role="alert">
+                        {displayError(
+                          launchAtLogin.error,
+                          launchAtLogin.errorCode ??
+                            (!launchAtLogin.supported ? "launchAtLoginUnsupported" : undefined),
+                        ) || t("unableToSaveSettings")}
+                      </p>
                     )}
                     <label>
                       {t("language")}{" "}

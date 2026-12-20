@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
-import { createLaunchAtLogin } from "../../../src/bun/launch-at-login"
+import { createLaunchAtLogin, packagedLauncherPath } from "../../../src/bun/launch-at-login"
 
 type Result = { exitCode: number; stdout?: string; stderr?: string }
 
@@ -78,6 +78,43 @@ test("enabling launch at login installs and loads a silent menu-bar agent", () =
   ])
 })
 
+test("launch agent resolves the packaged launcher beside the Bun runtime", () => {
+  expect(packagedLauncherPath("/Applications/CoTray.app/Contents/MacOS/bun")).toBe(
+    "/Applications/CoTray.app/Contents/MacOS/launcher",
+  )
+})
+
+test("enable verification boots out a service that did load but cannot be verified", () => {
+  const fixture = setup()
+  let prints = 0
+  fixture.run.mockImplementation((args: string[]) => {
+    if (args[0] === "print")
+      return ++prints === 1
+        ? { exitCode: 113, stderr: "Could not find service" }
+        : { exitCode: 1, stdout: "service status unavailable" }
+    if (args[0] === "bootstrap") return { exitCode: 0 }
+    if (args[0] === "bootout") return { exitCode: 0, stdout: "booted out" }
+    return { exitCode: 1, stdout: "unexpected launchctl command" }
+  })
+  const launchAtLogin = createLaunchAtLogin({
+    platform: "darwin",
+    uid: 501,
+    label: "dev.cotray.app",
+    plistPath: fixture.plistPath,
+    executablePath: "/Applications/CoTray.app/Contents/MacOS/launcher",
+    run: fixture.run,
+  })
+
+  expect(() => launchAtLogin.setEnabled(true)).toThrow("launch agent status")
+  expect(fixture.run.mock.calls.map(([args]) => args)).toEqual([
+    ["print", "gui/501/dev.cotray.app"],
+    ["bootstrap", "gui/501", fixture.plistPath],
+    ["print", "gui/501/dev.cotray.app"],
+    ["bootout", "gui/501/dev.cotray.app"],
+  ])
+  expect(existsSync(fixture.plistPath)).toBe(false)
+})
+
 test("system refusal leaves launch at login disabled and removes the staged agent", () => {
   const fixture = setup()
   fixture.run.mockImplementation((args: string[]) => {
@@ -149,7 +186,11 @@ test("non-macOS systems report unsupported and refuse enabling", () => {
     run: fixture.run,
   })
 
-  expect(launchAtLogin.getState()).toEqual({ enabled: false, supported: false })
+  expect(launchAtLogin.getState()).toEqual({
+    enabled: false,
+    supported: false,
+    errorCode: "launchAtLoginUnsupported",
+  })
   expect(() => launchAtLogin.setEnabled(true)).toThrow("macOS")
   expect(fixture.calls).toEqual([])
 })

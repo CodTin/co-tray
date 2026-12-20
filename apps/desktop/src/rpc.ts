@@ -74,6 +74,7 @@ export type LaunchAtLoginState = {
   enabled: boolean
   supported: boolean
   error?: string
+  errorCode?: ErrorCode
 }
 
 export type SubscriptionTier =

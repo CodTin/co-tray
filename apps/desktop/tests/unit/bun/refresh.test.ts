@@ -111,3 +111,24 @@ test("invalidating clears cached state and ignores old results", async () => {
   await old
   expect(update).not.toHaveBeenCalled()
 })
+
+test("invalidating exposes settlement for account transitions", async () => {
+  let release!: (value: number) => void
+  const scheduler = createRefresh(
+    () =>
+      new Promise<number>((resolve) => {
+        release = resolve
+      }),
+    async () => [],
+  )
+  const old = scheduler.refresh()
+  let settled = false
+  scheduler.invalidate()
+  const transition = scheduler.settle().then(() => {
+    settled = true
+  })
+  expect(settled).toBe(false)
+  release(4)
+  await Promise.all([old, transition])
+  expect(settled).toBe(true)
+})

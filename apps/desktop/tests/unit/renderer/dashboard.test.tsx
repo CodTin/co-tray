@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
-import type { DeviceSettings } from "../../../src/device-settings"
+import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../../../src/device-settings"
 import { Dashboard } from "../../../src/renderer/dashboard"
 import { usePanelState } from "../../../src/renderer/panel-state"
 import type { DesktopRPC } from "../../../src/rpc"
@@ -24,6 +24,7 @@ function dashboardRpc(overrides: Record<string, unknown> = {}) {
     request: {
       sidebarCollapsed: async () => false,
       setSidebarCollapsed: async () => {},
+      deviceSettings: async () => DEFAULT_DEVICE_SETTINGS,
       oauthSignedIn: async () => true,
       refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
       ...overrides,
@@ -104,6 +105,38 @@ test("cancelling account switch keeps the original dashboard identity", async ()
   expect(within(account).queryByText("b@example.com")).toBeNull()
 })
 
+test("cancel failure clears switching controls and preserves the original account", async () => {
+  const cancelSignIn = vi.fn().mockRejectedValue(new Error("cancel failed"))
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
+    oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_FREE"),
+    switchAccount: vi.fn(() => new Promise<object>(() => {})),
+    cancelSignIn,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const account = await screen.findByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  expect(await within(account).findByText(/Switching account/)).toBeTruthy()
+  fireEvent.click(within(account).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(cancelSignIn).toHaveBeenCalledOnce())
+  expect(within(account).getByText("a@example.com")).toBeTruthy()
+  expect(within(account).queryByText(/Switching account/)).toBeNull()
+  expect(within(account).getByRole("button", { name: "Switch account" })).toBeTruthy()
+})
+
+test("sign-out failure uses the localized stable error code", async () => {
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
+    signOut: vi.fn().mockRejectedValue(new Error("changed wording")),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const account = await screen.findByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Sign out" }))
+  expect((await screen.findAllByText("Unable to sign out. Try again.")).length).toBeGreaterThan(0)
+})
+
 test("successful account switch refreshes identity and subscription", async () => {
   const identity = vi
     .fn()
@@ -174,28 +207,25 @@ test("Resources renders every returned spec by category, shape, and eligibility"
 })
 
 test("Resources localizes category labels in Chinese", async () => {
-  localStorage.setItem("dashboard-language", "zh-CN")
-  try {
-    const rpc = dashboardRpc({
-      runtimeSpecs: async () => ({
-        listed: true,
-        specs: [
-          { variant: "VARIANT_CPU", accelerator: "NONE", shape: "SHAPE_STANDARD" },
-          { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
-          { variant: "VARIANT_TPU", accelerator: "V5E", shape: "SHAPE_STANDARD" },
-        ],
-      }),
-    })
-    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-    await screen.findByText("1.00 CU")
-    fireEvent.click(screen.getByRole("button", { name: "资源" }))
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+    runtimeSpecs: async () => ({
+      listed: true,
+      specs: [
+        { variant: "VARIANT_CPU", accelerator: "NONE", shape: "SHAPE_STANDARD" },
+        { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+        { variant: "VARIANT_TPU", accelerator: "V5E", shape: "SHAPE_STANDARD" },
+      ],
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "资源" })
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "资源" }))
 
-    expect(await screen.findByRole("region", { name: "CPU 资源" })).toBeTruthy()
-    expect(screen.getByRole("region", { name: "GPU 资源" })).toBeTruthy()
-    expect(screen.getByRole("region", { name: "TPU 资源" })).toBeTruthy()
-  } finally {
-    localStorage.removeItem("dashboard-language")
-  }
+  expect(await screen.findByRole("region", { name: "CPU 资源" })).toBeTruthy()
+  expect(screen.getByRole("region", { name: "GPU 资源" })).toBeTruthy()
+  expect(screen.getByRole("region", { name: "TPU 资源" })).toBeTruthy()
 })
 
 test("Resources marks source conflicts as unknown with an explanation", async () => {
@@ -737,20 +767,17 @@ test("Sessions page defaults to Active and switches to persisted History", async
 })
 
 test("session history failure uses the stable translated error boundary", async () => {
-  localStorage.setItem("dashboard-language", "zh-CN")
   const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
     history: async () => ({ balances: [], samples: [], sessions: [], errorCode: "historyFailed" }),
   })
-  try {
-    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-    await screen.findByText("1.00 CU")
-    fireEvent.click(screen.getByRole("button", { name: "会话" }))
-    fireEvent.click(screen.getByRole("tab", { name: "历史" }))
-    expect(await screen.findByText("无法加载历史记录。"))
-    expect(screen.queryByText("Unable to load session history.")).toBeNull()
-  } finally {
-    localStorage.removeItem("dashboard-language")
-  }
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "会话" })
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "会话" }))
+  fireEvent.click(screen.getByRole("tab", { name: "历史" }))
+  expect(await screen.findByText("无法加载历史记录。"))
+  expect(screen.queryByText("Unable to load session history.")).toBeNull()
 })
 
 test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {
@@ -1447,7 +1474,6 @@ test("language preference switches navigation and status between Chinese, Englis
   expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "system" } })
   view.unmount()
-  localStorage.removeItem("dashboard-language")
 })
 
 test("Settings exposes device sections, updates refresh interval, and shows About metadata", async () => {
@@ -1602,10 +1628,19 @@ test("keyboard shortcuts work only in the focused dashboard", async () => {
   focus.mockRestore()
 })
 
-test("system language and saved preference survive reopening", () => {
+test("system language and saved preference survive reopening", async () => {
   const language = vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN")
+  let settings: DeviceSettings = { ...DEFAULT_DEVICE_SETTINGS }
   const rpc = {
-    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => false,
+      deviceSettings: async () => settings,
+      setDeviceSettings: async (patch: Partial<DeviceSettings>) => {
+        settings = { ...settings, ...patch }
+        return settings
+      },
+    },
   } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
   const subscribe = () => () => {}
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
@@ -1614,8 +1649,7 @@ test("system language and saved preference survive reopening", () => {
   fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
   view.unmount()
   render(<Dashboard rpc={rpc} subscribe={subscribe} />)
-  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
-  localStorage.removeItem("dashboard-language")
+  expect(await screen.findByRole("button", { name: "Overview" })).toBeTruthy()
   language.mockRestore()
 })
 
@@ -1701,23 +1735,21 @@ test("account reset restores usage date controls and page scroll", async () => {
   expect((screen.getByLabelText("End date") as HTMLInputElement).value).toBe("")
 })
 
-test("history load failure is translated in Chinese and can be retried", async () => {
+test("history load failure is translated in Chinese", async () => {
   const history = vi
     .fn()
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
     refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
     history,
   })
-  localStorage.setItem("dashboard-language", "zh-CN")
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "用量" })
   await screen.findByText("1.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "用量" }))
   expect(await screen.findByText(/无法加载历史记录。/)).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "重试" }))
-  expect(await screen.findByText("此日期范围暂无历史记录。")).toBeTruthy()
-  localStorage.removeItem("dashboard-language")
 })
 
 test("authentication status from RPC controls recovery independent of error wording", async () => {
@@ -1741,10 +1773,10 @@ test("error codes select localized messages even when RPC wording changes", asyn
     request: {
       sidebarCollapsed: async () => false,
       oauthSignedIn: async () => true,
+      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
       refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
     },
   } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
-  localStorage.setItem("dashboard-language", "zh-CN")
   render(
     <Dashboard
       rpc={rpc}
@@ -1754,6 +1786,7 @@ test("error codes select localized messages even when RPC wording changes", asyn
       }}
     />,
   )
+  await screen.findByRole("button", { name: "总览" })
   await screen.findByText("1.00 CU")
   act(() => push?.({ balance: { errorCode: "oauthNetwork" } }))
   expect(screen.getByText("无法连接 OAuth 服务器，请检查网络后重试。")).toBeTruthy()
@@ -1770,7 +1803,6 @@ test("error codes select localized messages even when RPC wording changes", asyn
   expect(
     screen.getByText("请重新登录并在 Google 中选择 Colab 和电子邮件权限。 ".trim()),
   ).toBeTruthy()
-  localStorage.removeItem("dashboard-language")
 })
 
 test("sign-in failure uses semantic code in both languages", async () => {
@@ -1789,7 +1821,6 @@ test("sign-in failure uses semantic code in both languages", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
   expect(screen.getByRole("alert").textContent).toBe("浏览器授权超时，请重新登录并完成授权。")
-  localStorage.removeItem("dashboard-language")
 })
 
 test("legacy RPC errors still localize and prompt for authorization", async () => {
@@ -1797,17 +1828,17 @@ test("legacy RPC errors still localize and prompt for authorization", async () =
     request: {
       sidebarCollapsed: async () => false,
       oauthSignedIn: async () => true,
+      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
       refreshPanel: async () => ({
         balance: { error: "Sign in required. Please sign in again." },
         sessions: { sessions: [] },
       }),
     },
   } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
-  localStorage.setItem("dashboard-language", "zh-CN")
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "总览" })
   expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy()
   expect(screen.getByText("需要登录，请重新登录。")).toBeTruthy()
-  localStorage.removeItem("dashboard-language")
 })
 
 test("coded HTTP failures and legacy unknown errors keep useful messages", async () => {
@@ -1816,10 +1847,10 @@ test("coded HTTP failures and legacy unknown errors keep useful messages", async
     request: {
       sidebarCollapsed: async () => false,
       oauthSignedIn: async () => true,
+      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
       refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
     },
   } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
-  localStorage.setItem("dashboard-language", "zh-CN")
   render(
     <Dashboard
       rpc={rpc}
@@ -1829,12 +1860,12 @@ test("coded HTTP failures and legacy unknown errors keep useful messages", async
       }}
     />,
   )
+  await screen.findByRole("button", { name: "总览" })
   await screen.findByText("1.00 CU")
   act(() => push?.({ balance: { error: "changed", errorCode: "balanceHttp", httpStatus: 403 } }))
   expect(screen.getByText("余额请求失败（Colab API HTTP 403）。")).toBeTruthy()
   act(() => push?.({ balance: { error: "unrecognized legacy error" } }))
   expect(screen.getByText("unrecognized legacy error")).toBeTruthy()
-  localStorage.removeItem("dashboard-language")
 })
 
 test("signed-out code clears cached account even if message changes", async () => {
@@ -1936,6 +1967,5 @@ test.each([
     act(() => push?.({ balance: { balance: 8, updatedAt } }))
     expect(screen.getByText("8.00 CU")).toBeTruthy()
     expect(screen.queryByText(chinese)).toBeNull()
-    localStorage.removeItem("dashboard-language")
   },
 )

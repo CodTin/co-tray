@@ -2,7 +2,7 @@ import { Electroview } from "electrobun/view"
 import { useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 
-import "tailwindcss/index.css"
+import "./tailwind.css"
 import "./theme.css"
 import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../device-settings"
 import { normalizeSessions, type DesktopRPC } from "../rpc"
@@ -10,7 +10,7 @@ import { Dashboard } from "./dashboard"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { usePanelState } from "./panel-state"
 import { Sessions } from "./sessions"
-import { applyTheme } from "./theme"
+import { useTheme } from "./theme"
 
 const paths = {
   refresh: "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
@@ -102,20 +102,7 @@ if (location.search === "?dashboard") {
           .catch(() => {})
       return () => setDeviceSettings(undefined)
     }, [])
-    useEffect(() => {
-      applyTheme(deviceSettings.theme)
-      document.documentElement.lang = zh ? "zh-CN" : "en"
-      if (deviceSettings.theme !== "system") return
-      const media = window.matchMedia?.("(prefers-color-scheme: dark)")
-      if (!media) return
-      const update = () => applyTheme(deviceSettings.theme)
-      media.addEventListener?.("change", update)
-      media.addListener?.(update)
-      return () => {
-        media.removeEventListener?.("change", update)
-        media.removeListener?.(update)
-      }
-    }, [deviceSettings.theme, zh])
+    useTheme(deviceSettings.theme, zh ? "zh-CN" : "en")
     const {
       balance,
       accountOpen,
@@ -134,11 +121,12 @@ if (location.search === "?dashboard") {
       signOut,
     } = usePanelState(rpc, setRefreshed)
     const rows = normalizeSessions(sessions.list?.sessions)
+    const locale = zh ? "zh-CN" : navigator.language || "en-US"
     const formatTime = (value: string | number) => {
       const date = new Date(value)
       const today = new Date()
       return date.toLocaleString(
-        "en-GB",
+        locale,
         date.toDateString() === today.toDateString()
           ? { hour: "2-digit", minute: "2-digit" }
           : {
@@ -249,7 +237,7 @@ if (location.search === "?dashboard") {
                   </strong>
                 )}
                 {balance?.updatedAt && (
-                  <small title={new Date(balance.updatedAt).toLocaleString()}>
+                  <small title={new Date(balance.updatedAt).toLocaleString(locale)}>
                     {text("lastUpdated")} {formatTime(balance.updatedAt)}
                   </small>
                 )}
@@ -262,7 +250,7 @@ if (location.search === "?dashboard") {
                   {balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`}
                 </strong>
                 {balance?.rateUpdatedAt && (
-                  <small title={new Date(balance.rateUpdatedAt).toLocaleString()}>
+                  <small title={new Date(balance.rateUpdatedAt).toLocaleString(locale)}>
                     {text("lastUpdated")} {formatTime(balance.rateUpdatedAt)}
                   </small>
                 )}
@@ -280,7 +268,7 @@ if (location.search === "?dashboard") {
                   {balance?.assignmentsCount ?? "—"}
                 </strong>
                 {balance?.assignmentsUpdatedAt && (
-                  <small title={new Date(balance.assignmentsUpdatedAt).toLocaleString()}>
+                  <small title={new Date(balance.assignmentsUpdatedAt).toLocaleString(locale)}>
                     {text("lastUpdated")} {formatTime(balance.assignmentsUpdatedAt)}
                   </small>
                 )}
@@ -298,32 +286,37 @@ if (location.search === "?dashboard") {
               {balance && balance.balance === undefined && <p>{text("balanceUnknown")}</p>}
               {balance?.balanceError && !balance.error && (
                 <p>
-                  {balance.balance !== undefined ? "Stale. " : ""}
+                  {balance.balance !== undefined ? `${text("staleStatus")} ` : ""}
                   {balance.balanceError}
                 </p>
               )}
               {balance?.rateError && balance.rateError !== balance.error && (
                 <p>
-                  {text("cuRate")} {balance.rate !== undefined ? "stale. " : "unavailable. "}
+                  {text("cuRate")}{" "}
+                  {balance.rate !== undefined
+                    ? `${text("staleStatus")} `
+                    : `${text("unavailableStatus")} `}
                   {balance.rateError}
                 </p>
               )}
               {balance?.assignmentsError && balance.assignmentsError !== balance.error && (
                 <p>
                   {text("activeAssignments")}{" "}
-                  {balance.assignmentsCount !== undefined ? "stale. " : "unavailable. "}
+                  {balance.assignmentsCount !== undefined
+                    ? `${text("staleStatus")} `
+                    : `${text("unavailableStatus")} `}
                   {balance.assignmentsError}
                 </p>
               )}
               {balance?.error && (
                 <p>
-                  {balance.balance !== undefined ? "Stale. " : ""}
+                  {balance.balance !== undefined ? `${text("staleStatus")} ` : ""}
                   {balance.error}
                 </p>
               )}
               {sessions.error && sessions.error !== balance?.error && (
                 <p>
-                  {rows ? "Stale. " : "No data. "}
+                  {rows ? `${text("staleStatus")} ` : `${text("noDataStatus")} `}
                   {sessions.error}
                 </p>
               )}
@@ -347,7 +340,7 @@ if (location.search === "?dashboard") {
                 {refreshing
                   ? text("refreshing")
                   : sessions.updatedAt !== null && (
-                      <time title={new Date(sessions.updatedAt).toLocaleString()}>
+                      <time title={new Date(sessions.updatedAt).toLocaleString(locale)}>
                         {text("updated")} {formatTime(sessions.updatedAt)}
                       </time>
                     )}

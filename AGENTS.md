@@ -26,3 +26,7 @@ This repository uses a single-context layout. See `docs/agents/domain.md`.
 ### UI design
 
 Before building or changing UI, read DESIGN.md.
+
+### Spec workflow
+
+When implementing a multi-page spec or a cross-spec dependency, read `docs/agents/spec-workflow.md` before creating tickets or branches. It defines contract/content splits, protected-main PR flow, desktop smoke bounds, and stable RPC error handling.

@@ -26,15 +26,21 @@ function snapshot() {
 
 export function Duration({
   createdAt,
+  endedAt,
   estimated,
   frozenAt,
+  requireEnd = false,
 }: {
   createdAt?: string | undefined
+  endedAt?: string | undefined
   estimated?: boolean | undefined
   frozenAt?: number | undefined
+  requireEnd?: boolean
 }) {
   const now = useSyncExternalStore(subscribe, snapshot, snapshot)
-  const current = frozenAt ?? now
+  const end = endedAt ? Date.parse(endedAt) : Number.NaN
+  if (requireEnd && !Number.isFinite(end)) return <span>Unknown</span>
+  const current = Number.isFinite(end) ? end : (frozenAt ?? now)
   const start = createdAt ? Date.parse(createdAt) : NaN
   if (estimated || !Number.isFinite(start) || start > current) return <span>Unknown</span>
   const seconds = Math.floor((current - start) / 1000)

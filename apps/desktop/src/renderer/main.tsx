@@ -2,7 +2,7 @@ import { Electroview } from "electrobun/view"
 import { createRoot } from "react-dom/client"
 
 import "tailwindcss/index.css"
-import type { DesktopRPC } from "../rpc"
+import { normalizeSessions, type DesktopRPC } from "../rpc"
 import { Dashboard } from "./dashboard"
 import { usePanelState } from "./panel-state"
 import { Sessions } from "./sessions"
@@ -78,7 +78,7 @@ if (location.search === "?dashboard") {
       cancelSignIn,
       signOut,
     } = usePanelState(rpc, setRefreshed)
-    const rows = sessions.list?.sessions
+    const rows = normalizeSessions(sessions.list?.sessions)
     const formatTime = (value: string | number) => {
       const date = new Date(value)
       const today = new Date()

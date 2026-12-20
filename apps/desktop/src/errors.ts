@@ -37,6 +37,7 @@ export const errorMessages = {
   balanceUnavailable: ["Balance unavailable.", "余额不可用。"],
   rateUnavailable: ["CU rate unavailable.", "CU 费率不可用。"],
   assignmentsUnavailable: ["Assignment count unavailable.", "活跃分配数不可用。"],
+  historyFailed: ["Unable to load history.", "无法加载历史记录。"],
   notConfigured: ["Google sign-in is not configured.", "尚未配置 Google 登录。"],
   signInInProgress: ["Sign in is already in progress.", "正在登录。"],
   signOutInProgress: ["Sign out is in progress.", "正在退出登录。"],

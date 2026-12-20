@@ -248,7 +248,7 @@ test("shares token refresh across independent balance and session queries", asyn
   )
   expect(await Promise.all([service.balance(), service.sessions()])).toEqual([
     { balance: 0 },
-    { sessions: [], complete: false },
+    { sessions: [], complete: true },
   ])
   expect(
     fetchMock.mock.calls.filter(([url]) => url.includes("oauth2.googleapis.com")),

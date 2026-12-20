@@ -79,7 +79,7 @@ const refresh = createDesktopRefresh(
     ? {
         identity: async () => ({ id: "smoke", email: "smoke@example.invalid" }),
         balance: async () => ({ balance: 10, rate: 1, assignmentsCount: 0 }),
-        sessions: async () => ({ sessions: [], complete: false }),
+        sessions: async () => ({ sessions: [], complete: true }),
       }
     : oauth,
   join(configDir, "history.sqlite"),

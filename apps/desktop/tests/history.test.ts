@@ -511,6 +511,172 @@ test("history keeps actual creation times when later observations are estimated"
   }
 })
 
+test("history reports Last seen, Active, and explicitly Ended sessions across restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-session-status-"))
+  const path = join(dir, "history.sqlite")
+  const one = { endpoint: "runtime-one", name: "same", hardware: "CPU" }
+  try {
+    let history = createHistory(path)
+    history.recordSessions([one], true, Date.parse("2026-01-01T00:00:00Z"), "account")
+    history.recordSessions([], true, Date.parse("2026-01-01T01:00:00Z"), "account")
+    expect(history.query("account").sessions).toMatchObject([{ status: "Last seen" }])
+    history.recordSessions([one], true, Date.parse("2026-01-01T02:00:00Z"), "account")
+    expect(history.query("account").sessions).toMatchObject([{ status: "Active" }])
+    history.recordSessions(
+      [{ ...one, status: "Ended", endedAt: "2026-01-01T03:00:00Z" }],
+      true,
+      Date.parse("2026-01-01T03:00:00Z"),
+      "account",
+    )
+    history.close()
+    history = createHistory(path)
+    expect(history.query("account").sessions).toMatchObject([
+      { status: "Ended", ended_at: "2026-01-01T03:00:00.000Z" },
+    ])
+    history.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history never fabricates ended_at from observation time", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-ended-null-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordSessions(
+      [{ endpoint: "one", name: "one", hardware: "CPU", status: "Ended" }],
+      true,
+      Date.parse("2026-01-01T01:00:00Z"),
+      "account",
+    )
+    expect(history.query("account").sessions).toMatchObject([{ status: "Ended", ended_at: null }])
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history persists verified runtime metadata and keeps it out of unverified rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-runtime-history-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordSessions(
+      [
+        {
+          endpoint: "one",
+          name: "one",
+          hardware: "T4",
+          runtimeId: "runtimes/one",
+          runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+          runtimeVersion: "2026.01",
+          runtimeMapping: "verified",
+        },
+        {
+          endpoint: "two",
+          name: "two",
+          hardware: "CPU",
+          runtimeId: "runtimes/two",
+          runtimeVersion: "https://proxy.invalid/token",
+          runtimeMapping: "unverified",
+        },
+      ],
+      true,
+      Date.parse("2026-01-01T01:00:00Z"),
+      "account",
+    )
+    expect(history.query("account").sessions).toMatchObject([
+      {
+        endpoint: "one",
+        runtime_id: "runtimes/one",
+        runtime_spec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+        runtime_version: "2026.01",
+      },
+      { endpoint: "two", runtime_id: null, runtime_spec: null, runtime_version: null },
+    ])
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("ranged history keeps legacy rows that have no observation samples", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-legacy-range-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  const db = new Database(path)
+  db.run(
+    `INSERT INTO session_history
+      (account_id, endpoint, name, hardware, first_observed_at, last_observed_at, active, status)
+      VALUES ('account', 'legacy', 'legacy', 'CPU', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', -1, 'Last seen')`,
+  )
+  db.close()
+  try {
+    expect(
+      history.query("account", {
+        start: "2026-01-01T00:00:00.000Z",
+        end: "2026-01-03T00:00:00.000Z",
+      }).sessions,
+    ).toMatchObject([{ endpoint: "legacy" }])
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("session history filters observations by date and de-duplicates endpoint hardware counts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-session-range-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordSessions(
+      [{ endpoint: "runtime-one", name: "same", hardware: "A100" }],
+      false,
+      Date.parse("2026-01-02T10:00:00Z"),
+      "account",
+    )
+    history.recordSessions(
+      [{ endpoint: "runtime-one", name: "same", hardware: "A100" }],
+      false,
+      Date.parse("2026-01-02T10:00:00Z"),
+      "account",
+    )
+    history.recordSessions(
+      [{ endpoint: "runtime-two", name: "same", hardware: "CPU" }],
+      false,
+      Date.parse("2026-01-03T10:00:00Z"),
+      "account",
+    )
+    history.recordSessions(
+      [{ endpoint: "runtime-one", name: "same", hardware: "CPU" }],
+      false,
+      Date.parse("2026-01-03T11:00:00Z"),
+      "account",
+    )
+
+    const range = history.query("account", {
+      start: "2026-01-02T00:00:00.000Z",
+      end: "2026-01-02T23:59:59.999Z",
+    })
+    expect(range.sessions.map(({ endpoint }) => endpoint)).toEqual(["runtime-one"])
+    expect(range.hardwareDistribution).toMatchObject({
+      totalEndpoints: 1,
+      byType: { GPU: 1 },
+      byModel: { A100: 1 },
+    })
+
+    const db = new Database(path, { readonly: true })
+    expect(db.query("SELECT count(*) AS count FROM session_observations").get()).toEqual({
+      count: 3,
+    })
+    db.close()
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("history rolls back a complete observation if one session cannot be saved", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-history-transaction-"))
   const path = join(dir, "history.sqlite")
@@ -717,6 +883,51 @@ test("history RPC uses the verified account for matching endpoints", async () =>
     expect(await view.request.history()).toMatchObject({
       balances: [{ balance: 1 }],
       sessions: [{ hardware: "a" }],
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC returns a stable error code when loading fails", async () => {
+  const { defineElectrobunRPC } = await import("../.hutch/devkit/api/sdks/main/entries/rpc")
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-history-error-rpc-"))
+  const desktop = createDesktopRefresh(
+    { balance: async () => ({ balance: 1 }), sessions: async () => ({ sessions: [] }) },
+    join(dir, "history.sqlite"),
+  )
+  const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
+    handlers: {
+      requests: accountRequests(
+        {
+          identity: async () => ({ id: "account", email: "account@example.com" }),
+          subscription: async () => null,
+        },
+        desktop,
+      ),
+    },
+  })
+  const view = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "webview">("webview", {
+    handlers: {},
+  })
+  let receiveMain!: (packet: unknown) => void
+  let receiveView!: (packet: unknown) => void
+  main.setTransport({
+    registerHandler: (handler) => (receiveMain = handler),
+    send: (packet) => receiveView(packet),
+  })
+  view.setTransport({
+    registerHandler: (handler) => (receiveView = handler),
+    send: (packet) => receiveMain(packet),
+  })
+  try {
+    expect(await view.request.history({ start: "invalid" })).toEqual({
+      balances: [],
+      samples: [],
+      sessions: [],
+      errorCode: "historyFailed",
     })
   } finally {
     desktop.close()

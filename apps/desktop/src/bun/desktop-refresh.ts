@@ -1,5 +1,5 @@
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
-import type { BalanceStatus, DesktopRPC } from "../rpc"
+import { normalizeSessions, type BalanceStatus, type DesktopRPC, type Session } from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -35,7 +35,7 @@ export function createDesktopRefresh(
   }
   let lastSessions:
     | {
-        sessions: NonNullable<Awaited<ReturnType<typeof data.sessions>>["sessions"]>
+        sessions: Session[]
         updatedAt: number
       }
     | undefined
@@ -182,18 +182,16 @@ export function createDesktopRefresh(
           errorCode: "signedOut" as const,
           authState: "signedOut" as const,
         }
-      if (
-        "sessions" in result &&
-        Array.isArray(result.sessions) &&
-        (!("error" in result) || !result.error)
-      ) {
-        lastSessions = { sessions: result.sessions, updatedAt: Date.now() }
-        history.recordSessions(
-          result.sessions,
-          result.complete === true,
-          lastSessions.updatedAt,
+      const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null
+      if (sessions && (!("error" in result) || !result.error)) {
+        const updatedAt = Date.now()
+        const recorded = history.recordSessions(
+          sessions,
+          result.complete === true || sessions.length === 0,
+          updatedAt,
           identity.account.id,
         )
+        lastSessions = { sessions: recorded ?? sessions, updatedAt }
         return lastSessions
       }
       return {

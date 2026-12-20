@@ -42,6 +42,24 @@ export type SessionResult =
   | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
   | { error: string; errorCode?: ErrorCode }
 
+export type HistoryBalance = { collected_at: string; balance: number }
+
+export type HistorySample = {
+  collected_at: string
+  balance: number | null
+  rate: number | null
+  balance_valid: number
+  rate_valid: number
+  balance_error: string | null
+  rate_error: string | null
+}
+
+export type HistoryResponse = {
+  balances: HistoryBalance[]
+  samples: HistorySample[]
+  sessions: unknown[]
+}
+
 export type DesktopRPC = {
   bun: {
     requests: {
@@ -51,19 +69,7 @@ export type DesktopRPC = {
       oauthSubscription: { params: undefined; response: SubscriptionTier | null }
       history: {
         params: { start?: string; end?: string } | undefined
-        response: {
-          balances: { collected_at: string; balance: number }[]
-          samples: {
-            collected_at: string
-            balance: number | null
-            rate: number | null
-            balance_valid: number
-            rate_valid: number
-            balance_error: string | null
-            rate_error: string | null
-          }[]
-          sessions: unknown[]
-        }
+        response: HistoryResponse
       }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }

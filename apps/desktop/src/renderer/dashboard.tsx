@@ -2,7 +2,15 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type { AccountIdentity, BalanceStatus, DesktopRPC, Session, SessionResult } from "../rpc"
+import type {
+  AccountIdentity,
+  BalanceStatus,
+  DesktopRPC,
+  HistoryResponse,
+  HistorySample,
+  Session,
+  SessionResult,
+} from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
@@ -12,12 +20,16 @@ import {
   type Page,
 } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
+import { hasHistoryRecords, normalizeHistorySamples } from "./history-data"
+import { historyQueryRange, isDateRangeSelection, type DateRangeSelection } from "./history-range"
 import { Sessions } from "./sessions"
 import {
   parseSubscriptionTier,
   subscriptionTierLabels,
   type SubscriptionTier,
 } from "./subscription-tier"
+import { UsageBalanceChange } from "./usage-balance-change"
+import { UsageCharts } from "./usage-history"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -39,8 +51,6 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
-type HistoryResponse = Awaited<ReturnType<RPC["request"]["history"]>>
-type TrendSample = { collected_at: string; balance: number | null; balance_valid: number }
 type SessionState = {
   rows: Session[] | null
   updatedAt: number | null
@@ -91,7 +101,7 @@ function authState(value: BalanceStatus) {
   return undefined
 }
 
-function balanceSampleIsValid(sample: TrendSample) {
+function balanceSampleIsValid(sample: HistorySample) {
   return (
     sample.balance_valid === 1 &&
     typeof sample.balance === "number" &&
@@ -119,16 +129,9 @@ function BalanceTrend({
         {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
       </p>
     )
-  if (!result || (result.samples.length === 0 && result.balances.length === 0))
-    return <p>{text("noBalanceHistory")}</p>
+  if (!result || !hasHistoryRecords(result)) return <p>{text("noBalanceHistory")}</p>
 
-  const samples: TrendSample[] = result.samples.length
-    ? result.samples.map(({ collected_at, balance, balance_valid }) => ({
-        collected_at,
-        balance,
-        balance_valid,
-      }))
-    : result.balances.map((sample) => ({ ...sample, balance_valid: 1 }))
+  const samples = normalizeHistorySamples(result)
   const valid = samples.filter(balanceSampleIsValid)
   if (!valid.length) return <p>{text("noValidBalanceSamples")}</p>
 
@@ -137,12 +140,12 @@ function BalanceTrend({
   const maximum = Math.max(...values)
   const width = 640
   const height = 180
-  type TrendPoint = { x: number; y: number; sample: TrendSample; gapBefore: boolean }
+  type TrendPoint = { x: number; y: number; sample: HistorySample; gapBefore: boolean }
   const points = samples.map((sample, index) => {
     const timestamp = Date.parse(sample.collected_at)
     const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
     const gapBefore =
-      previousTimestamp !== undefined && timestamp - previousTimestamp > 2 * 60 * 1000
+      previousTimestamp !== undefined && timestamp - previousTimestamp >= 2 * 60 * 1000
     if (!balanceSampleIsValid(sample)) return null
     const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
     const y = height - 20 - ((sample.balance! - minimum) / (maximum - minimum || 1)) * (height - 40)
@@ -236,12 +239,18 @@ export function Dashboard({
   }
   const [page, setPage] = useState<Page>("Overview")
   const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
-  const [dateRange, setDateRange] = useState("7")
+  const [dateRange, setDateRange] = useState<DateRangeSelection>("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
+  const customRangeInvalid =
+    dateRange === "custom" &&
+    Boolean(startDate && endDate) &&
+    historyQueryRange("custom", startDate, endDate) === null
+  const customRangePending = dateRange === "custom" && (!startDate || !endDate)
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
+  const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
@@ -278,6 +287,10 @@ export function Dashboard({
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
+  function resetUsageHistoryForRangeChange() {
+    setUsageHistory(null)
+    setHistoryState("loading")
+  }
   const generation = useRef(0)
   function resetAccount() {
     generation.current++
@@ -297,6 +310,8 @@ export function Dashboard({
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+    setUsageHistory(null)
+    setHistoryState("loading")
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -403,31 +418,37 @@ export function Dashboard({
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
     if (typeof rpc.request.history !== "function") return
-    if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
+    const range = historyQueryRange(dateRange, startDate, endDate)
+    if (range === null) return
     let active = true
     setHistoryState("loading")
-    const range =
-      dateRange === "all"
-        ? undefined
-        : dateRange === "custom"
-          ? {
-              start: new Date(`${startDate}T00:00:00`).toISOString(),
-              end: new Date(`${endDate}T23:59:59.999`).toISOString(),
-            }
-          : { start: new Date(Date.now() - Number(dateRange) * 86400000).toISOString() }
+    setUsageHistory(null)
     void rpc.request
       .history(range)
       .then((result) => {
-        if (active)
-          setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
+        if (active) {
+          setUsageHistory(result)
+          setHistoryState(hasHistoryRecords(result) ? "ready" : "empty")
+        }
       })
       .catch(() => {
-        if (active) setHistoryState("error")
+        if (active) {
+          setUsageHistory(null)
+          setHistoryState("error")
+        }
       })
     return () => {
       active = false
     }
   }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  useEffect(() => {
+    if (page !== "Usage" || !navigationIntent || navigationIntent.page !== "Usage") return
+    const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
+    if (!target) return
+    target.scrollIntoView?.({ block: "start" })
+    target.focus({ preventScroll: true })
+  }, [page, navigationIntent, usageHistory, historyState])
 
   useEffect(() => {
     if (page !== "Overview" || !signedIn || pageContent?.Overview) return
@@ -442,7 +463,7 @@ export function Dashboard({
         .then((result) => {
           if (!active) return
           setTrend(result)
-          setTrendState(result.samples.length || result.balances.length ? "ready" : "empty")
+          setTrendState(hasHistoryRecords(result) ? "ready" : "empty")
         })
         .catch(() => {
           if (active) setTrendState("error")
@@ -665,7 +686,11 @@ export function Dashboard({
                     {t("dateRange")}{" "}
                     <select
                       value={dateRange}
-                      onChange={(event) => setDateRange(event.target.value)}
+                      onChange={(event) => {
+                        if (!isDateRangeSelection(event.target.value)) return
+                        resetUsageHistoryForRangeChange()
+                        setDateRange(event.target.value)
+                      }}
                     >
                       <option value="1">{t("last24Hours")}</option>
                       <option value="7">{t("last7Days")}</option>
@@ -681,7 +706,10 @@ export function Dashboard({
                         <input
                           type="date"
                           value={startDate}
-                          onChange={(event) => setStartDate(event.target.value)}
+                          onChange={(event) => {
+                            resetUsageHistoryForRangeChange()
+                            setStartDate(event.target.value)
+                          }}
                         />
                       </label>
                       <label>
@@ -689,10 +717,13 @@ export function Dashboard({
                         <input
                           type="date"
                           value={endDate}
-                          onChange={(event) => setEndDate(event.target.value)}
+                          onChange={(event) => {
+                            resetUsageHistoryForRangeChange()
+                            setEndDate(event.target.value)
+                          }}
                         />
                       </label>
-                      {startDate && endDate && startDate > endDate && (
+                      {customRangeInvalid && (
                         <span role="alert">{t("startDateMustBeBeforeEndDate")}</span>
                       )}
                     </>
@@ -734,7 +765,11 @@ export function Dashboard({
             {item !== "Overview"
               ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
-                  historyState === "loading" ? (
+                  customRangePending ? (
+                    <output>{t("customDatesRequired")}</output>
+                  ) : customRangeInvalid ? (
+                    <output>{t("startDateMustBeBeforeEndDate")}</output>
+                  ) : historyState === "loading" ? (
                     <output>{t("loadingHistory")}</output>
                   ) : historyState === "empty" ? (
                     <p>{t("noHistoryForThisDateRangeYet")}</p>
@@ -745,8 +780,17 @@ export function Dashboard({
                         {t("retry")}
                       </button>
                     </p>
+                  ) : historyState === "ready" && usageHistory ? (
+                    <>
+                      <UsageCharts
+                        key={`${historyRetry}:${dateRange}:${startDate}:${endDate}`}
+                        result={usageHistory}
+                        zh={zh}
+                      />
+                      <UsageBalanceChange result={usageHistory} zh={zh} />
+                    </>
                   ) : (
-                    <p>{t("comingSoon")}</p>
+                    <p>{t("noHistoryForThisDateRangeYet")}</p>
                   )
                 ) : (
                   <p>{t("comingSoon")}</p>

@@ -15,6 +15,20 @@ import type { DesktopRPC } from "../../../src/rpc"
 
 afterEach(cleanup)
 
+type DashboardRPC = Parameters<typeof Dashboard>[0]["rpc"]
+
+function dashboardRpc(overrides: Record<string, unknown> = {}) {
+  return {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      ...overrides,
+    },
+  } as unknown as DashboardRPC
+}
+
 test("dashboard shows account avatar, email, and subscription in sidebar and overview", async () => {
   const rpc = {
     request: {
@@ -541,14 +555,7 @@ test("expired authorization offers sign in and recovers after login", async () =
 
 test("history pages offer a date filter and explain when history is empty", async () => {
   const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(screen.getByRole("button", { name: "Usage" }))
   expect(screen.getByLabelText("Date range")).toBeTruthy()
@@ -557,6 +564,254 @@ test("history pages offer a date filter and explain when history is empty", asyn
   await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
+})
+
+test("Usage shows daily, weekly, and monthly balance net changes from actual first and last samples", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-31T23:00:00.000Z",
+        balance: 10,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 8,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T02:00:00.000Z",
+        balance: 12,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-07T02:00:00.000Z",
+        balance: 13,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-08T02:00:00.000Z",
+        balance: 14,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-28T03:00:00.000Z",
+        balance: 13,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-03-01T03:00:00.000Z",
+        balance: 16,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = dashboardRpc({ history })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Balance net change")).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Daily" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Weekly" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Monthly" })).toBeTruthy()
+  expect(screen.getByText("+4.00 CU")).toBeTruthy()
+  expect(screen.getByText("+1.00 CU")).toBeTruthy()
+  expect(screen.getByText("+5.00 CU")).toBeTruthy()
+  expect(screen.getByText("+2.00 CU")).toBeTruthy()
+  expect(screen.getAllByText(/Actual coverage:/).length).toBeGreaterThanOrEqual(3)
+  expect(
+    screen.getAllByText(/positive change may include grants or purchases/).length,
+  ).toBeGreaterThan(0)
+  expect(screen.getAllByText(/Actual coverage:/)[0]!.textContent).toContain(
+    new Date("2026-01-31T23:00:00.000Z").toLocaleString("en", { timeZone: "UTC" }),
+  )
+  expect(screen.queryByText(/actual consumption/i)).toBeNull()
+})
+
+test("Usage does not calculate a change from one sample time or repeated sample times", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 8,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 12,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = dashboardRpc({ history })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Balance net change")).toBeTruthy()
+  expect(screen.getAllByText("Not calculated: fewer than two distinct sample times.")).toHaveLength(
+    3,
+  )
+  expect(screen.queryByText("+4.00 CU")).toBeNull()
+})
+
+test("Usage renders independent balance and rate charts with zero values and disconnected gaps", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:01:00.000Z",
+        balance: null,
+        rate: 2,
+        balance_valid: 0,
+        rate_valid: 1,
+        balance_error: "Balance unavailable.",
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:05:00.000Z",
+        balance: 4.25,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: "CU rate unavailable.",
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+    history,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+
+  const balanceChart = await screen.findByRole("img", { name: "Balance history" })
+  const rateChart = screen.getByRole("img", { name: "CU rate history" })
+  expect(balanceChart.querySelectorAll("path")).toHaveLength(2)
+  expect(rateChart.querySelectorAll("path")).toHaveLength(1)
+  expect(
+    Array.from(balanceChart.querySelectorAll("title")).some((title) =>
+      title.textContent?.includes("0.00 CU"),
+    ),
+  ).toBe(true)
+  expect(
+    Array.from(rateChart.querySelectorAll("title")).some((title) =>
+      title.textContent?.includes("2.00 CU/h"),
+    ),
+  ).toBe(true)
+  expect(screen.getAllByText("Collection gap").length).toBeGreaterThan(0)
+  expect(history).toHaveBeenCalledWith({ start: expect.any(String) })
+})
+
+test("Usage distinguishes missing rate from balance history and query failure", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: "CU rate unavailable.",
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+    history,
+  })
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByRole("img", { name: "Balance history" })).toBeTruthy()
+  expect(screen.getByText("No CU rate was recorded in this range.")).toBeTruthy()
+  expect(screen.queryByText("No CU rate history yet.")).toBeNull()
+
+  history.mockRejectedValueOnce(new Error("offline"))
+  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Unable to load history.")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+  view.unmount()
+})
+
+test("Overview metric navigation lands on its matching Usage chart", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 1,
+        rate: 2,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({ balance: { balance: 1, rate: 2 }, sessions: { sessions: [] } }),
+    history,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
+  expect(await screen.findByRole("img", { name: "CU rate history" })).toBeTruthy()
+  expect(document.querySelector('[data-dashboard-chart="rate"]')).toBe(document.activeElement)
 })
 
 test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
@@ -593,24 +848,20 @@ test("Overview shows a seven-day balance trend with zero values and disconnected
     ],
     sessions: [],
   })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: {
-          balance: 0,
-          rate: 0,
-          assignmentsCount: 0,
-          updatedAt: "2026-01-01T00:02:00.000Z",
-          rateUpdatedAt: "2026-01-01T00:02:00.000Z",
-          assignmentsUpdatedAt: "2026-01-01T00:02:00.000Z",
-        },
-        sessions: { sessions: [] },
-      }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: {
+        balance: 0,
+        rate: 0,
+        assignmentsCount: 0,
+        updatedAt: "2026-01-01T00:02:00.000Z",
+        rateUpdatedAt: "2026-01-01T00:02:00.000Z",
+        assignmentsUpdatedAt: "2026-01-01T00:02:00.000Z",
+      },
+      sessions: { sessions: [] },
+    }),
+    history,
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("0.00 CU")).toBeTruthy()
   expect(screen.getByText("CU rate")).toBeTruthy()
@@ -706,14 +957,7 @@ test("Overview explains when no balance history exists and when every sample is 
       ],
       sessions: [],
     })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ history })
   const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("No balance history yet.")).toBeTruthy()
   view.unmount()
@@ -793,14 +1037,7 @@ test("offline refresh preserves the last successful values and their time", asyn
 
 test("custom history range sends the selected dates to history RPC", async () => {
   const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(screen.getByRole("button", { name: "Usage" }))
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
@@ -819,21 +1056,17 @@ test("account reset discards a pending manual refresh", async () => {
   let finish:
     | ((value: { balance: { balance: number }; sessions: { sessions: [] } }) => void)
     | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi
-        .fn()
-        .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { sessions: [] } })
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              finish = resolve
-            }),
-        ),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: vi
+      .fn()
+      .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { sessions: [] } })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      ),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1075,14 +1308,10 @@ test("history load failure is translated in Chinese and can be retried", async (
     .fn()
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValue({ balances: [], samples: [], sessions: [] })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+    history,
+  })
   localStorage.setItem("dashboard-language", "zh-CN")
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")

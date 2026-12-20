@@ -1,4 +1,5 @@
 import type { ErrorCode } from "./errors"
+import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
 
 export type Session = {
@@ -160,6 +161,12 @@ export type DesktopRPC = {
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
+      appInfo: { params: undefined; response: { version: string; projectUrl: string } }
+      refreshInterval: { params: undefined; response: RefreshInterval }
+      setRefreshInterval: {
+        params: { milliseconds: RefreshInterval }
+        response: RefreshInterval
+      }
     }
     messages: { ready: string }
   }

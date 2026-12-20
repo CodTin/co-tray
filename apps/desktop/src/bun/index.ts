@@ -9,7 +9,9 @@ import { Tray } from "electrobun/main/tray"
 import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
+import { APP_VERSION, PROJECT_URL } from "../app-info"
 import { CodedError } from "../errors"
+import { normalizeRefreshInterval } from "../refresh-interval"
 import type { DesktopRPC } from "../rpc"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
@@ -27,6 +29,7 @@ import {
 } from "./keychain"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
+import { loadDeviceSettings, saveDeviceSettings } from "./settings"
 
 declare global {
   var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
@@ -41,6 +44,8 @@ const configDir =
 const configFile = join(configDir, "oauth-client-id")
 const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
+const settingsFile = join(configDir, "settings.json")
+const deviceSettings = loadDeviceSettings(settingsFile)
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -95,6 +100,7 @@ const refresh = createDesktopRefresh(
     if (dashboard) dashboardRpc.send.refreshed(value)
   },
   true,
+  deviceSettings.refreshInterval,
 )
 const auth = createDesktopAuth({
   clientId,
@@ -245,6 +251,14 @@ const makeRPC = () =>
     handlers: {
       requests: {
         platform: () => process.platform,
+        appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
+        refreshInterval: () => refresh.refreshInterval,
+        setRefreshInterval: ({ milliseconds }) => {
+          const interval = normalizeRefreshInterval(milliseconds)
+          refresh.setRefreshInterval(interval)
+          saveDeviceSettings(settingsFile, { refreshInterval: interval })
+          return interval
+        },
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),

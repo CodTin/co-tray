@@ -1,4 +1,5 @@
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
+import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
   normalizeSessions,
   type BalanceStatus,
@@ -25,6 +26,7 @@ export function createDesktopRefresh(
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
+  refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   const history = createHistory(path)
   let generation = 0
@@ -216,6 +218,7 @@ export function createDesktopRefresh(
       lastSessions = undefined
     },
     (refreshing) => onUpdate({ refreshing }),
+    refreshInterval,
   )
   return {
     ...scheduler,

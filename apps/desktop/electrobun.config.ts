@@ -1,8 +1,10 @@
 import type { ElectrobunConfig } from "electrobun"
 
+import { APP_VERSION } from "./src/app-info"
+
 export default {
   scripts: { preBuild: "./scripts/build-view.mjs" },
-  app: { name: "CoTray", identifier: "dev.cotray.app", version: "0.0.1" },
+  app: { name: "CoTray", identifier: "dev.cotray.app", version: APP_VERSION },
   runtime: { activateOnLaunch: false, exitOnLastWindowClosed: false },
   build: {
     mainProcess: "bun",

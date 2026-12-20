@@ -10,9 +10,11 @@ import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
 import { APP_VERSION, PROJECT_URL } from "../app-info"
+import { normalizeDeviceSettings } from "../device-settings"
 import { CodedError } from "../errors"
 import { normalizeRefreshInterval } from "../refresh-interval"
-import type { DesktopRPC } from "../rpc"
+import type { BalanceStatus, DesktopRPC } from "../rpc"
+import { trayDisplayText } from "../tray-display"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
@@ -45,7 +47,7 @@ const configFile = join(configDir, "oauth-client-id")
 const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const settingsFile = join(configDir, "settings.json")
-const deviceSettings = loadDeviceSettings(settingsFile)
+let deviceSettings = loadDeviceSettings(settingsFile)
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -61,8 +63,21 @@ try {
 let credentialsReady = false
 let panel: BrowserWindow | undefined
 let dashboard: BrowserWindow | undefined
+let tray: Tray | undefined
+let latestBalance: BalanceStatus | undefined
 let smokeClosedAt = 0
 let smokeBackgroundUpdate: (() => void) | undefined
+function updateTrayDisplay(balance?: BalanceStatus) {
+  if (balance) latestBalance = balance
+  if (tray) {
+    tray.setTitle(trayDisplayText(deviceSettings.trayDisplayMode, latestBalance))
+    tray.setImage(deviceSettings.trayDisplayMode === "balance-only" ? "" : "views://main/gpu.png")
+  }
+}
+function broadcastDeviceSettings() {
+  if (panel) rpc.send.deviceSettings(deviceSettings)
+  if (dashboard) dashboardRpc.send.deviceSettings(deviceSettings)
+}
 const loadReadyRefreshToken = () =>
   credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
 const oauth = createOAuthService(
@@ -89,6 +104,7 @@ const refresh = createDesktopRefresh(
     : oauth,
   join(configDir, "history.sqlite"),
   (value) => {
+    updateTrayDisplay(value.balance)
     if (
       smokeClosedAt &&
       !dashboard &&
@@ -151,9 +167,9 @@ let signInGeneration = 0
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
-const tray = new Tray({ image: "views://main/gpu.png", template: true })
+tray = new Tray({ image: "views://main/gpu.png", template: true })
 setTimeout(function compactTrayAfterLayout() {
-  tray.setTitle("")
+  updateTrayDisplay()
 }, 0)
 const url =
   dev && process.env.CO_TRAY_HMR === "1" ? "http://127.0.0.1:5174" : "views://main/index.html"
@@ -164,7 +180,7 @@ function togglePanel() {
     return
   }
   void refresh.refresh()
-  const bounds = tray.getBounds()
+  const bounds = tray!.getBounds()
   if (!panel) {
     panel = new BrowserWindow({
       title: "CoTray",
@@ -256,8 +272,19 @@ const makeRPC = () =>
         setRefreshInterval: ({ milliseconds }) => {
           const interval = normalizeRefreshInterval(milliseconds)
           refresh.setRefreshInterval(interval)
-          saveDeviceSettings(settingsFile, { refreshInterval: interval })
+          deviceSettings = { ...deviceSettings, refreshInterval: interval }
+          saveDeviceSettings(settingsFile, deviceSettings)
+          broadcastDeviceSettings()
           return interval
+        },
+        deviceSettings: () => deviceSettings,
+        setDeviceSettings: (patch) => {
+          deviceSettings = normalizeDeviceSettings({ ...deviceSettings, ...patch })
+          refresh.setRefreshInterval(deviceSettings.refreshInterval)
+          saveDeviceSettings(settingsFile, deviceSettings)
+          updateTrayDisplay()
+          broadcastDeviceSettings()
+          return deviceSettings
         },
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
@@ -381,6 +408,7 @@ const makeRPC = () =>
       },
       messages: {
         ready(platform) {
+          if (panel) rpc.send.deviceSettings(deviceSettings)
           if (!smoke) return
           if (platform !== process.platform || !panel?.isVisible()) return quit(1)
           console.log("CO_TRAY_READY=" + platform)
@@ -396,9 +424,9 @@ const makeRPC = () =>
   })
 const rpc = makeRPC()
 const dashboardRpc = makeRPC()
-tray.on("tray-clicked", togglePanel)
+tray!.on("tray-clicked", togglePanel)
 if (smoke) {
-  if (!tray.visible || isDockIconVisible() || panel) quit(1)
+  if (!tray!.visible || isDockIconVisible() || panel) quit(1)
   console.log("CO_TRAY_STARTED")
   togglePanel()
   setTimeout(() => quit(1), 85_000)

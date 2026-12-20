@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
+import type { DeviceSettings } from "../../../src/device-settings"
 import { Dashboard } from "../../../src/renderer/dashboard"
 import { usePanelState } from "../../../src/renderer/panel-state"
 import type { DesktopRPC } from "../../../src/rpc"
@@ -1405,6 +1406,54 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
   expect(
     (screen.getByRole("combobox", { name: "Refresh frequency" }) as HTMLSelectElement).value,
   ).toBe("300000")
+})
+
+test("device settings render and synchronize language and theme immediately", async () => {
+  const settings: DeviceSettings = {
+    refreshInterval: 60_000,
+    language: "zh-CN",
+    theme: "dark",
+    trayDisplayMode: "icon+rate",
+  }
+  const setDeviceSettings = vi.fn().mockResolvedValue(settings)
+  let pushSettings: ((value: typeof settings) => void) | undefined
+  const rpc = dashboardRpc({
+    deviceSettings: async () => settings,
+    setDeviceSettings,
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, _reset, updateSettings) => {
+        pushSettings = updateSettings
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"))
+  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  expect((screen.getByRole("combobox", { name: "主题" }) as HTMLSelectElement).value).toBe("dark")
+  expect((screen.getByRole("combobox", { name: "菜单栏显示" }) as HTMLSelectElement).value).toBe(
+    "icon+rate",
+  )
+  fireEvent.change(screen.getByRole("combobox", { name: "主题" }), {
+    target: { value: "light" },
+  })
+  await waitFor(() => expect(setDeviceSettings).toHaveBeenCalledWith({ theme: "light" }))
+  act(() =>
+    pushSettings?.({
+      ...settings,
+      language: "en",
+      theme: "light",
+      trayDisplayMode: "balance-only",
+    }),
+  )
+  expect(document.documentElement.dataset.theme).toBe("light")
+  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
+  expect(
+    (screen.getByRole("combobox", { name: "Menu bar display" }) as HTMLSelectElement).value,
+  ).toBe("balance-only")
 })
 
 test("keyboard shortcuts work only in the focused dashboard", async () => {

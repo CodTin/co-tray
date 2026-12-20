@@ -4,6 +4,102 @@ import { createOAuthService } from "../../../src/bun/oauth-service"
 
 afterEach(() => vi.unstubAllGlobals())
 
+test("userinfo keeps the avatar and getSubscription maps the official tiers", async () => {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.includes("openidconnect.googleapis.com"))
+      return Response.json({
+        sub: "user",
+        email: "user@example.com",
+        email_verified: true,
+        picture: "https://example.com/avatar.png",
+      })
+    if (url.includes("/v1beta/subscription"))
+      return Response.json({ name: "subscription", tier: "SUBSCRIPTION_TIER_PRO_PLUS" })
+    if (url.includes("oauth2.googleapis.com"))
+      return Response.json({
+        access_token: "access",
+        expires_in: 3600,
+        scope:
+          "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+      })
+    return Response.json({ currentBalance: 0 })
+  })
+  vi.stubGlobal("fetch", fetchMock)
+  const service = createOAuthService(
+    "client",
+    { load: async () => "refresh", save: async () => {}, delete: async () => {} },
+    async () => {},
+  )
+
+  await expect(service.identity()).resolves.toEqual({
+    id: "user",
+    email: "user@example.com",
+    picture: "https://example.com/avatar.png",
+  })
+  await expect(service.subscription()).resolves.toBe("SUBSCRIPTION_TIER_PRO_PLUS")
+  expect(fetchMock).toHaveBeenCalledWith(
+    "https://colaboratory.googleapis.com/v1beta/subscription",
+    expect.objectContaining({
+      headers: { Authorization: "Bearer access", Accept: "application/json" },
+    }),
+  )
+  service.stop()
+})
+
+test("getSubscription does not infer an unknown tier", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("openidconnect.googleapis.com"))
+        return Response.json({ sub: "user", email: "user@example.com", email_verified: true })
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          expires_in: 3600,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      return Response.json({ name: "subscription", tier: "SUBSCRIPTION_TIER_ENTERPRISE" })
+    }),
+  )
+  const service = createOAuthService(
+    "client",
+    { load: async () => "refresh", save: async () => {}, delete: async () => {} },
+    async () => {},
+  )
+
+  await expect(service.subscription()).resolves.toBeNull()
+  service.stop()
+})
+
+test.each([
+  "SUBSCRIPTION_TIER_FREE",
+  "SUBSCRIPTION_TIER_PRO",
+  "SUBSCRIPTION_TIER_PRO_PLUS",
+] as const)("getSubscription recognizes %s", async (tier) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token: "access",
+          expires_in: 3600,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      return Response.json({ name: "subscription", tier })
+    }),
+  )
+  const service = createOAuthService(
+    "client",
+    { load: async () => "refresh", save: async () => {}, delete: async () => {} },
+    async () => {},
+  )
+
+  await expect(service.subscription()).resolves.toBe(tier)
+  service.stop()
+})
+
 test.each([
   "https://www.googleapis.com/auth/userinfo.email",
   "https://www.googleapis.com/auth/colaboratory",

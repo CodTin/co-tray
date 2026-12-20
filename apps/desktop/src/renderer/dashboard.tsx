@@ -12,6 +12,7 @@ import {
   type Page,
 } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
+import { historyQueryRange, type DateRangeSelection } from "./history-range"
 import { Sessions } from "./sessions"
 import {
   parseSubscriptionTier,
@@ -19,6 +20,7 @@ import {
   type SubscriptionTier,
 } from "./subscription-tier"
 import { UsageBalanceChange } from "./usage-balance-change"
+import { UsageCharts } from "./usage-history"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -427,12 +429,16 @@ export function Dashboard({
   const [dateRange, setDateRange] = useState("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
+  const customRangeInvalid =
+    dateRange === "custom" &&
+    Boolean(startDate && endDate) &&
+    historyQueryRange("custom", startDate, endDate) === null
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
+  const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
-  const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -467,6 +473,10 @@ export function Dashboard({
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
+  function resetUsageHistoryForRangeChange() {
+    setUsageHistory(null)
+    setHistoryState("loading")
+  }
   const generation = useRef(0)
   function resetAccount() {
     generation.current++
@@ -487,6 +497,7 @@ export function Dashboard({
     setTrend(null)
     setTrendState("loading")
     setUsageHistory(null)
+    setHistoryState("loading")
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -593,19 +604,11 @@ export function Dashboard({
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
     if (typeof rpc.request.history !== "function") return
-    if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
+    const range = historyQueryRange(dateRange as DateRangeSelection, startDate, endDate)
+    if (range === null) return
     let active = true
     setHistoryState("loading")
     setUsageHistory(null)
-    const range =
-      dateRange === "all"
-        ? undefined
-        : dateRange === "custom"
-          ? {
-              start: new Date(`${startDate}T00:00:00`).toISOString(),
-              end: new Date(`${endDate}T23:59:59.999`).toISOString(),
-            }
-          : { start: new Date(Date.now() - Number(dateRange) * 86400000).toISOString() }
     void rpc.request
       .history(range)
       .then((result) => {
@@ -869,7 +872,10 @@ export function Dashboard({
                     {t("dateRange")}{" "}
                     <select
                       value={dateRange}
-                      onChange={(event) => setDateRange(event.target.value)}
+                      onChange={(event) => {
+                        resetUsageHistoryForRangeChange()
+                        setDateRange(event.target.value)
+                      }}
                     >
                       <option value="1">{t("last24Hours")}</option>
                       <option value="7">{t("last7Days")}</option>
@@ -885,7 +891,10 @@ export function Dashboard({
                         <input
                           type="date"
                           value={startDate}
-                          onChange={(event) => setStartDate(event.target.value)}
+                          onChange={(event) => {
+                            resetUsageHistoryForRangeChange()
+                            setStartDate(event.target.value)
+                          }}
                         />
                       </label>
                       <label>
@@ -893,10 +902,13 @@ export function Dashboard({
                         <input
                           type="date"
                           value={endDate}
-                          onChange={(event) => setEndDate(event.target.value)}
+                          onChange={(event) => {
+                            resetUsageHistoryForRangeChange()
+                            setEndDate(event.target.value)
+                          }}
                         />
                       </label>
-                      {startDate && endDate && startDate > endDate && (
+                      {customRangeInvalid && (
                         <span role="alert">{t("startDateMustBeBeforeEndDate")}</span>
                       )}
                     </>
@@ -938,17 +950,29 @@ export function Dashboard({
             {item !== "Overview"
               ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
-                  <>
-                    <UsageHistoryCharts
-                      result={usageHistory}
-                      state={historyState}
-                      zh={zh}
-                      onRetry={() => setHistoryRetry((value) => value + 1)}
-                    />
-                    {historyState === "ready" && usageHistory && (
+                  historyState === "loading" ? (
+                    <output>{t("loadingHistory")}</output>
+                  ) : historyState === "empty" ? (
+                    <p>{t("noHistoryForThisDateRangeYet")}</p>
+                  ) : historyState === "error" ? (
+                    <p>
+                      {t("unableToLoadHistory")}{" "}
+                      <button onClick={() => setHistoryRetry((value) => value + 1)}>
+                        {t("retry")}
+                      </button>
+                    </p>
+                  ) : historyState === "ready" && usageHistory ? (
+                    <>
+                      <UsageCharts
+                        key={`${historyRetry}:${dateRange}:${startDate}:${endDate}`}
+                        result={usageHistory}
+                        zh={zh}
+                      />
                       <UsageBalanceChange result={usageHistory} zh={zh} />
-                    )}
-                  </>
+                    </>
+                  ) : (
+                    <p>{t("noHistoryForThisDateRangeYet")}</p>
+                  )
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))

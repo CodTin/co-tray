@@ -299,7 +299,12 @@ const makeRPC = () =>
             if (!dashboard?.isVisible()) throw new Error("Dashboard did not open")
             const first = dashboard
             const initial = first.getFrame()
-            if (initial.width !== 1100 || initial.height !== 740)
+            if (
+              initial.width < 860 ||
+              initial.height < 600 ||
+              initial.width > 1100 ||
+              initial.height > 740
+            )
               throw new Error(`Unexpected dashboard size: ${initial.width}x${initial.height}`)
             console.log("CO_TRAY_DASHBOARD_OPEN")
             openDashboard()

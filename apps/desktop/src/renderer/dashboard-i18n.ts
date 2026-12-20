@@ -6,14 +6,18 @@ const translations = {
   alerts: ["Alerts", "提醒"],
   allHistory: ["All history", "全部历史"],
   balance: ["Balance", "余额"],
+  balanceNetChange: ["Balance net change", "余额净变化"],
+  balanceNetChangeFormula: ["Last balance − first balance", "末次余额 − 首次余额"],
   balanceTrend: ["Balance trend", "余额趋势"],
   collectionGap: ["Collection gap", "采集空档"],
+  actualCoverage: ["Actual coverage", "实际覆盖"],
   collapseSidebar: ["Collapse sidebar", "折叠侧边栏"],
   comingSoon: ["Coming soon.", "即将推出。"],
   cuRate: ["CU rate", "CU 费率"],
   custom: ["Custom", "自定义"],
   dashboard: ["Dashboard", "仪表盘"],
   dateRange: ["Date range", "日期范围"],
+  daily: ["Daily", "按日"],
   endDate: ["End date", "结束日期"],
   expandSidebar: ["Expand sidebar", "展开侧边栏"],
   language: ["Language", "语言"],
@@ -28,6 +32,10 @@ const translations = {
   noValidBalanceSamples: [
     "No valid balance samples. Collection gap.",
     "没有有效余额采样，存在采集空档。",
+  ],
+  notEnoughDistinctSamples: [
+    "Not calculated: fewer than two distinct sample times.",
+    "未计算：少于两个不同的采样时间。",
   ],
   loadingSessions: ["Loading sessions…", "正在加载会话…"],
   noActiveSessions: ["No active sessions", "暂无活跃会话"],
@@ -57,6 +65,8 @@ const translations = {
   updated: ["Updated", "更新于"],
   usage: ["Usage", "用量"],
   viewAll: ["View all", "查看全部"],
+  weekly: ["Weekly", "按周"],
+  monthly: ["Monthly", "按月"],
 } as const
 export type TranslationKey = keyof typeof translations
 export type Language = "system" | "zh-CN" | "en"

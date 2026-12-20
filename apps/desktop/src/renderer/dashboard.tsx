@@ -13,6 +13,8 @@ import {
   type Session,
   type SessionHistory,
   type SessionResult,
+  type ResourceSpec,
+  type RuntimeSpecsResult,
 } from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import {
@@ -76,6 +78,33 @@ type SessionHistoryState = {
   error: string | undefined
   errorCode?: ErrorCode
   hardwareDistribution?: HardwareDistribution
+}
+
+type ResourceCategory = "CPU" | "GPU" | "TPU" | "Other"
+
+function resourceCategory(spec: ResourceSpec): ResourceCategory {
+  switch (spec.variant) {
+    case "VARIANT_CPU":
+      return "CPU"
+    case "VARIANT_GPU":
+      return "GPU"
+    case "VARIANT_TPU":
+      return "TPU"
+    default:
+      return "Other"
+  }
+}
+
+function resourceEligibility(spec: ResourceSpec): "eligible" | "ineligible" | "unknown" {
+  if (spec.eligible === true) return "eligible"
+  if (spec.eligible === false) return "ineligible"
+  return "unknown"
+}
+
+function resourceShape(spec: ResourceSpec, t: (key: TranslationKey) => string) {
+  if (spec.shape === "SHAPE_STANDARD") return t("standard")
+  if (spec.shape === "SHAPE_HIGHMEM") return t("highMemory")
+  return spec.shape
 }
 
 function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
@@ -306,6 +335,9 @@ export function Dashboard({
     rows: null,
     error: undefined,
   })
+  const [resourceState, setResourceState] = useState<RuntimeSpecsResult | null>(null)
+  const [resourceLoading, setResourceLoading] = useState(false)
+  const [resourceRetry, setResourceRetry] = useState(0)
   const [sessionFilters, setSessionFilters] = useState<SessionFilters>(emptyFilters)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -324,6 +356,8 @@ export function Dashboard({
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
     setSessionHistoryState({ rows: null, error: undefined })
+    setResourceState(null)
+    setResourceLoading(false)
     setSessionFilters(emptyFilters)
     setIdentity(null)
     setSubscription(null)
@@ -531,6 +565,30 @@ export function Dashboard({
   ])
 
   useEffect(() => {
+    if (page !== "Resources" || !signedIn || pageContent?.Resources) return
+    if (typeof rpc.request.runtimeSpecs !== "function") return
+    let active = true
+    const current = generation.current
+    setResourceLoading(true)
+    setResourceState(null)
+    void rpc.request.runtimeSpecs().then(
+      (result) => {
+        if (!active || current !== generation.current) return
+        setResourceState(result)
+        setResourceLoading(false)
+      },
+      () => {
+        if (!active || current !== generation.current) return
+        setResourceState({ listed: false, specs: [], errorCode: "runtimeSpecsFailed" })
+        setResourceLoading(false)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [page, signedIn, resourceRetry, rpc, pageContent])
+
+  useEffect(() => {
     if (page !== "Usage" || !navigationIntent || navigationIntent.page !== "Usage") return
     const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
     if (!target) return
@@ -577,6 +635,7 @@ export function Dashboard({
         setBalance((previous) => preserveCached(previous, result.balance))
         applySessions(result.sessions)
         setHistoryRetry((value) => value + 1)
+        setResourceRetry((value) => value + 1)
       }
     } catch {
       if (current === generation.current)
@@ -701,6 +760,121 @@ export function Dashboard({
     const content = pageContent?.[item]
     return typeof content === "function" ? content(intentForPage(item)) : content
   }
+  const resourceContent = (() => {
+    const inventoryNote = (
+      <p data-resource-inventory-note className="text-sm text-[#62646d] dark:text-[#b3b5bf]">
+        {t("runtimeInventoryNote")}
+      </p>
+    )
+    const withInventoryNote = (content: ReactNode) => (
+      <div className="grid gap-4">
+        {content}
+        {inventoryNote}
+      </div>
+    )
+    if (!signedIn || typeof rpc.request.runtimeSpecs !== "function")
+      return withInventoryNote(<p>{t("comingSoon")}</p>)
+    if (resourceLoading || resourceState === null)
+      return withInventoryNote(<output>{t("loadingRuntimeSpecs")}</output>)
+    if (resourceState.error || resourceState.errorCode)
+      return withInventoryNote(
+        <p>
+          {displayError(resourceState.error, resourceState.errorCode, resourceState.httpStatus) ||
+            t("runtimeSpecsFailed")}{" "}
+          <button onClick={() => setResourceRetry((value) => value + 1)}>{t("retry")}</button>
+        </p>,
+      )
+    if (!resourceState.listed) return withInventoryNote(<p>{t("runtimeSpecsNotListed")}</p>)
+    if (resourceState.specs.length === 0) return withInventoryNote(<p>{t("noRuntimeSpecs")}</p>)
+    const groups: Record<ResourceCategory, ResourceSpec[]> = {
+      CPU: [],
+      GPU: [],
+      TPU: [],
+      Other: [],
+    }
+    resourceState.specs.forEach((spec) => groups[resourceCategory(spec)].push(spec))
+    const categoryLabel = (category: ResourceCategory) =>
+      t(
+        category === "CPU"
+          ? "cpu"
+          : category === "GPU"
+            ? "gpu"
+            : category === "TPU"
+              ? "tpu"
+              : "other",
+      )
+    const categoryAriaLabel = (category: ResourceCategory) =>
+      t(
+        category === "CPU"
+          ? "cpuResources"
+          : category === "GPU"
+            ? "gpuResources"
+            : category === "TPU"
+              ? "tpuResources"
+              : "otherResources",
+      )
+    return withInventoryNote(
+      <>
+        {(Object.keys(groups) as ResourceCategory[]).map((category) => {
+          const specs = groups[category]
+          if (!specs.length) return null
+          return (
+            <section
+              key={category}
+              aria-label={categoryAriaLabel(category)}
+              className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+            >
+              <h2 className="mb-2 text-lg font-semibold">{categoryLabel(category)}</h2>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr>
+                      <th className="p-2">{t("model")}</th>
+                      <th className="p-2">{t("shape")}</th>
+                      <th className="p-2">{t("eligibility")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {specs.map((spec, index) => {
+                      const eligibility = resourceEligibility(spec)
+                      const model =
+                        category === "CPU" && spec.accelerator === "NONE"
+                          ? t("cpu")
+                          : spec.accelerator
+                      return (
+                        <tr
+                          key={`${spec.variant}:${spec.accelerator}:${spec.shape}:${index}`}
+                          data-resource-row
+                          data-eligibility={eligibility}
+                        >
+                          <td className="p-2">{model}</td>
+                          <td className="p-2">{resourceShape(spec, t)}</td>
+                          <td className="p-2">
+                            {t(
+                              eligibility === "eligible"
+                                ? "eligible"
+                                : eligibility === "ineligible"
+                                  ? "ineligible"
+                                  : "unknown",
+                            )}
+                            {spec.eligibilityConflict && (
+                              <small className="ml-2" data-eligibility-conflict>
+                                {t("eligibilityConflict")}
+                              </small>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )
+        })}
+      </>,
+    )
+  })()
   const sessionHistoryRows: SessionTableRow[] = (sessionHistoryState.rows ?? []).map((row) => ({
     name: row.name,
     endpoint: row.endpoint,
@@ -993,6 +1167,8 @@ export function Dashboard({
                       )}
                     </>
                   ) : null
+                ) : item === "Resources" && signedIn ? (
+                  resourceContent
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))

@@ -1,5 +1,5 @@
 import { CodedError, causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
-import type { RuntimeSpec, Session } from "../rpc"
+import type { ResourceSpec, RuntimeSpec, RuntimeSpecsResult, Session } from "../rpc"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
@@ -64,17 +64,122 @@ function runtimeEvidence(value: unknown): RuntimeEvidence | undefined {
   }
 }
 
-function failureCode(error: unknown): ErrorCode {
+function resourceSpec(value: unknown): ResourceSpec | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const item = value as Record<string, unknown>
+  const key = item.key && typeof item.key === "object" ? item.key : item
+  const spec = runtimeSpec(key)
+  if (!spec) return undefined
+  return {
+    ...spec,
+    ...(typeof item.eligible === "boolean" ? { eligible: item.eligible } : {}),
+  }
+}
+
+type EligibilityEvidence = "eligible" | "ineligible"
+
+function normalizedVariant(value: string) {
+  const variant = value.trim().toUpperCase()
+  if (variant === "GPU" || variant.endsWith("_GPU")) return "VARIANT_GPU"
+  if (variant === "TPU" || variant.endsWith("_TPU")) return "VARIANT_TPU"
+  if (variant === "CPU" || variant.endsWith("_CPU")) return "VARIANT_CPU"
+  return variant
+}
+
+function eligibilityKey(variant: string, accelerator: string) {
+  return `${normalizedVariant(variant)}:${accelerator.trim().toUpperCase()}`
+}
+
+function ccuEligibilityEvidence(value: unknown) {
+  const evidence = new Map<string, Set<EligibilityEvidence>>()
+  if (!value || typeof value !== "object") return evidence
+  const body = value as Record<string, unknown>
+  const add = (field: string, variant: string, status: EligibilityEvidence) => {
+    const values = body[field]
+    if (!Array.isArray(values)) return
+    for (const value of values) {
+      const item =
+        typeof value === "string"
+          ? value
+          : value && typeof value === "object"
+            ? (value as Record<string, unknown>)
+            : undefined
+      const model =
+        typeof item === "string" ? item : (item?.accelerator ?? item?.model ?? item?.name)
+      const modelName = safeMetadataString(model)
+      if (!modelName) continue
+      const itemVariant =
+        typeof item === "object" && item !== null && safeMetadataString(item.variant)
+          ? (item.variant as string)
+          : variant
+      const key = eligibilityKey(itemVariant, modelName)
+      const statuses = evidence.get(key) ?? new Set<EligibilityEvidence>()
+      statuses.add(status)
+      evidence.set(key, statuses)
+    }
+  }
+  add("eligibleGpus", "VARIANT_GPU", "eligible")
+  add("ineligibleGpus", "VARIANT_GPU", "ineligible")
+  add("eligibleTpus", "VARIANT_TPU", "eligible")
+  add("ineligibleTpus", "VARIANT_TPU", "ineligible")
+  return evidence
+}
+
+function mergeEligibilityEvidence(
+  specs: ResourceSpec[],
+  evidence: Map<string, Set<EligibilityEvidence>>,
+) {
+  return specs.map((spec) => {
+    const statuses = evidence.get(eligibilityKey(spec.variant, spec.accelerator))
+    if (!statuses || statuses.size === 0) return spec
+    if (spec.eligible !== undefined) {
+      const expected: EligibilityEvidence = spec.eligible ? "eligible" : "ineligible"
+      return statuses.size === 1 && statuses.has(expected)
+        ? spec
+        : (({ eligible: _eligible, ...unknown }) => ({
+            ...unknown,
+            eligibilityConflict: true,
+          }))(spec)
+    }
+    if (statuses.size > 1) return { ...spec, eligibilityConflict: true }
+    return spec
+  })
+}
+
+type FailureScope = "balance" | "runtimeSpecs"
+const scopedFailureCodes = {
+  balance: {
+    network: "balanceNetwork",
+    invalid: "balanceInvalid",
+    http: "balanceHttp",
+    timeout: "balanceTimeout",
+    failed: "balanceFailed",
+  },
+  runtimeSpecs: {
+    network: "runtimeSpecsNetwork",
+    invalid: "runtimeSpecsInvalid",
+    http: "runtimeSpecsHttp",
+    timeout: "runtimeSpecsTimeout",
+    failed: "runtimeSpecsFailed",
+  },
+} as const satisfies Record<FailureScope, Record<string, ErrorCode>>
+
+function failureCode(error: unknown, scope: FailureScope = "balance"): ErrorCode {
   const code = causeCode(error)
   const credentialCode = credentialErrorCode(error)
   if (credentialCode) return credentialCode
-  if (code === "colabNetwork") return "balanceNetwork"
-  if (code === "colabInvalid") return "balanceInvalid"
-  if (code === "colabHttp") return "balanceHttp"
-  if (error instanceof Error && error.name === "TimeoutError") return "balanceTimeout"
-  return "balanceFailed"
+  const codes = scopedFailureCodes[scope]
+  if (code === "colabNetwork") return codes.network
+  if (code === "colabInvalid") return codes.invalid
+  if (code === "colabHttp") return codes.http
+  if (error instanceof Error && error.name === "TimeoutError") return codes.timeout
+  return codes.failed
 }
 function failure(error: unknown, item: string) {
+  if (item === "runtimeSpecs") {
+    const code = failureCode(error, "runtimeSpecs")
+    return errorText(code, false, error instanceof CodedError ? error.status : undefined)
+  }
   const code = failureCode(error)
   if (item === "balance")
     return errorText(code, false, error instanceof CodedError ? error.status : undefined)
@@ -192,6 +297,41 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
             : {}),
           ...(errorCode === "signInRequired" || errorCode === "permissionDenied"
             ? { authState: "required" as const }
+            : {}),
+        }
+      }
+    },
+    async runtimeSpecs(): Promise<RuntimeSpecsResult> {
+      try {
+        const body = await publicQuery("runtimespecs")
+        if (!body || typeof body !== "object")
+          throw new CodedError("colabInvalid", "Invalid Colab response")
+        if (!("runtimeSpecs" in body)) return { listed: false, specs: [] }
+        const values = (body as { runtimeSpecs?: unknown }).runtimeSpecs
+        if (!Array.isArray(values)) throw new CodedError("colabInvalid", "Invalid Colab response")
+        const parsed = values.map(resourceSpec)
+        if (parsed.some((value) => value === undefined))
+          throw new CodedError("colabInvalid", "Invalid Colab response")
+        const specs = parsed as ResourceSpec[]
+        if (specs.length > 0) {
+          try {
+            const ccu = await query("ccu-info")
+            return {
+              listed: true,
+              specs: mergeEligibilityEvidence(specs, ccuEligibilityEvidence(ccu)),
+            }
+          } catch {}
+        }
+        return { listed: true, specs }
+      } catch (error) {
+        const errorCode = failureCode(error, "runtimeSpecs")
+        return {
+          listed: false,
+          specs: [],
+          error: failure(error, "runtimeSpecs"),
+          errorCode,
+          ...(error instanceof CodedError && error.status !== undefined
+            ? { httpStatus: error.status }
             : {}),
         }
       }

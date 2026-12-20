@@ -66,6 +66,50 @@ test("history records an identity failure only for the already verified account"
   }
 })
 
+test("runtime specs from an old account cannot enter the new account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-runtime-account-"))
+  let runtimeStartedResolve!: () => void
+  const runtimeStarted = new Promise<void>((resolve) => {
+    runtimeStartedResolve = resolve
+  })
+  let release!: (value: {
+    listed: boolean
+    specs: { variant: string; accelerator: string; shape: string }[]
+  }) => void
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "account-a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+      runtimeSpecs: async () => {
+        runtimeStartedResolve()
+        return new Promise((resolve) => {
+          release = resolve
+        })
+      },
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const pending = desktop.queryRuntimeSpecs()
+    await runtimeStarted
+    desktop.invalidate()
+    release({
+      listed: true,
+      specs: [{ variant: "VARIANT_GPU", accelerator: "OLD", shape: "SHAPE_STANDARD" }],
+    })
+    expect(await pending).toEqual({
+      listed: false,
+      specs: [],
+      error: "Signed out.",
+      errorCode: "signedOut",
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("history hides estimated creation times and never ends omitted sessions", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-observations-"))
   const path = join(dir, "history.sqlite")

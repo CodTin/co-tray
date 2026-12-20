@@ -513,5 +513,14 @@ export function createOAuthService(
       changing || credentialLocked
         ? Promise.resolve({ error: "Service unavailable" })
         : session.data.sessions(names),
+    runtimeSpecs: () =>
+      changing || credentialLocked
+        ? Promise.resolve({
+            listed: false,
+            specs: [],
+            error: "Service unavailable",
+            errorCode: "runtimeSpecsUnavailable" as const,
+          })
+        : session.data.runtimeSpecs(),
   }
 }

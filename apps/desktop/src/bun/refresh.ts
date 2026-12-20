@@ -9,6 +9,7 @@ export function createRefresh<T, U>(
   initialInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
+  let settlement: Promise<void> = Promise.resolve()
   let generation = 0
   let timer: ReturnType<typeof setInterval> | undefined
   let refreshInterval = initialInterval
@@ -49,9 +50,18 @@ export function createRefresh<T, U>(
   return {
     refresh,
     invalidate() {
+      const operation = pending
       generation++
       pending = undefined
       onReset()
+      settlement =
+        operation?.then(
+          () => undefined,
+          () => undefined,
+        ) ?? Promise.resolve()
+    },
+    settle() {
+      return settlement
     },
     start() {
       if (!timer) schedule()

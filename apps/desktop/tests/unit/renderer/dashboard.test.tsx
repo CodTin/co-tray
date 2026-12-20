@@ -232,7 +232,7 @@ test("Overview shows active session summaries with independent allocation count"
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("Notebook")).toBeTruthy()
   expect(screen.getByText("A100 80GB")).toBeTruthy()
-  expect(screen.getByText("Unknown")).toBeTruthy()
+  expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0)
   expect(screen.getByText("4")).toBeTruthy()
   expect(screen.getByRole("region", { name: "Active sessions" })).toBeTruthy()
 })
@@ -466,6 +466,59 @@ test("Overview navigation remains safe when target page content is unavailable",
   const usage = document.querySelector('[data-dashboard-page="usage"]')
   expect(usage?.hasAttribute("hidden")).toBe(false)
   expect(usage?.getAttribute("data-dashboard-intent")).toBe("rate")
+})
+
+test("Sessions page defaults to Active and switches to persisted History", async () => {
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 1 },
+      sessions: { sessions: [{ name: "live", endpoint: "runtime-live", hardware: "T4" }] },
+    }),
+    history: async () => ({
+      balances: [],
+      samples: [],
+      sessions: [
+        {
+          endpoint: "runtime-old",
+          name: "old",
+          hardware: "CPU",
+          created_at: null,
+          created_at_source: null,
+          first_observed_at: "2026-01-01T00:00:00.000Z",
+          last_observed_at: "2026-01-01T01:00:00.000Z",
+          active: 0,
+          ended_at: "2026-01-01T01:00:00.000Z",
+          status: "Ended",
+        },
+      ],
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect(screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected")).toBe("true")
+  expect(screen.getByText("live")).toBeTruthy()
+  fireEvent.click(screen.getByRole("tab", { name: "History" }))
+  expect(screen.getByRole("tab", { name: "History" }).getAttribute("aria-selected")).toBe("true")
+  expect(await screen.findByText("old")).toBeTruthy()
+  expect(screen.getByText("Ended")).toBeTruthy()
+})
+
+test("session history failure uses the stable translated error boundary", async () => {
+  localStorage.setItem("dashboard-language", "zh-CN")
+  const rpc = dashboardRpc({
+    history: async () => ({ balances: [], samples: [], sessions: [], errorCode: "historyFailed" }),
+  })
+  try {
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    await screen.findByText("1.00 CU")
+    fireEvent.click(screen.getByRole("button", { name: "会话" }))
+    fireEvent.click(screen.getByRole("tab", { name: "历史" }))
+    expect(await screen.findByText("无法加载历史记录。"))
+    expect(screen.queryByText("Unable to load session history.")).toBeNull()
+  } finally {
+    localStorage.removeItem("dashboard-language")
+  }
 })
 
 test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {

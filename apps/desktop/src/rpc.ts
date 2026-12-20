@@ -1,11 +1,52 @@
 import type { ErrorCode } from "./errors"
+import type { HardwareEndpoint } from "./session-hardware"
 
 export type Session = {
   name: string
   endpoint: string
   hardware: string
+  runtimeId?: string
+  runtimeSpec?: RuntimeSpec
+  runtimeVersion?: string
+  runtimeMapping?: "verified" | "unverified"
   createdAt?: string
   estimated?: boolean
+  status?: SessionStatus
+  endedAt?: string
+  firstObservedAt?: string
+  lastObservedAt?: string
+}
+
+export type RuntimeSpec = {
+  variant: string
+  accelerator: string
+  shape: string
+}
+
+export type SessionStatus = "Active" | "Last seen" | "Ended"
+
+export type SessionHistory = {
+  endpoint: string
+  name: string
+  hardware: string
+  created_at: string | null
+  created_at_source: string | null
+  first_observed_at: string
+  last_observed_at: string
+  active: number
+  ended_at: string | null
+  status: SessionStatus
+  runtime_id?: string | null
+  runtime_spec?: RuntimeSpec | null
+  runtime_version?: string | null
+}
+
+export type HardwareDistribution = {
+  scope: { start?: string; end?: string }
+  totalEndpoints: number
+  byType: Record<string, number>
+  byModel: Record<string, number>
+  endpoints?: HardwareEndpoint[]
 }
 
 export type AccountIdentity = {
@@ -39,7 +80,13 @@ export type BalanceStatus = {
 }
 
 export type SessionResult =
-  | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
+  | {
+      sessions: Session[] | Record<string, never>
+      updatedAt?: number
+      complete?: boolean
+      error?: string
+      errorCode?: ErrorCode
+    }
   | { error: string; errorCode?: ErrorCode }
 
 export type HistoryBalance = { collected_at: string; balance: number }
@@ -57,7 +104,15 @@ export type HistorySample = {
 export type HistoryResponse = {
   balances: HistoryBalance[]
   samples: HistorySample[]
-  sessions: unknown[]
+  sessions: SessionHistory[]
+  hardwareDistribution?: HardwareDistribution
+  errorCode?: ErrorCode
+}
+
+export function normalizeSessions(value: unknown): Session[] | null {
+  if (Array.isArray(value)) return value as Session[]
+  if (value !== null && typeof value === "object" && Object.keys(value).length === 0) return []
+  return null
 }
 
 export type DesktopRPC = {

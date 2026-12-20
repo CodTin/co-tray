@@ -2,14 +2,17 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type {
-  AccountIdentity,
-  BalanceStatus,
-  DesktopRPC,
-  HistoryResponse,
-  HistorySample,
-  Session,
-  SessionResult,
+import {
+  normalizeSessions,
+  type AccountIdentity,
+  type BalanceStatus,
+  type HardwareDistribution,
+  type DesktopRPC,
+  type HistoryResponse,
+  type HistorySample,
+  type Session,
+  type SessionHistory,
+  type SessionResult,
 } from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import {
@@ -20,9 +23,19 @@ import {
   type Page,
 } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
-import { hasHistoryRecords, normalizeHistorySamples } from "./history-data"
+import {
+  hasHistoryRecords,
+  normalizeHistoryResponse,
+  normalizeHistorySamples,
+} from "./history-data"
 import { historyQueryRange, isDateRangeSelection, type DateRangeSelection } from "./history-range"
-import { Sessions } from "./sessions"
+import {
+  emptyFilters,
+  SessionBrowser,
+  Sessions,
+  type SessionFilters,
+  type SessionTableRow,
+} from "./sessions"
 import {
   parseSubscriptionTier,
   subscriptionTierLabels,
@@ -56,6 +69,13 @@ type SessionState = {
   updatedAt: number | null
   error?: string
   errorCode?: ErrorCode
+}
+
+type SessionHistoryState = {
+  rows: SessionHistory[] | null
+  error: string | undefined
+  errorCode?: ErrorCode
+  hardwareDistribution?: HardwareDistribution
 }
 
 function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
@@ -239,6 +259,7 @@ export function Dashboard({
   }
   const [page, setPage] = useState<Page>("Overview")
   const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
+  const [sessionView, setSessionView] = useState<"Active" | "History">("Active")
   const [dateRange, setDateRange] = useState<DateRangeSelection>("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
@@ -250,6 +271,7 @@ export function Dashboard({
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
+  const [historyErrorCode, setHistoryErrorCode] = useState<ErrorCode | undefined>()
   const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
@@ -280,6 +302,11 @@ export function Dashboard({
     rows: null,
     updatedAt: null,
   })
+  const [sessionHistoryState, setSessionHistoryState] = useState<SessionHistoryState>({
+    rows: null,
+    error: undefined,
+  })
+  const [sessionFilters, setSessionFilters] = useState<SessionFilters>(emptyFilters)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
@@ -296,6 +323,8 @@ export function Dashboard({
     generation.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
+    setSessionHistoryState({ rows: null, error: undefined })
+    setSessionFilters(emptyFilters)
     setIdentity(null)
     setSubscription(null)
     setSubscriptionLoaded(false)
@@ -315,6 +344,7 @@ export function Dashboard({
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
+    if (intent.page === "Sessions" && intent.intent === "Active") setSessionView("Active")
     setPage(intent.page)
   }
   function selectPage(next: Page) {
@@ -323,10 +353,11 @@ export function Dashboard({
   }
   function applySessions(next: SessionResult) {
     setSessionState((previous) => {
-      if ("sessions" in next && Array.isArray(next.sessions)) {
+      const rows = "sessions" in next ? normalizeSessions(next.sessions) : null
+      if (rows) {
         return {
-          rows: next.sessions,
-          updatedAt: next.updatedAt ?? Date.now(),
+          rows,
+          updatedAt: "updatedAt" in next ? (next.updatedAt ?? Date.now()) : Date.now(),
           ...(next.error ? { error: next.error } : {}),
           ...(next.errorCode ? { errorCode: next.errorCode } : {}),
         }
@@ -427,13 +458,22 @@ export function Dashboard({
       .history(range)
       .then((result) => {
         if (active) {
-          setUsageHistory(result)
-          setHistoryState(hasHistoryRecords(result) ? "ready" : "empty")
+          const normalized = normalizeHistoryResponse(result)
+          if (normalized.errorCode) {
+            setUsageHistory(null)
+            setHistoryErrorCode(normalized.errorCode)
+            setHistoryState("error")
+            return
+          }
+          setHistoryErrorCode(undefined)
+          setUsageHistory(normalized)
+          setHistoryState(hasHistoryRecords(normalized) ? "ready" : "empty")
         }
       })
       .catch(() => {
         if (active) {
           setUsageHistory(null)
+          setHistoryErrorCode("historyFailed")
           setHistoryState("error")
         }
       })
@@ -441,6 +481,54 @@ export function Dashboard({
       active = false
     }
   }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  useEffect(() => {
+    if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
+    if (typeof rpc.request.history !== "function") return
+    let active = true
+    const range =
+      sessionFilters.startDate || sessionFilters.endDate
+        ? {
+            ...(sessionFilters.startDate
+              ? { start: `${sessionFilters.startDate}T00:00:00.000Z` }
+              : {}),
+            ...(sessionFilters.endDate ? { end: `${sessionFilters.endDate}T23:59:59.999Z` } : {}),
+          }
+        : undefined
+    void rpc.request
+      .history(range)
+      .then((result) => {
+        if (!active) return
+        const normalized = normalizeHistoryResponse(result)
+        setSessionHistoryState({
+          rows: normalized.errorCode ? null : normalized.sessions,
+          error: undefined,
+          ...(normalized.errorCode ? { errorCode: normalized.errorCode } : {}),
+          ...(normalized.hardwareDistribution
+            ? { hardwareDistribution: normalized.hardwareDistribution }
+            : {}),
+        })
+      })
+      .catch(() => {
+        if (active)
+          setSessionHistoryState((previous) => ({
+            ...previous,
+            error: undefined,
+            errorCode: "historyFailed",
+          }))
+      })
+    return () => {
+      active = false
+    }
+  }, [
+    page,
+    signedIn,
+    historyRetry,
+    rpc,
+    pageContent,
+    sessionFilters.startDate,
+    sessionFilters.endDate,
+  ])
 
   useEffect(() => {
     if (page !== "Usage" || !navigationIntent || navigationIntent.page !== "Usage") return
@@ -462,8 +550,9 @@ export function Dashboard({
         .history({ start })
         .then((result) => {
           if (!active) return
-          setTrend(result)
-          setTrendState(hasHistoryRecords(result) ? "ready" : "empty")
+          const normalized = normalizeHistoryResponse(result)
+          setTrend(normalized)
+          setTrendState(hasHistoryRecords(normalized) ? "ready" : "empty")
         })
         .catch(() => {
           if (active) setTrendState("error")
@@ -612,6 +701,19 @@ export function Dashboard({
     const content = pageContent?.[item]
     return typeof content === "function" ? content(intentForPage(item)) : content
   }
+  const sessionHistoryRows: SessionTableRow[] = (sessionHistoryState.rows ?? []).map((row) => ({
+    name: row.name,
+    endpoint: row.endpoint,
+    hardware: row.hardware,
+    ...(row.created_at ? { createdAt: row.created_at } : {}),
+    firstObservedAt: row.first_observed_at,
+    lastObservedAt: row.last_observed_at,
+    ...(row.ended_at ? { endedAt: row.ended_at } : {}),
+    ...(row.runtime_id ? { runtimeId: row.runtime_id } : {}),
+    ...(row.runtime_spec ? { runtimeSpec: row.runtime_spec } : {}),
+    ...(row.runtime_version ? { runtimeVersion: row.runtime_version } : {}),
+    status: row.status,
+  }))
   return (
     <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
       <aside
@@ -775,7 +877,7 @@ export function Dashboard({
                     <p>{t("noHistoryForThisDateRangeYet")}</p>
                   ) : historyState === "error" ? (
                     <p>
-                      {t("unableToLoadHistory")}{" "}
+                      {displayError(undefined, historyErrorCode) || t("unableToLoadHistory")}{" "}
                       <button onClick={() => setHistoryRetry((value) => value + 1)}>
                         {t("retry")}
                       </button>
@@ -792,6 +894,105 @@ export function Dashboard({
                   ) : (
                     <p>{t("noHistoryForThisDateRangeYet")}</p>
                   )
+                ) : item === "Sessions" && signedIn ? (
+                  page === "Sessions" ? (
+                    <>
+                      <div
+                        className="mb-4 flex gap-2"
+                        role="tablist"
+                        aria-label={t("sessionViews")}
+                      >
+                        {(["Active", "History"] as const).map((view) => (
+                          <button
+                            key={view}
+                            role="tab"
+                            aria-selected={sessionView === view}
+                            onClick={() => setSessionView(view)}
+                            className="rounded p-2 aria-[selected=true]:bg-[#282b4010] dark:aria-[selected=true]:bg-[#ffffff12]"
+                          >
+                            {t(view === "Active" ? "active" : "history")}
+                          </button>
+                        ))}
+                      </div>
+                      {sessionView === "Active" ? (
+                        <section aria-label={t("activeSessions")}>
+                          <header className="mb-2 flex items-center gap-3">
+                            <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                            {sessionState.updatedAt !== null && (
+                              <time
+                                className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
+                                title={new Date(sessionState.updatedAt).toLocaleString()}
+                              >
+                                {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
+                                {new Date(sessionState.updatedAt).toLocaleString(
+                                  zh ? "zh-CN" : "en",
+                                )}
+                              </time>
+                            )}
+                          </header>
+                          {sessionState.error && (
+                            <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                              {t("stale")}:{" "}
+                              {displayError(sessionState.error, sessionState.errorCode)}
+                            </p>
+                          )}
+                          {sessionState.rows === null ? (
+                            sessionState.error ? null : (
+                              <output>{t("loadingSessions")}</output>
+                            )
+                          ) : sessionState.rows.length === 0 ? (
+                            <p>{t("noActiveSessions")}</p>
+                          ) : (
+                            <SessionBrowser
+                              key="active-sessions"
+                              rows={sessionState.rows}
+                              updatedAt={sessionState.updatedAt}
+                              frozenAt={sessionState.error ? sessionState.updatedAt : null}
+                            />
+                          )}
+                        </section>
+                      ) : sessionHistoryState.rows === null ? (
+                        sessionHistoryState.error || sessionHistoryState.errorCode ? (
+                          <p>
+                            {displayError(sessionHistoryState.error, sessionHistoryState.errorCode)}{" "}
+                            <button onClick={() => setHistoryRetry((value) => value + 1)}>
+                              {t("retry")}
+                            </button>
+                          </p>
+                        ) : (
+                          <output>{t("loadingSessionHistory")}</output>
+                        )
+                      ) : (
+                        <section aria-label={t("sessionHistory")}>
+                          {sessionHistoryState.error && (
+                            <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                              {t("stale")}:{" "}
+                              {displayError(
+                                sessionHistoryState.error,
+                                sessionHistoryState.errorCode,
+                              )}
+                            </p>
+                          )}
+                          {sessionHistoryRows.length === 0 ? (
+                            <p>{t("noSessionHistory")}</p>
+                          ) : (
+                            <SessionBrowser
+                              key="history-sessions"
+                              rows={sessionHistoryRows}
+                              view="history"
+                              updatedAt={null}
+                              frozenAt={null}
+                              filters={sessionFilters}
+                              onFiltersChange={setSessionFilters}
+                              {...(sessionHistoryState.hardwareDistribution
+                                ? { hardwareDistribution: sessionHistoryState.hardwareDistribution }
+                                : {})}
+                            />
+                          )}
+                        </section>
+                      )}
+                    </>
+                  ) : null
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))
@@ -854,50 +1055,53 @@ export function Dashboard({
                         onRetry={() => setHistoryRetry((value) => value + 1)}
                       />
                     )}
-                    <section
-                      className="mt-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                      aria-label={t("activeSessions")}
-                    >
-                      <header className="mb-2 flex items-center gap-3">
-                        <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
-                        <button
-                          type="button"
-                          data-dashboard-navigation={navigationIntentKey(
-                            overviewNavigation.viewAll,
-                          )}
-                          onClick={() => navigate(overviewNavigation.viewAll)}
-                        >
-                          {t("viewAll")}
-                        </button>
-                        {sessionState.updatedAt !== null && (
-                          <time
-                            className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
-                            title={new Date(sessionState.updatedAt).toLocaleString()}
+                    {page === "Overview" && (
+                      <section
+                        className="mt-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                        aria-label={t("activeSessions")}
+                      >
+                        <header className="mb-2 flex items-center gap-3">
+                          <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                          <button
+                            type="button"
+                            data-dashboard-navigation={navigationIntentKey(
+                              overviewNavigation.viewAll,
+                            )}
+                            onClick={() => navigate(overviewNavigation.viewAll)}
                           >
-                            {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
-                            {new Date(sessionState.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
-                          </time>
+                            {t("viewAll")}
+                          </button>
+                          {sessionState.updatedAt !== null && (
+                            <time
+                              className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
+                              title={new Date(sessionState.updatedAt).toLocaleString()}
+                            >
+                              {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
+                              {new Date(sessionState.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
+                            </time>
+                          )}
+                        </header>
+                        {sessionState.error && (
+                          <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                            {t("stale")}: {displayError(sessionState.error, sessionState.errorCode)}
+                          </p>
                         )}
-                      </header>
-                      {sessionState.error && (
-                        <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
-                          {t("stale")}: {displayError(sessionState.error, sessionState.errorCode)}
-                        </p>
-                      )}
-                      {sessionState.rows === null ? (
-                        sessionState.error ? null : (
-                          <output>{t("loadingSessions")}</output>
-                        )
-                      ) : sessionState.rows.length === 0 ? (
-                        <p>{t("noActiveSessions")}</p>
-                      ) : (
-                        <Sessions
-                          rows={sessionState.rows}
-                          updatedAt={sessionState.updatedAt}
-                          frozenAt={sessionState.error ? sessionState.updatedAt : null}
-                        />
-                      )}
-                    </section>
+                        {sessionState.rows === null ? (
+                          sessionState.error ? null : (
+                            <output>{t("loadingSessions")}</output>
+                          )
+                        ) : sessionState.rows.length === 0 ? (
+                          <p>{t("noActiveSessions")}</p>
+                        ) : (
+                          <Sessions
+                            key="overview-active-sessions"
+                            rows={sessionState.rows}
+                            updatedAt={sessionState.updatedAt}
+                            frozenAt={sessionState.error ? sessionState.updatedAt : null}
+                          />
+                        )}
+                      </section>
+                    )}
                     {(balance?.error || balance?.errorCode) && (
                       <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
                         {displayError(balance.error, balance.errorCode, balance.httpStatus)}

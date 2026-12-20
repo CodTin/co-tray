@@ -231,7 +231,7 @@ test("Dense counts only GPU sessions and sorts without moving unknown uptimes ah
       .slice(1)
       .map((row) => row.querySelector("b")?.textContent)
   expect(names()).toEqual(["Gamma", "Beta", "Alpha"])
-  fireEvent.click(screen.getByRole("button", { name: "Uptime" }))
+  fireEvent.click(screen.getByRole("button", { name: "Duration" }))
   expect(names()).toEqual(["Beta", "Gamma", "Alpha"])
   fireEvent.click(screen.getByRole("button", { name: "Name" }))
   expect(names()).toEqual(["Alpha", "Beta", "Gamma"])

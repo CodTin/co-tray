@@ -44,8 +44,153 @@ test("reads zero and sessions without exposing proxy tokens", async () => {
   expect(await api.balance()).toEqual({ balance: 0 })
   expect(await api.sessions({ a: "model" })).toEqual({
     sessions: [{ endpoint: "a", name: "model", hardware: "T4" }],
+    complete: true,
+  })
+})
+
+test("treats an empty assignments object as an empty session list", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ assignments: {} })),
+  )
+  expect(await createColabData(async () => "secret").sessions()).toEqual({
+    sessions: [],
+    complete: true,
+  })
+})
+
+test("marks validated assignment arrays and legacy empty objects complete", async () => {
+  const fetchMock = vi.fn(async (url: string) =>
+    Response.json(url.includes("assignments") ? { assignments: {} } : { runtimes: [] }),
+  )
+  vi.stubGlobal("fetch", fetchMock)
+  expect(await createColabData(async () => "secret").sessions()).toMatchObject({
+    sessions: [],
+    complete: true,
+  })
+  fetchMock.mockImplementation(async (url: string) =>
+    Response.json(
+      url.includes("assignments")
+        ? { assignments: [{ endpoint: "one", accelerator: "T4", variant: 1 }] }
+        : { runtimes: [] },
+    ),
+  )
+  expect(await createColabData(async () => "secret").sessions()).toMatchObject({
+    sessions: [{ endpoint: "one" }],
+    complete: true,
+  })
+  fetchMock.mockImplementation(async (url: string) =>
+    Response.json(
+      url.includes("assignments") ? { assignments: [], nextPageToken: "next" } : { runtimes: [] },
+    ),
+  )
+  expect(await createColabData(async () => "secret").sessions()).toMatchObject({
+    sessions: [],
     complete: false,
   })
+})
+
+test("verifies runtime metadata by endpoint without exposing proxy credentials", async () => {
+  const calls: { url: string; method: string }[] = []
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET" })
+      if (url.includes("/tun/m/assignments"))
+        return Response.json({
+          assignments: [{ endpoint: "endpoint-a", accelerator: "T4", variant: 1 }],
+        })
+      if (url.endsWith("/v1beta/runtimes"))
+        return Response.json({
+          runtimes: [
+            {
+              name: "runtimes/runtime-a",
+              runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+              version: "2026.01",
+              connectionInfo: {
+                endpoint: "endpoint-a",
+                token: "proxy-secret",
+                url: "https://proxy.example/secret",
+              },
+            },
+          ],
+        })
+      if (url.endsWith("/v1beta/runtimes/runtime-a"))
+        return Response.json({
+          name: "runtimes/runtime-a",
+          runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+          version: "2026.01",
+          connectionInfo: {
+            endpoint: "endpoint-a",
+            token: "proxy-secret",
+            url: "https://proxy.example/secret",
+          },
+        })
+      throw new Error(`unexpected URL: ${url}`)
+    }),
+  )
+
+  const result = await createColabData(async () => "oauth-token").sessions()
+  expect(result).toEqual({
+    sessions: [
+      {
+        endpoint: "endpoint-a",
+        name: "?",
+        hardware: "T4",
+        runtimeId: "runtimes/runtime-a",
+        runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+        runtimeVersion: "2026.01",
+        runtimeMapping: "verified",
+      },
+    ],
+    complete: true,
+  })
+  expect(JSON.stringify(result)).not.toContain("proxy-secret")
+  expect(JSON.stringify(result)).not.toContain("proxy.example")
+  expect(calls.map(({ method }) => method)).toEqual(["GET", "GET", "GET"])
+})
+
+test("does not map a runtime by its name when endpoint evidence is absent", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("/tun/m/assignments"))
+        return Response.json({
+          assignments: [{ endpoint: "runtime-a", accelerator: "T4", variant: 1 }],
+        })
+      if (url.endsWith("/v1beta/runtimes"))
+        return Response.json({
+          runtimes: [
+            {
+              name: "runtimes/runtime-a",
+              runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+              version: "2026.01",
+              connectionInfo: { token: "proxy-secret", url: "https://proxy.example/secret" },
+            },
+          ],
+        })
+      if (url.endsWith("/v1beta/runtimes/runtime-a"))
+        return Response.json({
+          name: "runtimes/runtime-a",
+          runtimeSpec: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+          version: "2026.01",
+          connectionInfo: { token: "proxy-secret", url: "https://proxy.example/secret" },
+        })
+      throw new Error(`unexpected URL: ${url}`)
+    }),
+  )
+
+  const result = await createColabData(async () => "oauth-token").sessions()
+  expect(result.sessions).toEqual([
+    {
+      endpoint: "runtime-a",
+      name: "?",
+      hardware: "T4",
+      runtimeMapping: "unverified",
+    },
+  ])
+  expect(JSON.stringify(result)).not.toContain("proxy-secret")
+  expect(JSON.stringify(result)).not.toContain("proxy.example")
 })
 
 test("returns a sanitized error for failed responses", async () => {
@@ -72,7 +217,7 @@ test("a timed out balance request does not delay sessions", async () => {
   )
   const api = createColabData(async () => "secret", 20)
   const pending = api.balance()
-  expect(await api.sessions()).toEqual({ sessions: [], complete: false })
+  expect(await api.sessions()).toEqual({ sessions: [], complete: true })
   expect(await pending).toMatchObject({ error: "Balance request timed out." })
 })
 

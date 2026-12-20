@@ -1,8 +1,68 @@
 import { CodedError, causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
+import type { RuntimeSpec, Session } from "../rpc"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
 type Assignment = { endpoint: string; accelerator: string; variant: number }
+type RuntimeEvidence = {
+  name: string
+  endpoint?: string
+  runtimeSpec?: RuntimeSpec
+  runtimeVersion?: string
+}
+
+const publicApi = "https://colaboratory.googleapis.com/v1beta"
+
+function runtimeName(value: unknown): string | undefined {
+  return typeof value === "string" && /^runtimes\/[A-Za-z0-9._-]+$/.test(value) ? value : undefined
+}
+
+function safeMetadataString(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !/[\s?#'"`]|:\/\//.test(value)
+    ? value
+    : undefined
+}
+
+function runtimeSpec(value: unknown): RuntimeSpec | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const item = value as Record<string, unknown>
+  if (
+    !safeMetadataString(item.variant) ||
+    !safeMetadataString(item.accelerator) ||
+    !safeMetadataString(item.shape)
+  )
+    return undefined
+  return {
+    variant: item.variant as string,
+    accelerator: item.accelerator as string,
+    shape: item.shape as string,
+  }
+}
+
+function runtimeEvidence(value: unknown): RuntimeEvidence | undefined {
+  if (!value || typeof value !== "object") return undefined
+  const item = value as Record<string, unknown>
+  const name = runtimeName(item.name)
+  const connectionInfo =
+    item.connectionInfo && typeof item.connectionInfo === "object"
+      ? (item.connectionInfo as Record<string, unknown>)
+      : undefined
+  const endpoint = safeMetadataString(connectionInfo?.endpoint)
+    ? safeMetadataString(connectionInfo?.endpoint)
+    : undefined
+  if (!name) return undefined
+  const spec = runtimeSpec(item.runtimeSpec)
+  const version = safeMetadataString(item.version)
+  return {
+    name,
+    ...(endpoint ? { endpoint } : {}),
+    ...(spec ? { runtimeSpec: spec } : {}),
+    ...(version ? { runtimeVersion: version } : {}),
+  }
+}
 
 function failureCode(error: unknown): ErrorCode {
   const code = causeCode(error)
@@ -29,7 +89,7 @@ function failure(error: unknown, item: string) {
 
 export function createColabData(getToken: () => Promise<string>, timeout = 10000) {
   const shutdown = new AbortController()
-  async function query(path: string) {
+  async function queryAt(endpoint: string) {
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)])
     {
       signal.throwIfAborted()
@@ -42,7 +102,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
       signal.throwIfAborted()
       let response: Response
       try {
-        response = await fetch(`https://colab.research.google.com/tun/m/${path}?authuser=0`, {
+        response = await fetch(endpoint, {
           headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
           signal,
         })
@@ -61,6 +121,49 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
         throw new CodedError("colabInvalid", "Invalid Colab response")
       }
     }
+  }
+  const query = (path: string) =>
+    queryAt(`https://colab.research.google.com/tun/m/${path}?authuser=0`)
+  const publicQuery = (path: string) => queryAt(`${publicApi}/${path}`)
+
+  async function verifiedRuntimes(assignments: Assignment[]) {
+    if (!assignments.length) return new Map<string, RuntimeEvidence>()
+    let listed: unknown
+    try {
+      listed = await publicQuery("runtimes")
+    } catch {
+      return undefined
+    }
+    if (
+      !listed ||
+      typeof listed !== "object" ||
+      !Array.isArray((listed as { runtimes?: unknown }).runtimes)
+    )
+      return undefined
+    const values = (listed as { runtimes: unknown[] }).runtimes
+    const candidates = values
+      .map(runtimeEvidence)
+      .filter((value): value is RuntimeEvidence => !!value)
+    const checked: RuntimeEvidence[] = []
+    for (const candidate of candidates) {
+      try {
+        const fetched = runtimeEvidence(await publicQuery(candidate.name))
+        if (
+          fetched &&
+          fetched.name === candidate.name &&
+          (!candidate.endpoint || fetched.endpoint === candidate.endpoint)
+        )
+          checked.push(fetched)
+      } catch {}
+    }
+    const byEndpoint = new Map<string, RuntimeEvidence>()
+    for (const candidate of checked) {
+      if (!candidate.endpoint) continue
+      if (checked.filter((item) => item.endpoint === candidate.endpoint).length !== 1) continue
+      if (assignments.some((item) => item.endpoint === candidate.endpoint))
+        byEndpoint.set(candidate.endpoint, candidate)
+    }
+    return byEndpoint
   }
   return {
     stop: () => shutdown.abort(),
@@ -96,13 +199,23 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
     async sessions(names: Record<string, string> = {}) {
       try {
         const body = (await query("assignments")) as { assignments?: unknown } | null
-        if (!body || !Array.isArray(body.assignments))
-          throw new CodedError("colabInvalid", "Invalid Colab response")
-        const sessions = body.assignments.map((item: Assignment) => {
+        const pageIncomplete =
+          body &&
+          typeof body === "object" &&
+          typeof (body as { nextPageToken?: unknown }).nextPageToken === "string" &&
+          Boolean((body as { nextPageToken: string }).nextPageToken)
+        const assignments = Array.isArray(body?.assignments)
+          ? body.assignments
+          : body?.assignments !== null &&
+              typeof body?.assignments === "object" &&
+              Object.keys(body.assignments).length === 0
+            ? []
+            : null
+        if (!assignments) throw new CodedError("colabInvalid", "Invalid Colab response")
+        const sessions: Session[] = assignments.map((item: Assignment) => {
           if (
             !item ||
-            typeof item.endpoint !== "string" ||
-            !item.endpoint ||
+            !safeMetadataString(item.endpoint) ||
             typeof item.accelerator !== "string" ||
             ![0, 1, 2].includes(item.variant)
           )
@@ -118,9 +231,23 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
                   : item.accelerator,
           }
         })
+        const runtimes = await verifiedRuntimes(assignments)
+        if (runtimes) {
+          for (const session of sessions) {
+            const runtime = runtimes.get(session.endpoint)
+            if (!runtime) {
+              session.runtimeMapping = "unverified"
+              continue
+            }
+            session.runtimeId = runtime.name
+            session.runtimeMapping = "verified"
+            if (runtime.runtimeSpec) session.runtimeSpec = runtime.runtimeSpec
+            if (runtime.runtimeVersion) session.runtimeVersion = runtime.runtimeVersion
+          }
+        }
         return {
           sessions: enrichSessions(sessions),
-          complete: false,
+          complete: !pageIncomplete,
         }
       } catch (error) {
         const errorCode = credentialErrorCode(error)

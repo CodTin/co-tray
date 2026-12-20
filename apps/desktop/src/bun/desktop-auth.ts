@@ -32,6 +32,7 @@ type Options = {
   saveClientSecret: (value: string) => Promise<void>
   deleteClientSecret: () => Promise<void>
   onSignedOut: () => void
+  onAccountChanged?: () => void
 }
 
 export async function loadStableRefreshToken(
@@ -76,6 +77,7 @@ export function createDesktopAuth(options: Options) {
     saveClientSecret,
     deleteClientSecret,
     onSignedOut,
+    onAccountChanged,
   } = options
   let signingIn = false
   let signingOut = false
@@ -199,6 +201,7 @@ export function createDesktopAuth(options: Options) {
           await oauth.signIn()
           if (current !== authGeneration) return authError("signInCancelled")
           refresh.invalidate()
+          onAccountChanged?.()
           refresh.resume()
           void refresh.refresh()
           return {}
@@ -214,7 +217,20 @@ export function createDesktopAuth(options: Options) {
         finishLogin()
       }
     },
-    switchAccount: () => auth.signIn({ clientId }),
+    switchAccount: async () => {
+      try {
+        const result = await auth.signIn({ clientId })
+        if ("error" in result || "errorCode" in result) {
+          refresh.resume()
+          void refresh.refresh()
+        }
+        return result
+      } catch (error) {
+        refresh.resume()
+        void refresh.refresh()
+        throw error
+      }
+    },
     cancelSignIn: async () => {
       authGeneration++
       await credentialTransition?.catch(() => {})

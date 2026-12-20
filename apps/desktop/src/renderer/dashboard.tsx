@@ -63,6 +63,7 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+type AccountReset = DesktopRPC["webview"]["messages"]["accountReset"]
 type SessionState = {
   rows: Session[] | null
   updatedAt: number | null
@@ -234,7 +235,7 @@ export function Dashboard({
 }: {
   rpc: RPC
   pageContent?: Partial<Record<Page, DashboardPageContent>>
-  subscribe: (update: (value: Update) => void, reset: () => void) => () => void
+  subscribe: (update: (value: Update) => void, reset: (value?: AccountReset) => void) => () => void
 }) {
   const [language, setLanguage] = useState<Language>(() => {
     const saved = localStorage.getItem("dashboard-language")
@@ -296,12 +297,15 @@ export function Dashboard({
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
+  const [switchingAccount, setSwitchingAccount] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
   const generation = useRef(0)
-  function resetAccount() {
+  const authOperation = useRef(0)
+  function resetAccount(preservePage = false) {
     generation.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
@@ -313,7 +317,7 @@ export function Dashboard({
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
-    setPage("Overview")
+    if (!preservePage) setPage("Overview")
     setNavigationIntent(null)
     setSignInError(null)
     setTrend(null)
@@ -362,8 +366,8 @@ export function Dashboard({
         }
         if (value.sessions) applySessions(value.sessions)
       },
-      () => {
-        resetAccount()
+      (value) => {
+        resetAccount(value?.preservePage === true)
       },
     )
     void rpc.request
@@ -421,7 +425,7 @@ export function Dashboard({
     return () => {
       active = false
     }
-  }, [signedIn, rpc])
+  }, [signedIn, accountGeneration, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -527,19 +531,73 @@ export function Dashboard({
   }
 
   async function signIn() {
+    const current = ++authOperation.current
     setSigningIn(true)
+    setSwitchingAccount(false)
     setSignInError(null)
     try {
       const result = await rpc.request.signIn(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
       if (result?.error || result?.errorCode) setSignInError(result)
       else {
         setSignedIn(true)
         await refresh()
       }
     } catch {
-      setSignInError({ errorCode: "signInFailed" })
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
     } finally {
+      if (current === authOperation.current) setSigningIn(false)
+    }
+  }
+
+  async function switchAccount() {
+    const current = ++authOperation.current
+    setSigningIn(true)
+    setSwitchingAccount(true)
+    setSignInError(null)
+    try {
+      const result = await rpc.request.switchAccount(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
+      if (result?.error || result?.errorCode) {
+        setSignInError(result)
+        return
+      }
+      resetAccount(true)
+      setSignedIn(true)
+      await refresh()
+    } catch {
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
+    } finally {
+      if (current === authOperation.current) {
+        setSigningIn(false)
+        setSwitchingAccount(false)
+      }
+    }
+  }
+
+  async function cancelSignIn() {
+    authOperation.current++
+    try {
+      await rpc.request.cancelSignIn()
       setSigningIn(false)
+      setSwitchingAccount(false)
+    } catch {
+      setSignInError({ errorCode: "signInFailed" })
+    }
+  }
+
+  async function signOut() {
+    if (signingOut) return
+    authOperation.current++
+    setSigningOut(true)
+    setSignInError(null)
+    try {
+      await rpc.request.signOut()
+      resetAccount()
+    } catch {
+      setSignInError({ error: "Unable to sign out." })
+    } finally {
+      setSigningOut(false)
     }
   }
 
@@ -731,21 +789,63 @@ export function Dashboard({
               </button>
             </header>
             {item === "Settings" && (
-              <label>
-                {t("language")}{" "}
-                <select
-                  value={language}
-                  onChange={(event) => {
-                    const next = event.target.value as Language
-                    setLanguage(next)
-                    localStorage.setItem("dashboard-language", next)
-                  }}
-                >
-                  <option value="system">{t("system")}</option>
-                  <option value="zh-CN">简体中文</option>
-                  <option value="en">English</option>
-                </select>
-              </label>
+              <div className="space-y-6">
+                {page === "Settings" && (
+                  <section
+                    aria-label={t("account")}
+                    className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                  >
+                    <h2 className="mb-3 text-lg font-semibold">{t("account")}</h2>
+                    {signedIn === false ? (
+                      <div className="space-y-2">
+                        <p>{t("signInToManageAccount")}</p>
+                        <button disabled={signingIn} onClick={() => void signIn()}>
+                          {t("signIn")}
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                          <dt>{t("email")}</dt>
+                          <dd>{identity?.email ?? t("unknown")}</dd>
+                          <dt>{t("subscription")}</dt>
+                          <dd>{subscriptionText}</dd>
+                        </dl>
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          <button
+                            disabled={signingIn || signingOut}
+                            onClick={() => void switchAccount()}
+                          >
+                            {t("switchAccount")}
+                          </button>
+                          <button disabled={signingIn || signingOut} onClick={() => void signOut()}>
+                            {signingOut ? t("signingOut") : t("signOut")}
+                          </button>
+                          {signingIn && switchingAccount && (
+                            <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                          )}
+                        </div>
+                        {signingIn && switchingAccount && <output>{t("switchingAccount")}</output>}
+                      </>
+                    )}
+                  </section>
+                )}
+                <label>
+                  {t("language")}{" "}
+                  <select
+                    value={language}
+                    onChange={(event) => {
+                      const next = event.target.value as Language
+                      setLanguage(next)
+                      localStorage.setItem("dashboard-language", next)
+                    }}
+                  >
+                    <option value="system">{t("system")}</option>
+                    <option value="zh-CN">简体中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+              </div>
             )}
             {item !== "Overview"
               ? (providedContentForPage(item) ??
@@ -869,7 +969,7 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
-                ) : (
+                ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))
               : (providedContentForPage(item) ??

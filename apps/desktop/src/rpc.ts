@@ -166,7 +166,7 @@ export type DesktopRPC = {
   webview: {
     requests: {}
     messages: {
-      accountReset: undefined
+      accountReset: { preservePage?: boolean }
       refreshed: {
         refreshing?: boolean
         balance?: BalanceStatus

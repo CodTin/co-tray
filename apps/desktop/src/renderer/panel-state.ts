@@ -161,9 +161,11 @@ export function usePanelState(
   function signIn(switching = false) {
     const current = ++generation.current
     setSigningIn(true)
-    setBalance(null)
-    setSessions({ list: null, updatedAt: null, error: null })
-    setSessionsLoaded(false)
+    if (!switching) {
+      setBalance(null)
+      setSessions({ list: null, updatedAt: null, error: null })
+      setSessionsLoaded(false)
+    }
     setAuthError("")
     const request = switching ? rpc.request.switchAccount : rpc.request.signIn
     void request(undefined, { maxRequestTime: Infinity })
@@ -173,6 +175,11 @@ export function usePanelState(
           setAuthError(result.error)
           if (switching) refresh()
         } else {
+          if (switching) {
+            setBalance(null)
+            setSessions({ list: null, updatedAt: null, error: null })
+            setSessionsLoaded(false)
+          }
           setIdentity(null)
           setIdentityVersion((value) => value + 1)
           setSignedIn(true)

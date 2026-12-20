@@ -2,6 +2,13 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { APP_VERSION, PROJECT_URL } from "../app-info"
+import {
+  DEFAULT_DEVICE_SETTINGS,
+  type DeviceLanguage,
+  type DeviceSettings,
+  type DeviceTheme,
+  type TrayDisplayMode,
+} from "../device-settings"
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
 import {
   DEFAULT_REFRESH_INTERVAL,
@@ -22,7 +29,7 @@ import {
   type SessionHistory,
   type SessionResult,
 } from "../rpc"
-import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
+import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
   overviewNavigation,
@@ -50,6 +57,7 @@ import {
   subscriptionTierLabels,
   type SubscriptionTier,
 } from "./subscription-tier"
+import { applyTheme } from "./theme"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -243,16 +251,43 @@ export function Dashboard({
 }: {
   rpc: RPC
   pageContent?: Partial<Record<Page, DashboardPageContent>>
-  subscribe: (update: (value: Update) => void, reset: (value?: AccountReset) => void) => () => void
+  subscribe: (
+    update: (value: Update) => void,
+    reset: (value?: AccountReset) => void,
+    settings?: (value: DeviceSettings) => void,
+  ) => () => void
 }) {
-  const [language, setLanguage] = useState<Language>(() => {
+  const [language, setLanguage] = useState<DeviceLanguage>(() => {
     const saved = localStorage.getItem("dashboard-language")
     return saved === "zh-CN" || saved === "en" ? saved : "system"
   })
+  const [theme, setTheme] = useState<DeviceTheme>(DEFAULT_DEVICE_SETTINGS.theme)
+  const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
+    DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
+  )
   const zh =
     language === "zh-CN" ||
     (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
   const t = (text: TranslationKey) => translateDashboard(text, zh)
+  function applyDeviceSettings(settings: DeviceSettings) {
+    setLanguage(settings.language)
+    setTheme(settings.theme)
+    setTrayDisplayMode(settings.trayDisplayMode)
+  }
+  useEffect(() => {
+    applyTheme(theme)
+    document.documentElement.lang = zh ? "zh-CN" : "en"
+    if (theme !== "system") return
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)")
+    if (!media) return
+    const update = () => applyTheme(theme)
+    media.addEventListener?.("change", update)
+    media.addListener?.(update)
+    return () => {
+      media.removeEventListener?.("change", update)
+      media.removeListener?.(update)
+    }
+  }, [theme, zh])
   const displayError = (message?: string, code?: ErrorCode, status?: number) => {
     const legacyHttp =
       !code && message
@@ -412,7 +447,15 @@ export function Dashboard({
       (value) => {
         resetAccount(value?.preservePage === true)
       },
+      (settings) => {
+        applyDeviceSettings(settings)
+      },
     )
+    if (typeof rpc.request.deviceSettings === "function")
+      void rpc.request
+        .deviceSettings()
+        .then(applyDeviceSettings)
+        .catch(() => {})
     void rpc.request
       .oauthSignedIn()
       .then(async (signed) => {
@@ -586,6 +629,19 @@ export function Dashboard({
       setRefreshInterval(previous)
       setRefreshIntervalError(true)
     }
+  }
+
+  async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
+    if (patch.language) {
+      setLanguage(patch.language)
+      localStorage.setItem("dashboard-language", patch.language)
+    }
+    if (patch.theme) setTheme(patch.theme)
+    if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
+    if (typeof rpc.request.setDeviceSettings !== "function") return
+    try {
+      applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
+    } catch {}
   }
 
   async function changeLaunchAtLogin(enabled: boolean) {
@@ -921,11 +977,11 @@ export function Dashboard({
                       <select
                         aria-label={t("language")}
                         value={language}
-                        onChange={(event) => {
-                          const next = event.target.value as Language
-                          setLanguage(next)
-                          localStorage.setItem("dashboard-language", next)
-                        }}
+                        onChange={(event) =>
+                          void changeDeviceSetting({
+                            language: event.target.value as DeviceLanguage,
+                          })
+                        }
                       >
                         <option value="system">{t("system")}</option>
                         <option value="zh-CN">简体中文</option>
@@ -992,7 +1048,40 @@ export function Dashboard({
                   <h2 id="settings-appearance" className="mb-1 text-lg font-semibold">
                     {t("appearance")}
                   </h2>
-                  <p>{t("appearanceSettings")}</p>
+                  <div className="grid max-w-md gap-3">
+                    <label>
+                      {t("theme")}{" "}
+                      <select
+                        aria-label={t("theme")}
+                        value={theme}
+                        onChange={(event) =>
+                          void changeDeviceSetting({ theme: event.target.value as DeviceTheme })
+                        }
+                      >
+                        <option value="system">{t("themeSystem")}</option>
+                        <option value="light">{t("themeLight")}</option>
+                        <option value="dark">{t("themeDark")}</option>
+                      </select>
+                    </label>
+                    <label>
+                      {t("trayDisplay")}{" "}
+                      <select
+                        aria-label={t("trayDisplay")}
+                        value={trayDisplayMode}
+                        onChange={(event) =>
+                          void changeDeviceSetting({
+                            trayDisplayMode: event.target.value as TrayDisplayMode,
+                          })
+                        }
+                      >
+                        <option value="icon-only">{t("trayIconOnly")}</option>
+                        <option value="icon+balance">{t("trayIconBalance")}</option>
+                        <option value="icon+rate">{t("trayIconRate")}</option>
+                        <option value="icon+assignments">{t("trayIconAssignments")}</option>
+                        <option value="balance-only">{t("trayBalanceOnly")}</option>
+                      </select>
+                    </label>
+                  </div>
                 </section>
                 <section
                   aria-labelledby="settings-notifications"

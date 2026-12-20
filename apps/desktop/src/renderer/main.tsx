@@ -1,11 +1,16 @@
 import { Electroview } from "electrobun/view"
+import { useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 
 import "tailwindcss/index.css"
+import "./theme.css"
+import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../device-settings"
 import { normalizeSessions, type DesktopRPC } from "../rpc"
 import { Dashboard } from "./dashboard"
+import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { usePanelState } from "./panel-state"
 import { Sessions } from "./sessions"
+import { applyTheme } from "./theme"
 
 const paths = {
   refresh: "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
@@ -34,21 +39,29 @@ const root = createRoot(document.getElementById("root")!)
 if (location.search === "?dashboard") {
   let onUpdate: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
   let onReset: ((value?: DesktopRPC["webview"]["messages"]["accountReset"]) => void) | undefined
+  let onDeviceSettings: ((value: DeviceSettings) => void) | undefined
   const rpc = Electroview.defineRPC<DesktopRPC>({
     handlers: {
       messages: {
         refreshed: (value) => onUpdate?.(value),
         accountReset: (value) => onReset?.(value),
+        deviceSettings: (value) => onDeviceSettings?.(value),
       },
     },
   })
   new Electroview({ rpc })
-  function subscribe(update: NonNullable<typeof onUpdate>, reset: NonNullable<typeof onReset>) {
+  function subscribe(
+    update: NonNullable<typeof onUpdate>,
+    reset: NonNullable<typeof onReset>,
+    settings?: (value: DeviceSettings) => void,
+  ) {
     onUpdate = update
     onReset = reset
+    onDeviceSettings = settings
     return () => {
       onUpdate = undefined
       onReset = undefined
+      onDeviceSettings = undefined
     }
   }
   root.render(<Dashboard rpc={rpc} subscribe={subscribe} />)
@@ -56,14 +69,53 @@ if (location.search === "?dashboard") {
   let onRefreshed:
     | ((value: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => void)
     | undefined
+  let onDeviceSettings: ((value: DeviceSettings) => void) | undefined
   const rpc = Electroview.defineRPC<DesktopRPC>({
-    handlers: { messages: { refreshed: (value) => onRefreshed?.(value) } },
+    handlers: {
+      messages: {
+        refreshed: (value) => onRefreshed?.(value),
+        deviceSettings: (value) => onDeviceSettings?.(value),
+      },
+    },
   })
   function setRefreshed(handler: typeof onRefreshed) {
     onRefreshed = handler
   }
+  function setDeviceSettings(handler: typeof onDeviceSettings) {
+    onDeviceSettings = handler
+  }
   new Electroview({ rpc })
   function Panel() {
+    const [deviceSettings, setDeviceSettingsState] =
+      useState<DeviceSettings>(DEFAULT_DEVICE_SETTINGS)
+    const zh =
+      deviceSettings.language === "zh-CN" ||
+      (deviceSettings.language === "system" && navigator.language.toLowerCase().startsWith("zh"))
+    const text = (key: TranslationKey) => translateDashboard(key, zh)
+    useEffect(() => {
+      const apply = (value: DeviceSettings) => setDeviceSettingsState(value)
+      setDeviceSettings(apply)
+      if (typeof rpc.request.deviceSettings === "function")
+        void rpc.request
+          .deviceSettings()
+          .then(apply)
+          .catch(() => {})
+      return () => setDeviceSettings(undefined)
+    }, [])
+    useEffect(() => {
+      applyTheme(deviceSettings.theme)
+      document.documentElement.lang = zh ? "zh-CN" : "en"
+      if (deviceSettings.theme !== "system") return
+      const media = window.matchMedia?.("(prefers-color-scheme: dark)")
+      if (!media) return
+      const update = () => applyTheme(deviceSettings.theme)
+      media.addEventListener?.("change", update)
+      media.addListener?.(update)
+      return () => {
+        media.removeEventListener?.("change", update)
+        media.removeListener?.(update)
+      }
+    }, [deviceSettings.theme, zh])
     const {
       balance,
       accountOpen,
@@ -106,8 +158,8 @@ if (location.search === "?dashboard") {
           <strong>CoTray</strong>
           {signedIn && (
             <button
-              aria-label="Refresh"
-              title="Refresh"
+              aria-label={text("refresh")}
+              title={text("refresh")}
               className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] motion-safe:[&[aria-busy=true]_svg]:animate-spin"
               aria-busy={refreshing}
               disabled={refreshing}
@@ -119,8 +171,8 @@ if (location.search === "?dashboard") {
           {signedIn && (
             <button
               className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-              aria-label="Account"
-              title="Account"
+              aria-label={text("account")}
+              title={text("account")}
               aria-expanded={accountVisible}
               onClick={() => setAccountOpen(!accountOpen)}
             >
@@ -133,32 +185,30 @@ if (location.search === "?dashboard") {
             className="back -ml-1.5 inline-flex cursor-pointer items-center gap-1.75 self-start rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
             onClick={() => setAccountOpen(false)}
           >
-            ← Back
+            ← {text("back")}
           </button>
         )}
         {accountVisible && (
           <section
             className="account flex-1 overflow-auto pb-3 text-xs wrap-anywhere [&_button]:mt-2 [&_button]:bg-[#282b4010] [&_button]:px-3 [&_button]:py-1.5 [&_button]:font-[550] dark:[&_button]:bg-[#ffffff12] [&_h2]:my-2 [&_h2]:text-[17px] [&_h2]:font-bold [&_input]:mt-0.75 [&_input]:block [&_input]:w-full [&_input]:rounded-md [&_input]:border [&_input]:border-[#1518291a] [&_input]:p-1.25 dark:[&_input]:border-[#ffffff1a] [&_label]:mt-1.5 [&_label]:block [&_label]:text-[#62646d] dark:[&_label]:text-[#b3b5bf] [&_p]:my-2 [&_p]:text-[#925000] dark:[&_p]:text-[#ffc064]"
-            aria-label="Account settings"
+            aria-label={text("account")}
           >
-            {signedIn === false && (
-              <p>Sign in with Google to view your Colab balance and sessions.</p>
-            )}
-            {signedIn === true && <h2>Account</h2>}
+            {signedIn === false && <p>{text("signInPanelHint")}</p>}
+            {signedIn === true && <h2>{text("account")}</h2>}
             {identity && <div>{identity.email}</div>}
             {signedIn === false && !signingIn && (
               <button
                 className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                 onClick={signIn}
               >
-                Sign in
+                {text("signIn")}
               </button>
             )}
             {signingIn && (
               <div>
-                <output>Signing in… Complete authorization in your browser.</output>
+                <output>{text("signingIn")}</output>
                 <button className="block cursor-pointer rounded-[7px]" onClick={cancelSignIn}>
-                  Cancel
+                  {text("cancel")}
                 </button>
               </div>
             )}
@@ -167,7 +217,7 @@ if (location.search === "?dashboard") {
                 className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                 onClick={switchAccount}
               >
-                Switch account
+                {text("switchAccount")}
               </button>
             )}
             {signedIn === true && !signingIn && (
@@ -175,7 +225,7 @@ if (location.search === "?dashboard") {
                 className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
                 onClick={signOut}
               >
-                Sign out
+                {text("signOut")}
               </button>
             )}
             {authError && <p>{authError}</p>}
@@ -185,7 +235,7 @@ if (location.search === "?dashboard") {
           <>
             <div className="stats grid shrink-0 grid-cols-[48%_26%_26%] border-y border-[#1518291a] py-3 text-xs text-[#62646d] dark:border-[#ffffff1a] dark:text-[#b3b5bf] [&_small]:mt-0.75 [&_small]:block [&_strong]:mt-1 [&_strong]:block [&_strong]:text-2xl [&_strong]:font-semibold [&_strong]:tracking-[-0.8px] [&_strong]:wrap-anywhere [&_strong]:text-[#212329] dark:[&_strong]:text-[#f6f6f7] [&>div]:min-w-0 [&>div+div]:border-l [&>div+div]:border-[#1518291a] [&>div+div]:text-center dark:[&>div+div]:border-[#ffffff1a] [&>div:not(:first-child)_strong]:text-xl [&>div:not(:first-child)_strong]:font-[550] [@media(max-height:350px)]:grid-cols-1 [@media(max-height:350px)]:gap-1.5 [@media(max-height:350px)]:[&>div+div]:border-0 [@media(max-height:350px)]:[&>div+div]:text-left [@media(max-width:220px)]:grid-cols-1 [@media(max-width:220px)]:gap-1.5 [@media(max-width:220px)]:[&>div+div]:border-0 [@media(max-width:220px)]:[&>div+div]:text-left">
               <div>
-                Balance
+                {text("balance")}
                 {balance?.balance === undefined ? (
                   <strong>—</strong>
                 ) : (
@@ -200,26 +250,28 @@ if (location.search === "?dashboard") {
                 )}
                 {balance?.updatedAt && (
                   <small title={new Date(balance.updatedAt).toLocaleString()}>
-                    Last updated {formatTime(balance.updatedAt)}
+                    {text("lastUpdated")} {formatTime(balance.updatedAt)}
                   </small>
                 )}
               </div>
               <div>
-                CU rate
-                <strong title={balance && balance.rate === undefined ? "Unavailable" : undefined}>
+                {text("cuRate")}
+                <strong
+                  title={balance && balance.rate === undefined ? text("unavailable") : undefined}
+                >
                   {balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`}
                 </strong>
                 {balance?.rateUpdatedAt && (
                   <small title={new Date(balance.rateUpdatedAt).toLocaleString()}>
-                    Last updated {formatTime(balance.rateUpdatedAt)}
+                    {text("lastUpdated")} {formatTime(balance.rateUpdatedAt)}
                   </small>
                 )}
                 {balance?.rateError && (
-                  <small>{balance.rate === undefined ? "Unavailable" : "Stale"}</small>
+                  <small>{balance.rate === undefined ? text("unavailable") : text("stale")}</small>
                 )}
               </div>
               <div>
-                Active
+                {text("active")}
                 <strong
                   title={
                     balance && balance.assignmentsCount === undefined ? "Unavailable" : undefined
@@ -229,11 +281,13 @@ if (location.search === "?dashboard") {
                 </strong>
                 {balance?.assignmentsUpdatedAt && (
                   <small title={new Date(balance.assignmentsUpdatedAt).toLocaleString()}>
-                    Last updated {formatTime(balance.assignmentsUpdatedAt)}
+                    {text("lastUpdated")} {formatTime(balance.assignmentsUpdatedAt)}
                   </small>
                 )}
                 {balance?.assignmentsError && (
-                  <small>{balance.assignmentsCount === undefined ? "Unavailable" : "Stale"}</small>
+                  <small>
+                    {balance.assignmentsCount === undefined ? text("unavailable") : text("stale")}
+                  </small>
                 )}
               </div>
             </div>
@@ -241,7 +295,7 @@ if (location.search === "?dashboard") {
               className="notices max-h-36.25 shrink-0 overflow-auto text-xs wrap-anywhere [&_p]:mt-1 [&_p]:text-[#925000] dark:[&_p]:text-[#ffc064]"
               aria-live="polite"
             >
-              {balance && balance.balance === undefined && <p>Balance unknown.</p>}
+              {balance && balance.balance === undefined && <p>{text("balanceUnknown")}</p>}
               {balance?.balanceError && !balance.error && (
                 <p>
                   {balance.balance !== undefined ? "Stale. " : ""}
@@ -250,13 +304,13 @@ if (location.search === "?dashboard") {
               )}
               {balance?.rateError && balance.rateError !== balance.error && (
                 <p>
-                  CU rate {balance.rate !== undefined ? "stale. " : "unavailable. "}
+                  {text("cuRate")} {balance.rate !== undefined ? "stale. " : "unavailable. "}
                   {balance.rateError}
                 </p>
               )}
               {balance?.assignmentsError && balance.assignmentsError !== balance.error && (
                 <p>
-                  Active assignments{" "}
+                  {text("activeAssignments")}{" "}
                   {balance.assignmentsCount !== undefined ? "stale. " : "unavailable. "}
                   {balance.assignmentsError}
                 </p>
@@ -283,28 +337,28 @@ if (location.search === "?dashboard") {
                   onClick={refresh}
                   disabled={refreshing}
                 >
-                  Retry
+                  {text("retry")}
                 </button>
               )}
             </div>
             <div className="label flex h-9.75 shrink-0 items-center gap-1.75 text-xs font-semibold text-[#62646d] dark:text-[#b3b5bf] [&>span]:ml-auto [&>span]:text-[11px] [&>span]:font-normal">
-              Sessions
+              {text("sessions")}
               <span>
                 {refreshing
-                  ? "Refreshing…"
+                  ? text("refreshing")
                   : sessions.updatedAt !== null && (
                       <time title={new Date(sessions.updatedAt).toLocaleString()}>
-                        Updated {formatTime(sessions.updatedAt)}
+                        {text("updated")} {formatTime(sessions.updatedAt)}
                       </time>
                     )}
               </span>
             </div>
             {!sessionsLoaded ? (
-              <p>Loading sessions…</p>
+              <p>{text("loadingSessions")}</p>
             ) : (
               rows &&
               (rows.length === 0 ? (
-                <p>No active sessions</p>
+                <p>{text("noActiveSessions")}</p>
               ) : (
                 <Sessions
                   updatedAt={sessions.updatedAt}
@@ -323,12 +377,12 @@ if (location.search === "?dashboard") {
                 void rpc.request.openDashboard()
               }}
             >
-              Open Dashboard <Icon name="open" />
+              {text("openDashboard")} <Icon name="open" />
             </button>
             <button
               className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-              aria-label="Quit"
-              title="Quit"
+              aria-label={text("quit")}
+              title={text("quit")}
               onClick={() => {
                 void rpc.request.quitApp()
               }}

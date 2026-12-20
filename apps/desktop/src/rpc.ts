@@ -1,3 +1,4 @@
+import type { DeviceSettings, DeviceSettingsPatch } from "./device-settings"
 import type { ErrorCode } from "./errors"
 import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
@@ -178,6 +179,8 @@ export type DesktopRPC = {
         params: { milliseconds: RefreshInterval }
         response: RefreshInterval
       }
+      deviceSettings: { params: undefined; response: DeviceSettings }
+      setDeviceSettings: { params: DeviceSettingsPatch; response: DeviceSettings }
     }
     messages: { ready: string }
   }
@@ -190,6 +193,7 @@ export type DesktopRPC = {
         balance?: BalanceStatus
         sessions?: SessionResult
       }
+      deviceSettings: DeviceSettings
     }
   }
 }

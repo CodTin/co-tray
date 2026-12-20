@@ -14,6 +14,12 @@ const { requests } = vi.hoisted(() => ({
     cancelSignIn: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue("test"),
     smoke: vi.fn().mockResolvedValue(false),
+    deviceSettings: vi.fn().mockResolvedValue({
+      refreshInterval: 60_000,
+      language: "system",
+      theme: "system",
+      trayDisplayMode: "icon-only",
+    }),
   },
 }))
 vi.mock("electrobun/view", () => ({
@@ -153,6 +159,32 @@ test("menu bar renders zero metrics and source-specific exceptions from one snap
   expect(screen.getByTitle(new Date("2026-01-01T12:00:00Z").toLocaleString())).toBeTruthy()
   expect(screen.getByTitle(new Date("2026-01-01T12:00:01Z").toLocaleString())).toBeTruthy()
   expect(screen.getByTitle(new Date("2026-01-01T12:00:02Z").toLocaleString())).toBeTruthy()
+})
+
+test("menu bar applies persisted device language and theme", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.deviceSettings.mockResolvedValue({
+    refreshInterval: 60_000,
+    language: "zh-CN",
+    theme: "dark",
+    trayDisplayMode: "icon-only",
+  })
+  requests.refreshPanel.mockResolvedValue({
+    balance: { balance: 0 },
+    sessions: { sessions: [] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  expect(await screen.findByText("余额")).toBeTruthy()
+  expect(document.documentElement.dataset.theme).toBe("dark")
+  expect(document.documentElement.lang).toBe("zh-CN")
+  requests.deviceSettings.mockResolvedValue({
+    refreshInterval: 60_000,
+    language: "system",
+    theme: "system",
+    trayDisplayMode: "icon-only",
+  })
 })
 
 test("successful sign in handles an empty RPC response", async () => {

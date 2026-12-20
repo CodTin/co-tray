@@ -2,23 +2,26 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 
 import {
-  DEFAULT_REFRESH_INTERVAL,
-  normalizeRefreshInterval,
-  type RefreshInterval,
-} from "../refresh-interval"
+  normalizeDeviceSettings,
+  type DeviceSettings,
+  type DeviceSettingsPatch,
+} from "../device-settings"
 
-export type DeviceSettings = { refreshInterval: RefreshInterval }
+export type { DeviceSettings, DeviceSettingsPatch } from "../device-settings"
 
 export function loadDeviceSettings(path: string): DeviceSettings {
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"))
-    if (value !== null && typeof value === "object" && "refreshInterval" in value)
-      return { refreshInterval: normalizeRefreshInterval(value.refreshInterval) }
+    return normalizeDeviceSettings(value)
   } catch {}
-  return { refreshInterval: DEFAULT_REFRESH_INTERVAL }
+  return normalizeDeviceSettings(undefined)
 }
 
-export function saveDeviceSettings(path: string, settings: DeviceSettings) {
+export function saveDeviceSettings(path: string, settings: DeviceSettings | DeviceSettingsPatch) {
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(settings) + "\n", "utf8")
+  writeFileSync(
+    path,
+    JSON.stringify(normalizeDeviceSettings({ ...loadDeviceSettings(path), ...settings })) + "\n",
+    "utf8",
+  )
 }

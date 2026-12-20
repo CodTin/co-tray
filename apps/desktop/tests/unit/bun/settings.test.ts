@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, expect, test } from "vite-plus/test"
 
 import { loadDeviceSettings, saveDeviceSettings } from "../../../src/bun/settings"
+import { DEFAULT_DEVICE_SETTINGS } from "../../../src/device-settings"
 import { DEFAULT_REFRESH_INTERVAL } from "../../../src/refresh-interval"
 
 let directory: string | undefined
@@ -16,9 +17,7 @@ afterEach(() => {
 
 test("device refresh interval defaults to one minute", () => {
   directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
-  expect(loadDeviceSettings(join(directory, "settings.json"))).toEqual({
-    refreshInterval: DEFAULT_REFRESH_INTERVAL,
-  })
+  expect(loadDeviceSettings(join(directory, "settings.json"))).toEqual(DEFAULT_DEVICE_SETTINGS)
 })
 
 test("device refresh interval persists across loads independent of account", () => {
@@ -26,8 +25,45 @@ test("device refresh interval persists across loads independent of account", () 
   const path = join(directory, "settings.json")
   saveDeviceSettings(path, { refreshInterval: 300_000 })
 
-  expect(loadDeviceSettings(path)).toEqual({ refreshInterval: 300_000 })
+  expect(loadDeviceSettings(path)).toEqual({
+    ...DEFAULT_DEVICE_SETTINGS,
+    refreshInterval: 300_000,
+  })
   expect(readFileSync(path, "utf8")).toContain('"refreshInterval":300000')
+})
+
+test("device language, theme, and tray mode persist independently of account", () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
+  const path = join(directory, "settings.json")
+  saveDeviceSettings(path, {
+    refreshInterval: DEFAULT_REFRESH_INTERVAL,
+    language: "zh-CN",
+    theme: "dark",
+    trayDisplayMode: "icon+rate",
+  })
+
+  expect(loadDeviceSettings(path)).toEqual({
+    ...DEFAULT_DEVICE_SETTINGS,
+    language: "zh-CN",
+    theme: "dark",
+    trayDisplayMode: "icon+rate",
+  })
+})
+
+test("unknown persisted preference values fall back without turning zero into unknown", () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
+  const path = join(directory, "settings.json")
+  writeFileSync(
+    path,
+    JSON.stringify({
+      refreshInterval: 0,
+      language: "unknown",
+      theme: "unknown",
+      trayDisplayMode: "unknown",
+    }),
+  )
+
+  expect(loadDeviceSettings(path)).toEqual(DEFAULT_DEVICE_SETTINGS)
 })
 
 test("invalid persisted refresh interval falls back to default", () => {

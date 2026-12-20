@@ -40,6 +40,49 @@ test("dashboard shows account avatar, email, and subscription in sidebar and ove
   expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
 })
 
+test("dashboard keeps legacy subscription aliases compatible at the display boundary", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockResolvedValue("PRO_PLUS"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Pro+")).toHaveLength(2)
+})
+
+test("dashboard leaves an unknown subscription tier unresolved", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_ENTERPRISE"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(screen.queryByText("Free")).toBeNull()
+  expect(screen.queryByText("Pro")).toBeNull()
+  expect(screen.queryByText("Pro+")).toBeNull()
+})
+
 test("subscription failure keeps account identity and does not default the tier", async () => {
   const rpc = {
     request: {

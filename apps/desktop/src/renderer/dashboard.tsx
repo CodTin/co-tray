@@ -2,14 +2,7 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type {
-  AccountIdentity,
-  BalanceStatus,
-  DesktopRPC,
-  Session,
-  SessionResult,
-  SubscriptionTier,
-} from "../rpc"
+import type { AccountIdentity, BalanceStatus, DesktopRPC, Session, SessionResult } from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
@@ -20,6 +13,11 @@ import {
 } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
 import { Sessions } from "./sessions"
+import {
+  parseSubscriptionTier,
+  subscriptionTierLabels,
+  type SubscriptionTier,
+} from "./subscription-tier"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -388,7 +386,8 @@ export function Dashboard({
       void subscriptionRequest
         .then(
           (value) => {
-            if (active && current === generation.current) setSubscription(value)
+            if (active && current === generation.current)
+              setSubscription(parseSubscriptionTier(value))
           },
           () => {},
         )
@@ -558,15 +557,9 @@ export function Dashboard({
   )
   const subscriptionText = !subscriptionLoaded
     ? "…"
-    : ["SUBSCRIPTION_TIER_FREE", "FREE", "free", "Free"].includes(subscription as string)
-      ? "Free"
-      : ["SUBSCRIPTION_TIER_PRO", "PRO", "pro", "Pro"].includes(subscription as string)
-        ? "Pro"
-        : ["SUBSCRIPTION_TIER_PRO_PLUS", "PRO_PLUS", "proPlus", "Pro+"].includes(
-              subscription as string,
-            )
-          ? "Pro+"
-          : t("unknown")
+    : subscription === null
+      ? t("unknown")
+      : subscriptionTierLabels[subscription]
   const accountSummary = (compact: boolean) => (
     <div className="flex min-w-0 items-center gap-2" data-account-summary>
       {identity?.picture ? (

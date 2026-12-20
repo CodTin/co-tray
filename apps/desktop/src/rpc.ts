@@ -69,6 +69,12 @@ export type AccountIdentity = {
   picture?: string
 }
 
+export type LaunchAtLoginState = {
+  enabled: boolean
+  supported: boolean
+  error?: string
+}
+
 export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_FREE"
   | "SUBSCRIPTION_TIER_PRO"
@@ -162,6 +168,11 @@ export type DesktopRPC = {
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
       appInfo: { params: undefined; response: { version: string; projectUrl: string } }
+      launchAtLogin: { params: undefined; response: LaunchAtLoginState }
+      setLaunchAtLogin: {
+        params: { enabled: boolean }
+        response: LaunchAtLoginState
+      }
       refreshInterval: { params: undefined; response: RefreshInterval }
       setRefreshInterval: {
         params: { milliseconds: RefreshInterval }

@@ -32,3 +32,45 @@ void test("commit preflight reports an invalid range", () => {
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /could not find a merge base/)
 })
+
+function git(args, options = {}) {
+  const result = spawnSync("git", args, {
+    cwd: repoRoot,
+    env: { ...process.env, ...options.env },
+    encoding: "utf8",
+    ...options,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout.trim()
+}
+
+function mergeCommit(subject) {
+  const base = "5e954b6"
+  const tree = git(["rev-parse", `${base}^{tree}`])
+  const parent = git(["rev-parse", `${base}^`])
+  return git(
+    [
+      "-c",
+      "user.name=Commit Preflight Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit-tree",
+      tree,
+      "-p",
+      base,
+      "-p",
+      parent,
+    ],
+    { input: `${subject}\n` },
+  )
+}
+
+void test("commit preflight lints merge commit subjects", () => {
+  const badMerge = mergeCommit("Merge ticket 42")
+  const badResult = run(["5e954b6", badMerge])
+  assert.notEqual(badResult.status, 0)
+
+  const conventionalMerge = mergeCommit("chore: merge ticket 42")
+  const goodResult = run(["5e954b6", conventionalMerge])
+  assert.equal(goodResult.status, 0, goodResult.stderr)
+})

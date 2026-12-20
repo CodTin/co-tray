@@ -157,6 +157,50 @@ test("Usage shares zoom domain across both charts and restores it", async () => 
   )
 })
 
+test("Usage keyboard zoom selects the middle half of the current domain", async () => {
+  renderUsage([
+    samples[0]!,
+    {
+      ...samples[0]!,
+      collected_at: "2026-01-01T00:01:00.000Z",
+      balance: 6,
+      rate: 1.5,
+    },
+    samples[2]!,
+    {
+      ...samples[2]!,
+      collected_at: "2026-01-01T00:03:00.000Z",
+      balance: 10,
+      rate: 3.5,
+    },
+  ])
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  const balance = await screen.findByRole("img", { name: "Balance history" })
+  const chart = screen.getByRole("button", { name: "Balance history. Drag to zoom" })
+  const before = balance.getAttribute("data-domain")!
+  const [startText, endText] = before.split("..")
+  const start = Date.parse(startText!)
+  const end = Date.parse(endText!)
+  const expected = `${new Date(start + (end - start) / 4).toISOString()}..${new Date(
+    end - (end - start) / 4,
+  ).toISOString()}`
+
+  fireEvent.keyDown(chart, { key: "Enter" })
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Balance history" }).getAttribute("data-domain")).toBe(
+      expected,
+    ),
+  )
+
+  fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }))
+  fireEvent.keyDown(chart, { key: " " })
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Balance history" }).getAttribute("data-domain")).toBe(
+      expected,
+    ),
+  )
+})
+
 test("invalid custom range shows validation and does not query a reversed interval", async () => {
   const history = renderUsage()
   fireEvent.click(screen.getByRole("button", { name: "Usage" }))

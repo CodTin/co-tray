@@ -26,14 +26,11 @@ if (mergeBase.error || mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
 }
 
 const commitlint = process.platform === "win32" ? "pnpm.cmd" : "pnpm"
-const result = spawnSync(
-  commitlint,
-  ["exec", "commitlint", "--from", mergeBase.stdout.trim(), "--to", head],
-  {
-    shell: process.platform === "win32",
-    stdio: "inherit",
-  },
-)
+const rangeStart = mergeBase.stdout.trim()
+const result = spawnSync(commitlint, ["exec", "commitlint", "--from", rangeStart, "--to", head], {
+  shell: process.platform === "win32",
+  stdio: "inherit",
+})
 
 if (result.error) fail(`could not run commitlint: ${result.error.message}`)
 if (result.status !== 0) {
@@ -41,4 +38,40 @@ if (result.status !== 0) {
   process.exit(result.status ?? 1)
 }
 
-console.log(`check:pr: commit-range preflight passed for ${mergeBase.stdout.trim()}..${head}`)
+const merges = spawnSync(
+  "git",
+  ["log", "--merges", "--format=%H%x00%s", `${rangeStart}..${head}`],
+  { encoding: "utf8" },
+)
+
+if (merges.error || merges.status !== 0) {
+  const detail =
+    merges.stderr?.trim() || merges.error?.message || `git exited with status ${merges.status}`
+  fail(`could not enumerate merge commits: ${detail}`)
+}
+
+const mergeLines = merges.stdout.trimEnd().split(/\r?\n/)
+if (merges.stdout.trim()) {
+  for (const line of mergeLines) {
+    const separator = line.indexOf("\0")
+    if (separator < 0) continue
+    const hash = line.slice(0, separator)
+    const subject = line.slice(separator + 1)
+    const mergeResult = spawnSync(commitlint, ["exec", "commitlint"], {
+      encoding: "utf8",
+      input: `${subject}\n`,
+      shell: process.platform === "win32",
+    })
+
+    if (mergeResult.error)
+      fail(`could not run commitlint for merge ${hash}: ${mergeResult.error.message}`)
+    if (mergeResult.stdout) process.stdout.write(mergeResult.stdout)
+    if (mergeResult.stderr) process.stderr.write(mergeResult.stderr)
+    if (mergeResult.status !== 0) {
+      console.error(`check:pr: merge commit preflight failed for ${hash}: ${subject}`)
+      process.exit(mergeResult.status ?? 1)
+    }
+  }
+}
+
+console.log(`check:pr: commit-range preflight passed for ${rangeStart}..${head}`)

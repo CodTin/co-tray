@@ -194,6 +194,13 @@ function MetricChart({
     }
     onHoverTimestamp(timestampFor(x, chartDomain))
   }
+  const applyZoom = (start: number, finish: number) => {
+    if (finish - start < 8 || chartDomain.end <= chartDomain.start) return
+    onZoom({
+      start: timestampFor(start, chartDomain),
+      end: timestampFor(finish, chartDomain),
+    })
+  }
   const handleUp = (event: ChartEvent) => {
     if (dragStartRef.current === null) return
     const end = pointX(event)
@@ -202,11 +209,7 @@ function MetricChart({
     dragStartRef.current = null
     setDragStart(null)
     setDragEnd(null)
-    if (finish - start < 8 || chartDomain.end <= chartDomain.start) return
-    onZoom({
-      start: timestampFor(start, chartDomain),
-      end: timestampFor(finish, chartDomain),
-    })
+    applyZoom(start, finish)
   }
   return (
     <figure
@@ -237,6 +240,11 @@ function MetricChart({
           onMouseMove={handleMove}
           onPointerUp={handleUp}
           onMouseUp={handleUp}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return
+            event.preventDefault()
+            applyZoom(WIDTH / 4, (WIDTH * 3) / 4)
+          }}
           onPointerCancel={() => {
             dragStartRef.current = null
             setDragStart(null)

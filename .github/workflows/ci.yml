@@ -33,11 +33,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: pnpm exec commitlint --from "$(git merge-base "$BASE" "$HEAD_SHA")" --to "$HEAD_SHA"
+        run: pnpm check:pr
       - if: runner.os == 'Linux'
         run: |
           pnpm audit:deps
           pnpm check
+          pnpm test:node
           pnpm test:coverage
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: runner.os == 'Linux' && !cancelled()

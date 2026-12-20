@@ -11,6 +11,11 @@ If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is 
 
 ## Agent skills
 
+### Domain pointers
+
+- Resources, session, history, and refresh work must read `docs/implementation.md`.
+- Dashboard, UI, and localization work must read `docs/dashboard.md`.
+
 ### Issue tracker
 
 Issues are tracked in GitHub Issues. See `docs/agents/issue-tracker.md`.

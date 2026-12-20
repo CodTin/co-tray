@@ -205,6 +205,193 @@ function BalanceTrend({
   )
 }
 
+type UsageMetric = "balance" | "rate"
+type UsageMetricSample = {
+  collected_at: string
+  value: number | null
+  valid: number
+}
+
+function usageMetricSamples(result: HistoryResponse, metric: UsageMetric): UsageMetricSample[] {
+  if (metric === "balance" && result.samples.length === 0)
+    return result.balances.map(({ collected_at, balance }) => ({
+      collected_at,
+      value: balance,
+      valid: 1,
+    }))
+  return result.samples.map((sample) => ({
+    collected_at: sample.collected_at,
+    value: metric === "balance" ? sample.balance : sample.rate,
+    valid: metric === "balance" ? sample.balance_valid : sample.rate_valid,
+  }))
+}
+
+function usageMetricSampleIsValid(sample: UsageMetricSample) {
+  return (
+    sample.valid === 1 &&
+    typeof sample.value === "number" &&
+    Number.isFinite(sample.value) &&
+    Number.isFinite(Date.parse(sample.collected_at))
+  )
+}
+
+function UsageMetricChart({
+  result,
+  metric,
+  zh,
+}: {
+  result: HistoryResponse | null
+  metric: UsageMetric
+  zh: boolean
+}) {
+  const text = (key: TranslationKey) => translateDashboard(key, zh)
+  const title = text(metric === "balance" ? "balanceHistory" : "rateHistory")
+  const samples = result ? usageMetricSamples(result, metric) : []
+  const valid = samples.filter(usageMetricSampleIsValid)
+  const chartId = `usage-${metric}-history`
+
+  if (!result || samples.length === 0)
+    return (
+      <section
+        id={chartId}
+        data-dashboard-chart={metric}
+        tabIndex={-1}
+        aria-label={title}
+        className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+      >
+        <h2 className="font-semibold">{title}</h2>
+        <p className="mt-3">{text(metric === "balance" ? "noBalanceHistory" : "noRateHistory")}</p>
+      </section>
+    )
+
+  if (!valid.length)
+    return (
+      <section
+        id={chartId}
+        data-dashboard-chart={metric}
+        tabIndex={-1}
+        aria-label={title}
+        className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+      >
+        <h2 className="font-semibold">{title}</h2>
+        <p className="mt-3">
+          {text(metric === "balance" ? "noValidBalanceSamples" : "noRateSamples")}
+        </p>
+      </section>
+    )
+
+  const values = valid.map((sample) => sample.value as number)
+  const minimum = Math.min(...values)
+  const maximum = Math.max(...values)
+  const width = 640
+  const height = 180
+  type TrendPoint = { x: number; y: number; sample: UsageMetricSample; gapBefore: boolean }
+  const points = samples.map((sample, index) => {
+    if (!usageMetricSampleIsValid(sample)) return null
+    const timestamp = Date.parse(sample.collected_at)
+    const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
+    const gapBefore =
+      previousTimestamp !== undefined &&
+      Number.isFinite(previousTimestamp) &&
+      timestamp - previousTimestamp > 2 * 60 * 1000
+    const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
+    const y = height - 20 - ((sample.value! - minimum) / (maximum - minimum || 1)) * (height - 40)
+    return { x, y, sample, gapBefore }
+  })
+  const segments: TrendPoint[][] = []
+  let segment: TrendPoint[] = []
+  points.forEach((point) => {
+    if (point && !point.gapBefore) segment.push(point)
+    else if (point) {
+      if (segment.length) segments.push(segment)
+      segment = [point]
+    } else if (segment.length) {
+      segments.push(segment)
+      segment = []
+    }
+  })
+  if (segment.length) segments.push(segment)
+  const hasGap =
+    samples.some((sample) => !usageMetricSampleIsValid(sample)) ||
+    points.some((point) => point?.gapBefore)
+  const formatValue = (value: number) =>
+    `${value.toFixed(2)} ${metric === "balance" ? "CU" : "CU/h"}`
+  return (
+    <section
+      id={chartId}
+      data-dashboard-chart={metric}
+      tabIndex={-1}
+      aria-label={title}
+      className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+    >
+      <h2 className="font-semibold">{title}</h2>
+      <svg
+        role="img"
+        aria-label={title}
+        viewBox={`0 0 ${width} ${height}`}
+        className="mt-3 h-44 w-full"
+        preserveAspectRatio="none"
+      >
+        {segments.map((items, index) => (
+          <path
+            key={index}
+            aria-label={`${title} ${index + 1}`}
+            d={items
+              .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {points.map(
+          (point, index) =>
+            point && (
+              <circle key={index} cx={point.x} cy={point.y} r="4" fill="currentColor">
+                <title>
+                  {formatValue(point.sample.value as number)} ·{" "}
+                  {new Date(point.sample.collected_at).toLocaleString(zh ? "zh-CN" : "en")}
+                </title>
+              </circle>
+            ),
+        )}
+      </svg>
+      {hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
+    </section>
+  )
+}
+
+function UsageHistoryCharts({
+  result,
+  state,
+  zh,
+  onRetry,
+}: {
+  result: HistoryResponse | null
+  state: "loading" | "empty" | "ready" | "error"
+  zh: boolean
+  onRetry: () => void
+}) {
+  const text = (key: TranslationKey) => translateDashboard(key, zh)
+  if (state === "loading") return <output>{text("loadingHistory")}</output>
+  if (state === "error")
+    return (
+      <p>
+        {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
+      </p>
+    )
+  return (
+    <>
+      {state === "empty" && <p className="mb-4">{text("noHistoryForThisDateRangeYet")}</p>}
+      <div className="grid gap-4">
+        <UsageMetricChart result={result} metric="balance" zh={zh} />
+        <UsageMetricChart result={result} metric="rate" zh={zh} />
+      </div>
+    </>
+  )
+}
+
 export function Dashboard({
   rpc,
   subscribe,
@@ -244,6 +431,7 @@ export function Dashboard({
   )
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
+  const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -297,6 +485,7 @@ export function Dashboard({
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+    setUsageHistory(null)
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -418,16 +607,29 @@ export function Dashboard({
     void rpc.request
       .history(range)
       .then((result) => {
-        if (active)
+        if (active) {
+          setUsageHistory(result)
           setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
+        }
       })
       .catch(() => {
-        if (active) setHistoryState("error")
+        if (active) {
+          setUsageHistory(null)
+          setHistoryState("error")
+        }
       })
     return () => {
       active = false
     }
   }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  useEffect(() => {
+    if (page !== "Usage" || !navigationIntent || navigationIntent.page !== "Usage") return
+    const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
+    if (!target) return
+    target.scrollIntoView?.({ block: "start" })
+    target.focus({ preventScroll: true })
+  }, [page, navigationIntent, usageHistory, historyState])
 
   useEffect(() => {
     if (page !== "Overview" || !signedIn || pageContent?.Overview) return
@@ -734,20 +936,12 @@ export function Dashboard({
             {item !== "Overview"
               ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
-                  historyState === "loading" ? (
-                    <output>{t("loadingHistory")}</output>
-                  ) : historyState === "empty" ? (
-                    <p>{t("noHistoryForThisDateRangeYet")}</p>
-                  ) : historyState === "error" ? (
-                    <p>
-                      {t("unableToLoadHistory")}{" "}
-                      <button onClick={() => setHistoryRetry((value) => value + 1)}>
-                        {t("retry")}
-                      </button>
-                    </p>
-                  ) : (
-                    <p>{t("comingSoon")}</p>
-                  )
+                  <UsageHistoryCharts
+                    result={usageHistory}
+                    state={historyState}
+                    zh={zh}
+                    onRetry={() => setHistoryRetry((value) => value + 1)}
+                  />
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))

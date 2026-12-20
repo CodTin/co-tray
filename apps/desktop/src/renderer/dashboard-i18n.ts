@@ -6,6 +6,7 @@ const translations = {
   alerts: ["Alerts", "提醒"],
   allHistory: ["All history", "全部历史"],
   balance: ["Balance", "余额"],
+  balanceHistory: ["Balance history", "余额历史"],
   balanceTrend: ["Balance trend", "余额趋势"],
   collectionGap: ["Collection gap", "采集空档"],
   collapseSidebar: ["Collapse sidebar", "折叠侧边栏"],
@@ -25,6 +26,9 @@ const translations = {
   loadingHistory: ["Loading history…", "正在加载历史记录…"],
   loadingBalanceTrend: ["Loading balance trend…", "正在加载余额趋势…"],
   noBalanceHistory: ["No balance history yet.", "尚无余额历史记录。"],
+  noRateHistory: ["No CU rate history yet.", "尚无 CU 费率历史记录。"],
+  rateHistory: ["CU rate history", "CU 费率历史"],
+  noRateSamples: ["No CU rate was recorded in this range.", "此范围没有记录到 CU 费率。"],
   noValidBalanceSamples: [
     "No valid balance samples. Collection gap.",
     "没有有效余额采样，存在采集空档。",

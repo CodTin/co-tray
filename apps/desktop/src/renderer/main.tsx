@@ -203,7 +203,7 @@ if (location.search === "?dashboard") {
               </div>
               <div>
                 CU rate
-                <strong>
+                <strong title={balance && balance.rate === undefined ? "Unavailable" : undefined}>
                   {balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`}
                 </strong>
                 {balance?.rateUpdatedAt && (
@@ -216,7 +216,14 @@ if (location.search === "?dashboard") {
                 )}
               </div>
               <div>
-                Active<strong>{balance?.assignmentsCount ?? "—"}</strong>
+                Active
+                <strong
+                  title={
+                    balance && balance.assignmentsCount === undefined ? "Unavailable" : undefined
+                  }
+                >
+                  {balance?.assignmentsCount ?? "—"}
+                </strong>
                 {balance?.assignmentsUpdatedAt && (
                   <small title={new Date(balance.assignmentsUpdatedAt).toLocaleString()}>
                     Last updated {formatTime(balance.assignmentsUpdatedAt)}
@@ -236,6 +243,19 @@ if (location.search === "?dashboard") {
                 <p>
                   {balance.balance !== undefined ? "Stale. " : ""}
                   {balance.balanceError}
+                </p>
+              )}
+              {balance?.rateError && balance.rateError !== balance.error && (
+                <p>
+                  CU rate {balance.rate !== undefined ? "stale. " : "unavailable. "}
+                  {balance.rateError}
+                </p>
+              )}
+              {balance?.assignmentsError && balance.assignmentsError !== balance.error && (
+                <p>
+                  Active assignments{" "}
+                  {balance.assignmentsCount !== undefined ? "stale. " : "unavailable. "}
+                  {balance.assignmentsError}
                 </p>
               )}
               {balance?.error && (

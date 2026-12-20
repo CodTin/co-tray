@@ -26,6 +26,8 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+type HistoryResponse = Awaited<ReturnType<RPC["request"]["history"]>>
+type TrendSample = { collected_at: string; balance: number | null; balance_valid: number }
 
 function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
   if (
@@ -70,6 +72,120 @@ function authState(value: BalanceStatus) {
   return undefined
 }
 
+function balanceSampleIsValid(sample: TrendSample) {
+  return (
+    sample.balance_valid === 1 &&
+    typeof sample.balance === "number" &&
+    Number.isFinite(sample.balance) &&
+    Number.isFinite(Date.parse(sample.collected_at))
+  )
+}
+
+function BalanceTrend({
+  result,
+  state,
+  zh,
+  onRetry,
+}: {
+  result: HistoryResponse | null
+  state: "loading" | "empty" | "ready" | "error"
+  zh: boolean
+  onRetry: () => void
+}) {
+  const text = (key: TranslationKey) => translateDashboard(key, zh)
+  if (state === "loading") return <output>{text("loadingBalanceTrend")}</output>
+  if (state === "error")
+    return (
+      <p>
+        {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
+      </p>
+    )
+  if (!result || (result.samples.length === 0 && result.balances.length === 0))
+    return <p>{text("noBalanceHistory")}</p>
+
+  const samples: TrendSample[] = result.samples.length
+    ? result.samples.map(({ collected_at, balance, balance_valid }) => ({
+        collected_at,
+        balance,
+        balance_valid,
+      }))
+    : result.balances.map((sample) => ({ ...sample, balance_valid: 1 }))
+  const valid = samples.filter(balanceSampleIsValid)
+  if (!valid.length) return <p>{text("noValidBalanceSamples")}</p>
+
+  const values = valid.map((sample) => sample.balance as number)
+  const minimum = Math.min(...values)
+  const maximum = Math.max(...values)
+  const width = 640
+  const height = 180
+  type TrendPoint = { x: number; y: number; sample: TrendSample; gapBefore: boolean }
+  const points = samples.map((sample, index) => {
+    const timestamp = Date.parse(sample.collected_at)
+    const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
+    const gapBefore =
+      previousTimestamp !== undefined && timestamp - previousTimestamp > 2 * 60 * 1000
+    if (!balanceSampleIsValid(sample)) return null
+    const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
+    const y = height - 20 - ((sample.balance! - minimum) / (maximum - minimum || 1)) * (height - 40)
+    return { x, y, sample, gapBefore }
+  })
+  const segments: TrendPoint[][] = []
+  let segment: TrendPoint[] = []
+  points.forEach((point) => {
+    if (point && !point.gapBefore) segment.push(point)
+    else if (point) {
+      if (segment.length) segments.push(segment)
+      segment = [point]
+    } else if (segment.length) {
+      segments.push(segment)
+      segment = []
+    }
+  })
+  if (segment.length) segments.push(segment)
+  const hasGap =
+    samples.some((sample) => !balanceSampleIsValid(sample)) ||
+    points.some((point) => point?.gapBefore)
+  const formatValue = (value: number) => `${value.toFixed(2)} CU`
+  return (
+    <figure className="mt-6 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
+      <figcaption className="font-semibold">{text("balanceTrend")}</figcaption>
+      <svg
+        role="img"
+        aria-label={text("balanceTrend")}
+        viewBox={`0 0 ${width} ${height}`}
+        className="mt-3 h-44 w-full"
+        preserveAspectRatio="none"
+      >
+        {segments.map((items, index) => (
+          <path
+            key={index}
+            aria-label={`${text("balanceTrend")} ${index + 1}`}
+            d={items
+              .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {points.map(
+          (point, index) =>
+            point && (
+              <circle key={index} cx={point.x} cy={point.y} r="4" fill="currentColor">
+                <title>
+                  {formatValue(point.sample.balance as number)} ·{" "}
+                  {new Date(point.sample.collected_at).toLocaleString(zh ? "zh-CN" : "en")}
+                </title>
+              </circle>
+            ),
+        )}
+      </svg>
+      {hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
+    </figure>
+  )
+}
+
 export function Dashboard({
   rpc,
   subscribe,
@@ -106,6 +222,8 @@ export function Dashboard({
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
+  const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
+  const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -145,6 +263,8 @@ export function Dashboard({
     setStartDate("")
     setEndDate("")
     setSignInError(null)
+    setTrend(null)
+    setTrendState("loading")
   }
   useEffect(() => {
     let active = true
@@ -203,7 +323,8 @@ export function Dashboard({
     void rpc.request
       .history(range)
       .then((result) => {
-        if (active) setHistoryState(result.samples.length ? "ready" : "empty")
+        if (active)
+          setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
       })
       .catch(() => {
         if (active) setHistoryState("error")
@@ -212,6 +333,31 @@ export function Dashboard({
       active = false
     }
   }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  useEffect(() => {
+    if (page !== "Overview" || !signedIn || pageContent?.Overview) return
+    if (typeof rpc.request.history !== "function") return
+    let active = true
+    const timer = setTimeout(() => {
+      if (!active) return
+      setTrendState("loading")
+      const start = new Date(Date.now() - 7 * 86400000).toISOString()
+      void rpc.request
+        .history({ start })
+        .then((result) => {
+          if (!active) return
+          setTrend(result)
+          setTrendState(result.samples.length || result.balances.length ? "ready" : "empty")
+        })
+        .catch(() => {
+          if (active) setTrendState("error")
+        })
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [page, signedIn, historyRetry, rpc, pageContent])
 
   async function refresh() {
     const current = generation.current
@@ -280,6 +426,7 @@ export function Dashboard({
           {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
         </small>
       )}
+      {value === "—" && !error && !code && <small className="mt-1 block">{t("unavailable")}</small>}
       {(error || code) && (
         <div className="mt-1 text-sm">
           <span>
@@ -495,6 +642,14 @@ export function Dashboard({
                         balance?.httpStatus,
                       )}
                     </div>
+                    {typeof rpc.request.history === "function" && (
+                      <BalanceTrend
+                        result={trend}
+                        state={trendState}
+                        zh={zh}
+                        onRetry={() => setHistoryRetry((value) => value + 1)}
+                      />
+                    )}
                     {(balance?.error || balance?.errorCode) && (
                       <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
                         {displayError(balance.error, balance.errorCode, balance.httpStatus)}

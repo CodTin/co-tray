@@ -1,7 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { Dashboard } from "../../../src/renderer/dashboard"
+import { usePanelState } from "../../../src/renderer/panel-state"
 import type { DesktopRPC } from "../../../src/rpc"
 
 afterEach(cleanup)
@@ -230,6 +239,168 @@ test("history pages offer a date filter and explain when history is empty", asyn
   await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
+})
+
+test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:01:00.000Z",
+        balance: null,
+        rate: null,
+        balance_valid: 0,
+        rate_valid: 0,
+        balance_error: "Balance unavailable.",
+        rate_error: "CU rate unavailable.",
+      },
+      {
+        collected_at: "2026-01-01T00:02:00.000Z",
+        balance: 4.25,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: {
+          balance: 0,
+          rate: 0,
+          assignmentsCount: 0,
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          rateUpdatedAt: "2026-01-01T00:02:00.000Z",
+          assignmentsUpdatedAt: "2026-01-01T00:02:00.000Z",
+        },
+        sessions: { sessions: [] },
+      }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("0.00 CU")).toBeTruthy()
+  expect(screen.getByText("CU rate")).toBeTruthy()
+  expect(screen.getByText("0.00 CU/h")).toBeTruthy()
+  expect(await screen.findByText("Balance trend")).toBeTruthy()
+  const titles = Array.from(screen.getByRole("img").querySelectorAll("title")).map(
+    (title) => title.textContent,
+  )
+  expect(titles.some((title) => title?.includes("0.00 CU"))).toBe(true)
+  expect(titles.some((title) => title?.includes("4.25 CU"))).toBe(true)
+  expect(screen.getByText("Collection gap")).toBeTruthy()
+  expect(screen.getByRole("img", { name: "Balance trend" })).toBeTruthy()
+  expect(history).toHaveBeenCalledWith({ start: expect.any(String) })
+})
+
+test("Overview distinguishes zero values from missing source metrics and keeps each update time", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: {
+          balance: 0,
+          assignmentsCount: 0,
+          updatedAt: "2026-01-01T12:00:00Z",
+          rateError: "Rate source offline",
+          assignmentsError: "Assignment source offline",
+          rateErrorCode: "rateUnavailable" as const,
+          assignmentsErrorCode: "assignmentsUnavailable" as const,
+          rateUpdatedAt: undefined,
+          assignmentsUpdatedAt: "2026-01-01T12:00:02Z",
+        },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("0.00 CU")).toBeTruthy()
+  expect(screen.getByText("0")).toBeTruthy()
+  expect(screen.getByText(/CU rate unavailable/)).toBeTruthy()
+  expect(screen.getByText(/Assignment count unavailable/)).toBeTruthy()
+  expect(screen.getAllByText("—")).toHaveLength(1)
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:00Z").toLocaleString())).toBeTruthy()
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:02Z").toLocaleString())).toBeTruthy()
+})
+
+test("menu bar and Overview consume the same RPC snapshot", async () => {
+  const snapshot = {
+    balance: {
+      balance: 0,
+      rate: 0,
+      assignmentsCount: 0,
+      updatedAt: "2026-01-01T12:00:00Z",
+      rateUpdatedAt: "2026-01-01T12:00:00Z",
+      assignmentsUpdatedAt: "2026-01-01T12:00:00Z",
+    },
+    sessions: { sessions: [] },
+  }
+  const refreshPanel = vi.fn().mockResolvedValue(snapshot)
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+      refreshPanel,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const panel = renderHook(() => usePanelState(rpc, () => {}))
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("0.00 CU")
+  await waitFor(() => expect(panel.result.current.balance).toBe(snapshot.balance))
+  expect(screen.getByText("0.00 CU/h")).toBeTruthy()
+  expect(screen.getByText("0")).toBeTruthy()
+  expect(refreshPanel).toHaveBeenCalled()
+})
+
+test("Overview explains when no balance history exists and when every sample is missing", async () => {
+  const history = vi
+    .fn()
+    .mockResolvedValueOnce({ balances: [], samples: [], sessions: [] })
+    .mockResolvedValueOnce({
+      balances: [],
+      samples: [
+        {
+          collected_at: "2026-01-01T00:00:00.000Z",
+          balance: null,
+          rate: null,
+          balance_valid: 0,
+          rate_valid: 0,
+          balance_error: "offline",
+          rate_error: "offline",
+        },
+      ],
+      sessions: [],
+    })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No balance history yet.")).toBeTruthy()
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No valid balance samples. Collection gap.")).toBeTruthy()
 })
 
 test("partial failures retain cached values and offer retry in the affected metric", async () => {

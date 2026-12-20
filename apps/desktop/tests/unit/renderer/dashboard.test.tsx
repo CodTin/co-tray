@@ -695,6 +695,138 @@ test("Usage does not calculate a change from one sample time or repeated sample 
   expect(screen.queryByText("+4.00 CU")).toBeNull()
 })
 
+test("Usage renders independent balance and rate charts with zero values and disconnected gaps", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:01:00.000Z",
+        balance: null,
+        rate: 2,
+        balance_valid: 0,
+        rate_valid: 1,
+        balance_error: "Balance unavailable.",
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:05:00.000Z",
+        balance: 4.25,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: "CU rate unavailable.",
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+
+  const balanceChart = await screen.findByRole("img", { name: "Balance history" })
+  const rateChart = screen.getByRole("img", { name: "CU rate history" })
+  expect(balanceChart.querySelectorAll("path")).toHaveLength(2)
+  expect(rateChart.querySelectorAll("path")).toHaveLength(1)
+  expect(
+    Array.from(balanceChart.querySelectorAll("title")).some((title) =>
+      title.textContent?.includes("0.00 CU"),
+    ),
+  ).toBe(true)
+  expect(
+    Array.from(rateChart.querySelectorAll("title")).some((title) =>
+      title.textContent?.includes("2.00 CU/h"),
+    ),
+  ).toBe(true)
+  expect(screen.getAllByText("Collection gap").length).toBeGreaterThan(0)
+  expect(history).toHaveBeenCalledWith({ start: expect.any(String) })
+})
+
+test("Usage distinguishes missing rate from balance history and query failure", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: "CU rate unavailable.",
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByRole("img", { name: "Balance history" })).toBeTruthy()
+  expect(screen.getByText("No CU rate was recorded in this range.")).toBeTruthy()
+  expect(screen.queryByText("No CU rate history yet.")).toBeNull()
+
+  history.mockRejectedValueOnce(new Error("offline"))
+  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Unable to load history.")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+  view.unmount()
+})
+
+test("Overview metric navigation lands on its matching Usage chart", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 1,
+        rate: 2,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1, rate: 2 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
+  expect(await screen.findByRole("img", { name: "CU rate history" })).toBeTruthy()
+  expect(document.querySelector('[data-dashboard-chart="rate"]')).toBe(document.activeElement)
+})
+
 test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
   const history = vi.fn().mockResolvedValue({
     balances: [],

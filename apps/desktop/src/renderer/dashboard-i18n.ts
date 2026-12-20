@@ -47,6 +47,11 @@ const translations = {
   last7Days: ["Last 7 days", "过去 7 天"],
   lastUpdated: ["Last updated", "上次更新"],
   loadingDashboard: ["Loading dashboard", "正在加载仪表盘"],
+  launchAtLogin: ["Launch at login", "登录时启动"],
+  launchAtLoginSettings: [
+    "Start CoTray silently in the menu bar after you sign in to macOS.",
+    "登录 macOS 后在菜单栏静默启动 CoTray。",
+  ],
   loadingHistory: ["Loading history…", "正在加载历史记录…"],
   loadingBalanceTrend: ["Loading balance trend…", "正在加载余额趋势…"],
   noBalanceHistory: ["No balance history yet.", "尚无余额历史记录。"],

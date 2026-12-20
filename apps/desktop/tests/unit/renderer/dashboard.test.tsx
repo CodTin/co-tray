@@ -1481,6 +1481,39 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
   ).toBe("300000")
 })
 
+test("Settings reflects and changes the actual launch-at-login state", async () => {
+  const launchAtLogin = vi.fn().mockResolvedValue({ enabled: false, supported: true })
+  const setLaunchAtLogin = vi.fn().mockResolvedValue({ enabled: true, supported: true })
+  const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const control = await screen.findByRole("checkbox", { name: "Launch at login" })
+  expect((control as HTMLInputElement).checked).toBe(false)
+  expect(launchAtLogin).toHaveBeenCalledOnce()
+  fireEvent.click(control)
+  await waitFor(() => expect(setLaunchAtLogin).toHaveBeenCalledWith({ enabled: true }))
+  expect((control as HTMLInputElement).checked).toBe(true)
+})
+
+test("Settings rolls back launch-at-login control when macOS refuses the change", async () => {
+  const launchAtLogin = vi
+    .fn()
+    .mockResolvedValueOnce({ enabled: true, supported: true })
+    .mockResolvedValueOnce({ enabled: true, supported: true })
+  const setLaunchAtLogin = vi.fn().mockRejectedValue(new Error("Operation not permitted"))
+  const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const control = await screen.findByRole("checkbox", { name: "Launch at login" })
+  expect((control as HTMLInputElement).checked).toBe(true)
+  fireEvent.click(control)
+  await waitFor(() => expect(setLaunchAtLogin).toHaveBeenCalledWith({ enabled: false }))
+  expect((await screen.findByRole("alert")).textContent).toContain("Unable to save settings.")
+  expect((control as HTMLInputElement).checked).toBe(true)
+})
+
 test("keyboard shortcuts work only in the focused dashboard", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
   const refreshPanel = vi.fn().mockResolvedValue({ balance: {}, sessions: { sessions: [] } })

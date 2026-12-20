@@ -17,6 +17,7 @@ import {
   type DesktopRPC,
   type HistoryResponse,
   type HistorySample,
+  type LaunchAtLoginState,
   type Session,
   type SessionHistory,
   type SessionResult,
@@ -313,6 +314,11 @@ export function Dashboard({
   const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(DEFAULT_REFRESH_INTERVAL)
   const [appInfo, setAppInfo] = useState({ version: APP_VERSION, projectUrl: PROJECT_URL })
   const [refreshIntervalError, setRefreshIntervalError] = useState(false)
+  const [launchAtLogin, setLaunchAtLogin] = useState<LaunchAtLoginState>({
+    enabled: false,
+    supported: true,
+  })
+  const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
   const generation = useRef(0)
   const authOperation = useRef(0)
   useEffect(() => {
@@ -329,6 +335,13 @@ export function Dashboard({
         .appInfo()
         .then((value) => {
           if (active && value) setAppInfo(value)
+        })
+        .catch(() => {})
+    if (typeof rpc.request.launchAtLogin === "function")
+      void rpc.request
+        .launchAtLogin()
+        .then((value) => {
+          if (active) setLaunchAtLogin(value)
         })
         .catch(() => {})
     return () => {
@@ -572,6 +585,26 @@ export function Dashboard({
     } catch {
       setRefreshInterval(previous)
       setRefreshIntervalError(true)
+    }
+  }
+
+  async function changeLaunchAtLogin(enabled: boolean) {
+    if (typeof rpc.request.setLaunchAtLogin !== "function") return
+    const previous = launchAtLogin
+    setLaunchAtLoginBusy(true)
+    const optimistic = { ...previous, enabled }
+    delete optimistic.error
+    setLaunchAtLogin(optimistic)
+    try {
+      setLaunchAtLogin(await rpc.request.setLaunchAtLogin({ enabled }))
+    } catch {
+      let actual = previous
+      try {
+        actual = await rpc.request.launchAtLogin()
+      } catch {}
+      setLaunchAtLogin({ ...actual, error: "Unable to save settings." })
+    } finally {
+      setLaunchAtLoginBusy(false)
     }
   }
 
@@ -869,6 +902,20 @@ export function Dashboard({
                       </select>
                     </label>
                     {refreshIntervalError && <p role="alert">{t("unableToSaveSettings")}</p>}
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={t("launchAtLogin")}
+                        checked={launchAtLogin.enabled}
+                        disabled={!launchAtLogin.supported || launchAtLoginBusy}
+                        onChange={(event) => void changeLaunchAtLogin(event.target.checked)}
+                      />
+                      <span>{t("launchAtLogin")}</span>
+                    </label>
+                    <p className="text-sm">{t("launchAtLoginSettings")}</p>
+                    {(launchAtLogin.error || !launchAtLogin.supported) && (
+                      <p role="alert">{t("unableToSaveSettings")}</p>
+                    )}
                     <label>
                       {t("language")}{" "}
                       <select

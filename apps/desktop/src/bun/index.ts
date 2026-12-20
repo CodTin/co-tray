@@ -27,6 +27,7 @@ import {
   saveVerifiedIdentity,
   deleteVerifiedIdentity,
 } from "./keychain"
+import { createLaunchAtLogin } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings } from "./settings"
@@ -46,6 +47,7 @@ const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const settingsFile = join(configDir, "settings.json")
 const deviceSettings = loadDeviceSettings(settingsFile)
+const launchAtLogin = createLaunchAtLogin({ executablePath: process.execPath })
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -254,6 +256,8 @@ const makeRPC = () =>
       requests: {
         platform: () => process.platform,
         appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
+        launchAtLogin: () => launchAtLogin.getState(),
+        setLaunchAtLogin: ({ enabled }) => launchAtLogin.setEnabled(enabled),
         refreshInterval: () => refresh.refreshInterval,
         setRefreshInterval: ({ milliseconds }) => {
           const interval = normalizeRefreshInterval(milliseconds)

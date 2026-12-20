@@ -162,3 +162,16 @@ test("sign-out notification clears visible account data", async () => {
   expect(view.result.current.sessions.list).toBeNull()
   expect(view.result.current.identity).toBeNull()
 })
+
+test("an authentication failure clears the visible account identity", async () => {
+  const view = setup(async () => ({
+    balance: { balance: 8 },
+    sessions: { sessions: [] },
+  }))
+  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+
+  act(() => view.push({ balance: { error: "Sign in required." } }))
+
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.identity).toBeNull()
+})

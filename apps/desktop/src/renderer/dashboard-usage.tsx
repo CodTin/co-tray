@@ -1,0 +1,184 @@
+import type { Electroview } from "electrobun/view"
+import { useEffect, useMemo, useState } from "react"
+
+import type { ErrorCode } from "../errors"
+import { type DesktopRPC, type HistoryResponse } from "../rpc"
+import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { navigationIntentKey, type DashboardNavigationIntent } from "./dashboard-pages"
+import { hasHistoryRecords, normalizeHistoryResponse } from "./history-data"
+import { historyQueryRange, isDateRangeSelection, type DateRangeSelection } from "./history-range"
+import { UsageBalanceChange } from "./usage-balance-change"
+import { UsageCharts } from "./usage-history"
+
+type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+
+type LoadedUsage = {
+  key: string
+  result: HistoryResponse
+}
+
+export type UsagePageProps = {
+  rpc: RPC
+  active: boolean
+  signedIn: boolean
+  accountGeneration: number
+  refreshKey: number
+  zh: boolean
+  navigationIntent: DashboardNavigationIntent | null
+  displayError: (message?: string, code?: ErrorCode, status?: number) => string
+}
+
+export function UsagePage({
+  rpc,
+  active,
+  signedIn,
+  accountGeneration,
+  refreshKey,
+  zh,
+  navigationIntent,
+  displayError,
+}: UsagePageProps) {
+  const t = (key: TranslationKey) => translateDashboard(key, zh)
+  const [dateRange, setDateRange] = useState<DateRangeSelection>("7")
+  const [startDate, setStartDate] = useState("")
+  const [endDate, setEndDate] = useState("")
+  const [retry, setRetry] = useState(0)
+  const [loaded, setLoaded] = useState<LoadedUsage | null>(null)
+  const history = rpc.request.history
+  const queryRange = useMemo(
+    () => historyQueryRange(dateRange, startDate, endDate),
+    [dateRange, startDate, endDate],
+  )
+  const customRangeInvalid =
+    dateRange === "custom" &&
+    Boolean(startDate && endDate) &&
+    historyQueryRange("custom", startDate, endDate) === null
+  const customRangePending = dateRange === "custom" && (!startDate || !endDate)
+  const rangeKey =
+    queryRange === undefined
+      ? "all"
+      : queryRange === null
+        ? "invalid"
+        : `${queryRange.start ?? ""}:${queryRange.end ?? ""}`
+  const requestKey =
+    signedIn && typeof history === "function" && queryRange !== null
+      ? `${accountGeneration}:${refreshKey}:${retry}:${dateRange}:${startDate}:${endDate}:${rangeKey}`
+      : null
+
+  useEffect(() => {
+    if (!active || !requestKey || typeof history !== "function" || queryRange === null) return
+    let current = true
+    void history(queryRange).then(
+      (result) => {
+        if (current) setLoaded({ key: requestKey, result: normalizeHistoryResponse(result) })
+      },
+      () => {
+        if (current)
+          setLoaded({
+            key: requestKey,
+            result: { balances: [], samples: [], sessions: [], errorCode: "historyFailed" },
+          })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [active, history, queryRange, requestKey])
+
+  const result = requestKey && loaded?.key === requestKey ? loaded.result : null
+  const state =
+    result === null
+      ? "loading"
+      : result.errorCode
+        ? "error"
+        : hasHistoryRecords(result)
+          ? "ready"
+          : "empty"
+
+  useEffect(() => {
+    if (!active || !navigationIntent || navigationIntent.page !== "Usage") return
+    const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
+    if (!target) return
+    target.scrollIntoView?.({ block: "start" })
+    target.focus({ preventScroll: true })
+  }, [active, navigationIntent, result, state])
+
+  const controls = (
+    <div>
+      <label>
+        {t("dateRange")}{" "}
+        <select
+          value={dateRange}
+          onChange={(event) => {
+            if (isDateRangeSelection(event.target.value)) setDateRange(event.target.value)
+          }}
+        >
+          <option value="1">{t("last24Hours")}</option>
+          <option value="7">{t("last7Days")}</option>
+          <option value="30">{t("last30Days")}</option>
+          <option value="all">{t("allHistory")}</option>
+          <option value="custom">{t("custom")}</option>
+        </select>
+      </label>
+      {dateRange === "custom" && (
+        <>
+          <label>
+            {t("startDate")}{" "}
+            <input
+              type="date"
+              value={startDate}
+              onChange={(event) => setStartDate(event.target.value)}
+            />
+          </label>
+          <label>
+            {t("endDate")}{" "}
+            <input
+              type="date"
+              value={endDate}
+              onChange={(event) => setEndDate(event.target.value)}
+            />
+          </label>
+          {customRangeInvalid && <span role="alert">{t("startDateMustBeBeforeEndDate")}</span>}
+        </>
+      )}
+    </div>
+  )
+
+  let content: React.ReactNode
+  if (!signedIn) content = <p>{t("comingSoon")}</p>
+  else if (customRangePending) content = <output>{t("customDatesRequired")}</output>
+  else if (customRangeInvalid) content = <output>{t("startDateMustBeBeforeEndDate")}</output>
+  else if (state === "loading") content = <output>{t("loadingHistory")}</output>
+  else if (state === "empty") content = <p>{t("noHistoryForThisDateRangeYet")}</p>
+  else if (state === "error")
+    content = (
+      <p>
+        {displayError(undefined, result?.errorCode) || t("unableToLoadHistory")}{" "}
+        <button onClick={() => setRetry((value) => value + 1)}>{t("retry")}</button>
+      </p>
+    )
+  else if (state === "ready" && result)
+    content = (
+      <>
+        <UsageCharts
+          key={`${refreshKey}:${retry}:${dateRange}:${startDate}:${endDate}`}
+          result={result}
+          zh={zh}
+        />
+        <UsageBalanceChange result={result} zh={zh} />
+      </>
+    )
+  else content = <p>{t("noHistoryForThisDateRangeYet")}</p>
+
+  return (
+    <div
+      data-dashboard-usage
+      data-dashboard-navigation={
+        navigationIntent ? navigationIntentKey(navigationIntent) : undefined
+      }
+    >
+      {controls}
+      {content}
+    </div>
+  )
+}

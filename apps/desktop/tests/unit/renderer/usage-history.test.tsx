@@ -58,6 +58,7 @@ test("Usage renders balance and rate charts from real samples", async () => {
 
   expect(await screen.findByRole("img", { name: "Balance history" })).toBeTruthy()
   expect(screen.getByRole("img", { name: "CU rate history" })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Balance history. Drag to zoom" })).toBeTruthy()
   const titles = Array.from(document.querySelectorAll("svg title")).map(
     (title) => title.textContent,
   )

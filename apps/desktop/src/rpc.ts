@@ -8,6 +8,17 @@ export type Session = {
   estimated?: boolean
 }
 
+export type AccountIdentity = {
+  id: string
+  email: string
+  picture?: string
+}
+
+export type SubscriptionTier =
+  | "SUBSCRIPTION_TIER_FREE"
+  | "SUBSCRIPTION_TIER_PRO"
+  | "SUBSCRIPTION_TIER_PRO_PLUS"
+
 export type BalanceStatus = {
   errorCode?: ErrorCode
   balanceErrorCode?: ErrorCode
@@ -27,7 +38,7 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
-type SessionResult =
+export type SessionResult =
   | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
   | { error: string; errorCode?: ErrorCode }
 
@@ -36,7 +47,8 @@ export type DesktopRPC = {
     requests: {
       oauthClientId: { params: undefined; response: string }
       oauthConfigured: { params: undefined; response: boolean }
-      oauthIdentity: { params: undefined; response: { id: string; email: string } | null }
+      oauthIdentity: { params: undefined; response: AccountIdentity | null }
+      oauthSubscription: { params: undefined; response: SubscriptionTier | null }
       history: {
         params: { start?: string; end?: string } | undefined
         response: {

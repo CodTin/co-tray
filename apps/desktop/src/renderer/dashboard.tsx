@@ -2,12 +2,25 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type { BalanceStatus, DesktopRPC } from "../rpc"
+import type { AccountIdentity, BalanceStatus, DesktopRPC, Session, SessionResult } from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
-import { pages, type Page } from "./dashboard-pages"
+import {
+  navigationIntentKey,
+  overviewNavigation,
+  pages,
+  type DashboardNavigationIntent,
+  type Page,
+} from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
+import { Sessions } from "./sessions"
+import {
+  parseSubscriptionTier,
+  subscriptionTierLabels,
+  type SubscriptionTier,
+} from "./subscription-tier"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
 const pageKey: Record<Page, TranslationKey> = {
   Overview: "overview",
   Usage: "usage",
@@ -26,6 +39,14 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+type HistoryResponse = Awaited<ReturnType<RPC["request"]["history"]>>
+type TrendSample = { collected_at: string; balance: number | null; balance_valid: number }
+type SessionState = {
+  rows: Session[] | null
+  updatedAt: number | null
+  error?: string
+  errorCode?: ErrorCode
+}
 
 function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
   if (
@@ -70,13 +91,127 @@ function authState(value: BalanceStatus) {
   return undefined
 }
 
+function balanceSampleIsValid(sample: TrendSample) {
+  return (
+    sample.balance_valid === 1 &&
+    typeof sample.balance === "number" &&
+    Number.isFinite(sample.balance) &&
+    Number.isFinite(Date.parse(sample.collected_at))
+  )
+}
+
+function BalanceTrend({
+  result,
+  state,
+  zh,
+  onRetry,
+}: {
+  result: HistoryResponse | null
+  state: "loading" | "empty" | "ready" | "error"
+  zh: boolean
+  onRetry: () => void
+}) {
+  const text = (key: TranslationKey) => translateDashboard(key, zh)
+  if (state === "loading") return <output>{text("loadingBalanceTrend")}</output>
+  if (state === "error")
+    return (
+      <p>
+        {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
+      </p>
+    )
+  if (!result || (result.samples.length === 0 && result.balances.length === 0))
+    return <p>{text("noBalanceHistory")}</p>
+
+  const samples: TrendSample[] = result.samples.length
+    ? result.samples.map(({ collected_at, balance, balance_valid }) => ({
+        collected_at,
+        balance,
+        balance_valid,
+      }))
+    : result.balances.map((sample) => ({ ...sample, balance_valid: 1 }))
+  const valid = samples.filter(balanceSampleIsValid)
+  if (!valid.length) return <p>{text("noValidBalanceSamples")}</p>
+
+  const values = valid.map((sample) => sample.balance as number)
+  const minimum = Math.min(...values)
+  const maximum = Math.max(...values)
+  const width = 640
+  const height = 180
+  type TrendPoint = { x: number; y: number; sample: TrendSample; gapBefore: boolean }
+  const points = samples.map((sample, index) => {
+    const timestamp = Date.parse(sample.collected_at)
+    const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
+    const gapBefore =
+      previousTimestamp !== undefined && timestamp - previousTimestamp > 2 * 60 * 1000
+    if (!balanceSampleIsValid(sample)) return null
+    const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
+    const y = height - 20 - ((sample.balance! - minimum) / (maximum - minimum || 1)) * (height - 40)
+    return { x, y, sample, gapBefore }
+  })
+  const segments: TrendPoint[][] = []
+  let segment: TrendPoint[] = []
+  points.forEach((point) => {
+    if (point && !point.gapBefore) segment.push(point)
+    else if (point) {
+      if (segment.length) segments.push(segment)
+      segment = [point]
+    } else if (segment.length) {
+      segments.push(segment)
+      segment = []
+    }
+  })
+  if (segment.length) segments.push(segment)
+  const hasGap =
+    samples.some((sample) => !balanceSampleIsValid(sample)) ||
+    points.some((point) => point?.gapBefore)
+  const formatValue = (value: number) => `${value.toFixed(2)} CU`
+  return (
+    <figure className="mt-6 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
+      <figcaption className="font-semibold">{text("balanceTrend")}</figcaption>
+      <svg
+        role="img"
+        aria-label={text("balanceTrend")}
+        viewBox={`0 0 ${width} ${height}`}
+        className="mt-3 h-44 w-full"
+        preserveAspectRatio="none"
+      >
+        {segments.map((items, index) => (
+          <path
+            key={index}
+            aria-label={`${text("balanceTrend")} ${index + 1}`}
+            d={items
+              .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {points.map(
+          (point, index) =>
+            point && (
+              <circle key={index} cx={point.x} cy={point.y} r="4" fill="currentColor">
+                <title>
+                  {formatValue(point.sample.balance as number)} ·{" "}
+                  {new Date(point.sample.collected_at).toLocaleString(zh ? "zh-CN" : "en")}
+                </title>
+              </circle>
+            ),
+        )}
+      </svg>
+      {hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
+    </figure>
+  )
+}
+
 export function Dashboard({
   rpc,
   subscribe,
   pageContent,
 }: {
   rpc: RPC
-  pageContent?: Partial<Record<Page, ReactNode>>
+  pageContent?: Partial<Record<Page, DashboardPageContent>>
   subscribe: (update: (value: Update) => void, reset: () => void) => () => void
 }) {
   const [language, setLanguage] = useState<Language>(() => {
@@ -100,12 +235,15 @@ export function Dashboard({
       : (message ?? "")
   }
   const [page, setPage] = useState<Page>("Overview")
+  const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
   const [dateRange, setDateRange] = useState("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
+  const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
+  const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -129,22 +267,61 @@ export function Dashboard({
     void rpc.request.setSidebarCollapsed({ collapsed: next }).catch(() => {})
   }
   const [balance, setBalance] = useState<BalanceStatus | null>(null)
+  const [sessionState, setSessionState] = useState<SessionState>({
+    rows: null,
+    updatedAt: null,
+  })
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
+  const [identity, setIdentity] = useState<AccountIdentity | null>(null)
+  const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
+  const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
   const generation = useRef(0)
   function resetAccount() {
     generation.current++
     setBalance(null)
+    setSessionState({ rows: null, updatedAt: null })
+    setIdentity(null)
+    setSubscription(null)
+    setSubscriptionLoaded(false)
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
     setPage("Overview")
+    setNavigationIntent(null)
     setDateRange("7")
     setStartDate("")
     setEndDate("")
     setSignInError(null)
+    setTrend(null)
+    setTrendState("loading")
+  }
+  function navigate(intent: DashboardNavigationIntent) {
+    setNavigationIntent(intent)
+    setPage(intent.page)
+  }
+  function selectPage(next: Page) {
+    setNavigationIntent(null)
+    setPage(next)
+  }
+  function applySessions(next: SessionResult) {
+    setSessionState((previous) => {
+      if ("sessions" in next && Array.isArray(next.sessions)) {
+        return {
+          rows: next.sessions,
+          updatedAt: next.updatedAt ?? Date.now(),
+          ...(next.error ? { error: next.error } : {}),
+          ...(next.errorCode ? { errorCode: next.errorCode } : {}),
+        }
+      }
+      return {
+        ...previous,
+        ...(next.error ? { error: next.error } : {}),
+        ...(next.errorCode ? { errorCode: next.errorCode } : {}),
+      }
+    })
   }
   useEffect(() => {
     let active = true
@@ -152,13 +329,15 @@ export function Dashboard({
     const unsubscribe = subscribe(
       (value) => {
         if (value.refreshing !== undefined) setRefreshing(value.refreshing)
-        if (!value.balance) return
-        if (authState(value.balance) === "signedOut") {
-          resetAccount()
-          return
+        if (value.balance) {
+          if (authState(value.balance) === "signedOut") {
+            resetAccount()
+            return
+          }
+          setBalance((previous) => preserveCached(previous, value.balance!))
+          setSignedIn(true)
         }
-        setBalance((previous) => preserveCached(previous, value.balance!))
-        setSignedIn(true)
+        if (value.sessions) applySessions(value.sessions)
       },
       () => {
         resetAccount()
@@ -173,7 +352,10 @@ export function Dashboard({
         const result = await rpc.request.refreshPanel({ manual: false })
         if (active && current === generation.current) {
           if (authState(result.balance) === "signedOut") resetAccount()
-          else setBalance((previous) => preserveCached(previous, result.balance))
+          else {
+            setBalance((previous) => preserveCached(previous, result.balance))
+            applySessions(result.sessions)
+          }
         }
       })
       .catch(() => {
@@ -187,7 +369,40 @@ export function Dashboard({
   }, [rpc, subscribe])
 
   useEffect(() => {
+    if (signedIn !== true) return
+    let active = true
+    const current = generation.current
+    const identityRequest = rpc.request.oauthIdentity?.()
+    if (identityRequest !== undefined) {
+      void identityRequest.then(
+        (value) => {
+          if (active && current === generation.current) setIdentity(value)
+        },
+        () => {},
+      )
+    }
+    const subscriptionRequest = rpc.request.oauthSubscription?.()
+    if (subscriptionRequest !== undefined) {
+      void subscriptionRequest
+        .then(
+          (value) => {
+            if (active && current === generation.current)
+              setSubscription(parseSubscriptionTier(value))
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (active && current === generation.current) setSubscriptionLoaded(true)
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [signedIn, rpc])
+
+  useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
+    if (typeof rpc.request.history !== "function") return
     if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
     let active = true
     setHistoryState("loading")
@@ -203,7 +418,8 @@ export function Dashboard({
     void rpc.request
       .history(range)
       .then((result) => {
-        if (active) setHistoryState(result.samples.length ? "ready" : "empty")
+        if (active)
+          setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
       })
       .catch(() => {
         if (active) setHistoryState("error")
@@ -212,6 +428,31 @@ export function Dashboard({
       active = false
     }
   }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  useEffect(() => {
+    if (page !== "Overview" || !signedIn || pageContent?.Overview) return
+    if (typeof rpc.request.history !== "function") return
+    let active = true
+    const timer = setTimeout(() => {
+      if (!active) return
+      setTrendState("loading")
+      const start = new Date(Date.now() - 7 * 86400000).toISOString()
+      void rpc.request
+        .history({ start })
+        .then((result) => {
+          if (!active) return
+          setTrend(result)
+          setTrendState(result.samples.length || result.balances.length ? "ready" : "empty")
+        })
+        .catch(() => {
+          if (active) setTrendState("error")
+        })
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [page, signedIn, historyRetry, rpc, pageContent])
 
   async function refresh() {
     const current = generation.current
@@ -224,6 +465,7 @@ export function Dashboard({
       }
       if (current === generation.current) {
         setBalance((previous) => preserveCached(previous, result.balance))
+        applySessions(result.sessions)
         setHistoryRetry((value) => value + 1)
       }
     } catch {
@@ -234,6 +476,8 @@ export function Dashboard({
             errorCode: "refreshFailed",
           }),
         )
+      if (current === generation.current)
+        setSessionState((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
     } finally {
       if (current === generation.current) setRefreshing(false)
     }
@@ -257,7 +501,7 @@ export function Dashboard({
   }
 
   useDashboardShortcuts({
-    setPage,
+    setPage: selectPage,
     refresh,
     refreshing,
     closeDashboard: () => rpc.request.closeDashboard(),
@@ -271,15 +515,30 @@ export function Dashboard({
     error?: string,
     code?: ErrorCode,
     status?: number,
+    intent?: DashboardNavigationIntent,
   ) => (
     <div className="min-w-0 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
-      <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
-      <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
-      {updatedAt && (
-        <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
-          {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
-        </small>
-      )}
+      <button
+        type="button"
+        data-dashboard-navigation={intent ? navigationIntentKey(intent) : undefined}
+        onClick={intent ? () => navigate(intent) : undefined}
+        className={
+          intent
+            ? "block w-full cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+            : "block w-full bg-transparent p-0 text-left text-inherit"
+        }
+      >
+        <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
+        <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
+        {updatedAt && (
+          <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
+            {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
+          </small>
+        )}
+        {value === "—" && !error && !code && (
+          <small className="mt-1 block">{t("unavailable")}</small>
+        )}
+      </button>
       {(error || code) && (
         <div className="mt-1 text-sm">
           <span>
@@ -296,6 +555,42 @@ export function Dashboard({
       )}
     </div>
   )
+  const subscriptionText = !subscriptionLoaded
+    ? "…"
+    : subscription === null
+      ? t("unknown")
+      : subscriptionTierLabels[subscription]
+  const accountSummary = (compact: boolean) => (
+    <div className="flex min-w-0 items-center gap-2" data-account-summary>
+      {identity?.picture ? (
+        <img
+          src={identity.picture}
+          alt={identity.email + " avatar"}
+          className="size-8 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1518291a] dark:bg-[#ffffff1a]"
+        >
+          ◯
+        </span>
+      )}
+      {!compact && (
+        <div className="min-w-0">
+          <strong className="block truncate font-medium">{identity?.email ?? t("account")}</strong>
+          <span className="block text-xs text-[#62646d] dark:text-[#b3b5bf]">
+            {t("subscription")}: <strong className="font-medium">{subscriptionText}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  )
+  const intentForPage = (item: Page) => (navigationIntent?.page === item ? navigationIntent : null)
+  const providedContentForPage = (item: Page) => {
+    const content = pageContent?.[item]
+    return typeof content === "function" ? content(intentForPage(item)) : content
+  }
   return (
     <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
       <aside
@@ -318,7 +613,8 @@ export function Dashboard({
               aria-label={t(pageKey[item])}
               title={t(pageKey[item])}
               aria-current={page === item ? "page" : undefined}
-              onClick={() => setPage(item)}
+              data-dashboard-page-link={item.toLowerCase()}
+              onClick={() => selectPage(item)}
               className="rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
             >
               <span aria-hidden="true">{icons[item]}</span>
@@ -331,7 +627,8 @@ export function Dashboard({
             aria-label={t("settings")}
             title={t("settings")}
             aria-current={page === "Settings" ? "page" : undefined}
-            onClick={() => setPage("Settings")}
+            data-dashboard-page-link="settings"
+            onClick={() => selectPage("Settings")}
             className="w-full rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
           >
             <span aria-hidden="true">{icons.Settings}</span>
@@ -341,8 +638,7 @@ export function Dashboard({
             aria-label={t("account")}
             className="mt-2 border-t border-[#1518291a] p-2 dark:border-[#ffffff1a]"
           >
-            <span aria-hidden="true">◯</span>
-            {!collapsed && <span className="ml-3">{t("account")}</span>}
+            {accountSummary(collapsed)}
           </div>
         </div>
       </aside>
@@ -351,6 +647,8 @@ export function Dashboard({
           <section
             key={item}
             hidden={page !== item}
+            data-dashboard-page={item.toLowerCase()}
+            data-dashboard-intent={intentForPage(item)?.intent}
             aria-label={zh ? `${t(pageKey[item])}页面` : `${item} page`}
             className="h-full overflow-auto p-8"
           >
@@ -434,7 +732,7 @@ export function Dashboard({
               </label>
             )}
             {item !== "Overview"
-              ? (pageContent?.[item] ??
+              ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
                   historyState === "loading" ? (
                     <output>{t("loadingHistory")}</output>
@@ -453,7 +751,7 @@ export function Dashboard({
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))
-              : (pageContent?.Overview ??
+              : (providedContentForPage(item) ??
                 (signedIn === false ? (
                   <p>{t("signInToViewAccountMetrics")}</p>
                 ) : balance === null ? (
@@ -467,6 +765,12 @@ export function Dashboard({
                   </output>
                 ) : (
                   <>
+                    <div
+                      aria-label={t("accountSummary")}
+                      className="mb-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                    >
+                      {accountSummary(false)}
+                    </div>
                     <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
                       {metric(
                         t("balance"),
@@ -475,6 +779,7 @@ export function Dashboard({
                         balance?.balanceError,
                         balance?.balanceErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.balance,
                       )}
                       {metric(
                         t("cuRate"),
@@ -483,6 +788,7 @@ export function Dashboard({
                         balance?.rateError,
                         balance?.rateErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.rate,
                       )}
                       {metric(
                         t("active"),
@@ -493,8 +799,61 @@ export function Dashboard({
                         balance?.assignmentsError,
                         balance?.assignmentsErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.active,
                       )}
                     </div>
+                    {typeof rpc.request.history === "function" && (
+                      <BalanceTrend
+                        result={trend}
+                        state={trendState}
+                        zh={zh}
+                        onRetry={() => setHistoryRetry((value) => value + 1)}
+                      />
+                    )}
+                    <section
+                      className="mt-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                      aria-label={t("activeSessions")}
+                    >
+                      <header className="mb-2 flex items-center gap-3">
+                        <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                        <button
+                          type="button"
+                          data-dashboard-navigation={navigationIntentKey(
+                            overviewNavigation.viewAll,
+                          )}
+                          onClick={() => navigate(overviewNavigation.viewAll)}
+                        >
+                          {t("viewAll")}
+                        </button>
+                        {sessionState.updatedAt !== null && (
+                          <time
+                            className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
+                            title={new Date(sessionState.updatedAt).toLocaleString()}
+                          >
+                            {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
+                            {new Date(sessionState.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
+                          </time>
+                        )}
+                      </header>
+                      {sessionState.error && (
+                        <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                          {t("stale")}: {displayError(sessionState.error, sessionState.errorCode)}
+                        </p>
+                      )}
+                      {sessionState.rows === null ? (
+                        sessionState.error ? null : (
+                          <output>{t("loadingSessions")}</output>
+                        )
+                      ) : sessionState.rows.length === 0 ? (
+                        <p>{t("noActiveSessions")}</p>
+                      ) : (
+                        <Sessions
+                          rows={sessionState.rows}
+                          updatedAt={sessionState.updatedAt}
+                          frozenAt={sessionState.error ? sessionState.updatedAt : null}
+                        />
+                      )}
+                    </section>
                     {(balance?.error || balance?.errorCode) && (
                       <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
                         {displayError(balance.error, balance.errorCode, balance.httpStatus)}

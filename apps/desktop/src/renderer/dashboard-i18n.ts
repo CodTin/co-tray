@@ -1,9 +1,13 @@
 const translations = {
   account: ["Account", "账号"],
+  accountSummary: ["Account summary", "账号概览"],
   active: ["Active", "活跃分配"],
+  activeSessions: ["Active sessions", "活跃会话"],
   alerts: ["Alerts", "提醒"],
   allHistory: ["All history", "全部历史"],
   balance: ["Balance", "余额"],
+  balanceTrend: ["Balance trend", "余额趋势"],
+  collectionGap: ["Collection gap", "采集空档"],
   collapseSidebar: ["Collapse sidebar", "折叠侧边栏"],
   comingSoon: ["Coming soon.", "即将推出。"],
   cuRate: ["CU rate", "CU 费率"],
@@ -19,6 +23,14 @@ const translations = {
   lastUpdated: ["Last updated", "上次更新"],
   loadingDashboard: ["Loading dashboard", "正在加载仪表盘"],
   loadingHistory: ["Loading history…", "正在加载历史记录…"],
+  loadingBalanceTrend: ["Loading balance trend…", "正在加载余额趋势…"],
+  noBalanceHistory: ["No balance history yet.", "尚无余额历史记录。"],
+  noValidBalanceSamples: [
+    "No valid balance samples. Collection gap.",
+    "没有有效余额采样，存在采集空档。",
+  ],
+  loadingSessions: ["Loading sessions…", "正在加载会话…"],
+  noActiveSessions: ["No active sessions", "暂无活跃会话"],
   noHistoryForThisDateRangeYet: ["No history for this date range yet.", "此日期范围暂无历史记录。"],
   notYetUpdated: ["Not yet updated", "尚未更新"],
   overview: ["Overview", "总览"],
@@ -38,10 +50,13 @@ const translations = {
     "开始日期必须早于结束日期。",
   ],
   system: ["System", "系统语言"],
+  subscription: ["Subscription", "订阅"],
+  unknown: ["Unknown", "未知"],
   unableToLoadHistory: ["Unable to load history.", "无法加载历史记录。"],
   unavailable: ["Unavailable", "不可用"],
   updated: ["Updated", "更新于"],
   usage: ["Usage", "用量"],
+  viewAll: ["View all", "查看全部"],
 } as const
 export type TranslationKey = keyof typeof translations
 export type Language = "system" | "zh-CN" | "en"

@@ -1,10 +1,155 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { Dashboard } from "../../../src/renderer/dashboard"
+import { usePanelState } from "../../../src/renderer/panel-state"
 import type { DesktopRPC } from "../../../src/rpc"
 
 afterEach(cleanup)
+
+test("dashboard shows account avatar, email, and subscription in sidebar and overview", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({
+        id: "user",
+        email: "user@example.com",
+        picture: "https://example.com/avatar.png",
+      }),
+      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_PRO_PLUS"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Pro+")).toHaveLength(2)
+  expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
+})
+
+test("dashboard keeps legacy subscription aliases compatible at the display boundary", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockResolvedValue("PRO_PLUS"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Pro+")).toHaveLength(2)
+})
+
+test("dashboard leaves an unknown subscription tier unresolved", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_ENTERPRISE"),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(screen.queryByText("Free")).toBeNull()
+  expect(screen.queryByText("Pro")).toBeNull()
+  expect(screen.queryByText("Pro+")).toBeNull()
+})
+
+test("subscription failure keeps account identity and does not default the tier", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
+      oauthSubscription: vi.fn().mockRejectedValue(new Error("offline")),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
+  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(screen.queryByText("Free")).toBeNull()
+})
+
+test("account reset clears account profile and ignores late profile responses", async () => {
+  let reset: (() => void) | undefined
+  let finishIdentity!: (value: { id: string; email: string }) => void
+  let finishSubscription!: (value: "SUBSCRIPTION_TIER_FREE") => void
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+      oauthSignedIn: vi.fn().mockResolvedValue(true),
+      oauthIdentity: vi.fn().mockImplementation(
+        () =>
+          new Promise<{ id: string; email: string }>((resolve) => {
+            finishIdentity = resolve
+          }),
+      ),
+      oauthSubscription: vi.fn().mockImplementation(
+        () =>
+          new Promise<"SUBSCRIPTION_TIER_FREE">((resolve) => {
+            finishSubscription = resolve
+          }),
+      ),
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: { balance: 1 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => reset?.())
+  expect(screen.queryByText("Free")).toBeNull()
+  await act(async () => {
+    finishIdentity({ id: "old", email: "old@example.com" })
+    finishSubscription("SUBSCRIPTION_TIER_FREE")
+  })
+  expect(screen.queryByText("old@example.com")).toBeNull()
+  expect(screen.queryByText("Free")).toBeNull()
+})
 
 test("dashboard shows shared metrics and clears the previous account on switch and sign out", async () => {
   type Update = DesktopRPC["webview"]["messages"]["refreshed"]
@@ -41,13 +186,116 @@ test("dashboard shows shared metrics and clears the previous account on switch a
   await screen.findByText("0.00 CU")
   expect(screen.getByText("1.50 CU/h")).toBeTruthy()
   expect(screen.getByText("2")).toBeTruthy()
-  expect(screen.getAllByText(/Last updated/)).toHaveLength(3)
+  expect(screen.getAllByText(/Last updated/)).toHaveLength(4)
   act(() => reset?.())
   expect(screen.queryByText("0.00 CU")).toBeNull()
   act(() => push?.({ balance: { balance: 9 } }))
   expect(screen.getByText("9.00 CU")).toBeTruthy()
   act(() => reset?.())
   expect(screen.queryByText("9.00 CU")).toBeNull()
+})
+
+test("Overview shows active session summaries with independent allocation count", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 4, updatedAt: "2026-01-01T12:00:00Z" },
+        sessions: {
+          sessions: [
+            {
+              name: "Notebook",
+              endpoint: "session-one",
+              hardware: "NVIDIA A100-SXM4-80GB",
+            },
+          ],
+          updatedAt: Date.parse("2026-01-01T12:01:00Z"),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("Notebook")).toBeTruthy()
+  expect(screen.getByText("A100 80GB")).toBeTruthy()
+  expect(screen.getByText("Unknown")).toBeTruthy()
+  expect(screen.getByText("4")).toBeTruthy()
+  expect(screen.getByRole("region", { name: "Active sessions" })).toBeTruthy()
+})
+
+test("Overview shows an empty state when there are no active sessions", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 0 },
+        sessions: { sessions: [], updatedAt: Date.parse("2026-01-01T12:00:00Z") },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No active sessions")).toBeTruthy()
+})
+
+test("Overview retains sessions and their cached time after validation fails", async () => {
+  const cachedAt = Date.parse("2026-01-01T12:00:00Z")
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({
+          balance: { assignmentsCount: 1 },
+          sessions: {
+            sessions: [{ name: "Cached", endpoint: "session-one", hardware: "GPU" }],
+            updatedAt: cachedAt,
+          },
+        })
+        .mockResolvedValueOnce({
+          balance: { assignmentsCount: 1 },
+          sessions: { error: "Unable to verify Google identity." },
+        }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("Cached")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  expect(await screen.findByText(/Unable to verify Google identity\./)).toBeTruthy()
+  expect(screen.getByText("Cached")).toBeTruthy()
+  expect(screen.getAllByText(/Stale/).length).toBeGreaterThan(0)
+  expect(screen.getByTitle(new Date(cachedAt).toLocaleString())).toBeTruthy()
+})
+
+test("Overview clears active sessions on account reset", async () => {
+  let reset: (() => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 1 },
+        sessions: {
+          sessions: [{ name: "Old account", endpoint: "session-one", hardware: "GPU" }],
+          updatedAt: Date.parse("2026-01-01T12:00:00Z"),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  expect(await screen.findByText("Old account")).toBeTruthy()
+  act(() => reset?.())
+  expect(screen.queryByText("Old account")).toBeNull()
+  expect(screen.getByText("Sign in to view account metrics.")).toBeTruthy()
 })
 
 test("dashboard offers ordered navigation and remembers the sidebar size on reopening", async () => {
@@ -125,6 +373,85 @@ test("switching pages preserves each page state until an account reset, while a 
   view.unmount()
   render(<Dashboard rpc={rpc} subscribe={subscribe} pageContent={content} />)
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+})
+
+test("Overview entries expose stable navigation intents and reach provided destinations", async () => {
+  let reset: (() => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const content: Parameters<typeof Dashboard>[0]["pageContent"] = {
+    Usage: (intent) => <output data-testid="usage-intent">{intent?.intent ?? "none"}</output>,
+    Sessions: (intent) => <output data-testid="sessions-intent">{intent?.intent ?? "none"}</output>,
+  }
+  render(
+    <Dashboard
+      rpc={rpc}
+      pageContent={content}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("10.00 CU")
+
+  const clickFromOverview = (navigation: string, page: string, intent: string) => {
+    fireEvent.click(document.querySelector(`[data-dashboard-navigation="${navigation}"]`)!)
+    const destination = document.querySelector(`[data-dashboard-page="${page}"]`)
+    expect(destination?.hasAttribute("hidden")).toBe(false)
+    expect(destination?.getAttribute("data-dashboard-intent")).toBe(intent)
+    expect(screen.getByTestId(`${page}-intent`).textContent).toBe(intent)
+    fireEvent.click(document.querySelector('[data-dashboard-page-link="overview"]')!)
+  }
+
+  clickFromOverview("usage:balance", "usage", "balance")
+  clickFromOverview("usage:rate", "usage", "rate")
+  clickFromOverview("sessions:active", "sessions", "Active")
+  const sessionEntries = document.querySelectorAll('[data-dashboard-navigation="sessions:active"]')
+  expect(sessionEntries).toHaveLength(2)
+  fireEvent.click(sessionEntries[1]!)
+  expect(document.querySelector('[data-dashboard-page="sessions"]')?.hasAttribute("hidden")).toBe(
+    false,
+  )
+  fireEvent.click(document.querySelector('[data-dashboard-page-link="overview"]')!)
+
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="sessions:active"]')!)
+  act(() => reset?.())
+  expect(document.querySelector('[data-dashboard-page="overview"]')?.hasAttribute("hidden")).toBe(
+    false,
+  )
+  expect(
+    document
+      .querySelector('[data-dashboard-page="sessions"]')
+      ?.getAttribute("data-dashboard-intent"),
+  ).toBe(null)
+})
+
+test("Overview navigation remains safe when target page content is unavailable", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("10.00 CU")
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
+  const usage = document.querySelector('[data-dashboard-page="usage"]')
+  expect(usage?.hasAttribute("hidden")).toBe(false)
+  expect(usage?.getAttribute("data-dashboard-intent")).toBe("rate")
 })
 
 test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {
@@ -230,6 +557,168 @@ test("history pages offer a date filter and explain when history is empty", asyn
   await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
+})
+
+test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-01T00:00:00.000Z",
+        balance: 0,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-01-01T00:01:00.000Z",
+        balance: null,
+        rate: null,
+        balance_valid: 0,
+        rate_valid: 0,
+        balance_error: "Balance unavailable.",
+        rate_error: "CU rate unavailable.",
+      },
+      {
+        collected_at: "2026-01-01T00:02:00.000Z",
+        balance: 4.25,
+        rate: 1,
+        balance_valid: 1,
+        rate_valid: 1,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: {
+          balance: 0,
+          rate: 0,
+          assignmentsCount: 0,
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          rateUpdatedAt: "2026-01-01T00:02:00.000Z",
+          assignmentsUpdatedAt: "2026-01-01T00:02:00.000Z",
+        },
+        sessions: { sessions: [] },
+      }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("0.00 CU")).toBeTruthy()
+  expect(screen.getByText("CU rate")).toBeTruthy()
+  expect(screen.getByText("0.00 CU/h")).toBeTruthy()
+  expect(await screen.findByText("Balance trend")).toBeTruthy()
+  const titles = Array.from(screen.getByRole("img").querySelectorAll("title")).map(
+    (title) => title.textContent,
+  )
+  expect(titles.some((title) => title?.includes("0.00 CU"))).toBe(true)
+  expect(titles.some((title) => title?.includes("4.25 CU"))).toBe(true)
+  expect(screen.getByText("Collection gap")).toBeTruthy()
+  expect(screen.getByRole("img", { name: "Balance trend" })).toBeTruthy()
+  expect(history).toHaveBeenCalledWith({ start: expect.any(String) })
+})
+
+test("Overview distinguishes zero values from missing source metrics and keeps each update time", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: {
+          balance: 0,
+          assignmentsCount: 0,
+          updatedAt: "2026-01-01T12:00:00Z",
+          rateError: "Rate source offline",
+          assignmentsError: "Assignment source offline",
+          rateErrorCode: "rateUnavailable" as const,
+          assignmentsErrorCode: "assignmentsUnavailable" as const,
+          rateUpdatedAt: undefined,
+          assignmentsUpdatedAt: "2026-01-01T12:00:02Z",
+        },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("0.00 CU")).toBeTruthy()
+  expect(screen.getByText("0")).toBeTruthy()
+  expect(screen.getByText(/CU rate unavailable/)).toBeTruthy()
+  expect(screen.getByText(/Assignment count unavailable/)).toBeTruthy()
+  expect(screen.getAllByText("—")).toHaveLength(1)
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:00Z").toLocaleString())).toBeTruthy()
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:02Z").toLocaleString())).toBeTruthy()
+})
+
+test("menu bar and Overview consume the same RPC snapshot", async () => {
+  const snapshot = {
+    balance: {
+      balance: 0,
+      rate: 0,
+      assignmentsCount: 0,
+      updatedAt: "2026-01-01T12:00:00Z",
+      rateUpdatedAt: "2026-01-01T12:00:00Z",
+      assignmentsUpdatedAt: "2026-01-01T12:00:00Z",
+    },
+    sessions: { sessions: [] },
+  }
+  const refreshPanel = vi.fn().mockResolvedValue(snapshot)
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+      refreshPanel,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const panel = renderHook(() => usePanelState(rpc, () => {}))
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("0.00 CU")
+  await waitFor(() => expect(panel.result.current.balance).toBe(snapshot.balance))
+  expect(screen.getByText("0.00 CU/h")).toBeTruthy()
+  expect(screen.getByText("0")).toBeTruthy()
+  expect(refreshPanel).toHaveBeenCalled()
+})
+
+test("Overview explains when no balance history exists and when every sample is missing", async () => {
+  const history = vi
+    .fn()
+    .mockResolvedValueOnce({ balances: [], samples: [], sessions: [] })
+    .mockResolvedValueOnce({
+      balances: [],
+      samples: [
+        {
+          collected_at: "2026-01-01T00:00:00.000Z",
+          balance: null,
+          rate: null,
+          balance_valid: 0,
+          rate_valid: 0,
+          balance_error: "offline",
+          rate_error: "offline",
+        },
+      ],
+      sessions: [],
+    })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No balance history yet.")).toBeTruthy()
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No valid balance samples. Collection gap.")).toBeTruthy()
 })
 
 test("partial failures retain cached values and offer retry in the affected metric", async () => {

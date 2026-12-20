@@ -127,6 +127,34 @@ test("keeps the last successful balance and time through failures and recovers i
   expect(screen.getByText(/Last updated/).textContent).not.toBe(time)
 })
 
+test("menu bar renders zero metrics and source-specific exceptions from one snapshot", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValue({
+    balance: {
+      balance: 0,
+      rate: 0,
+      assignmentsCount: 0,
+      updatedAt: "2026-01-01T12:00:00Z",
+      rateUpdatedAt: "2026-01-01T12:00:01Z",
+      assignmentsUpdatedAt: "2026-01-01T12:00:02Z",
+      rateError: "Rate source offline",
+      assignmentsError: "Assignment source offline",
+    },
+    sessions: { sessions: [] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  expect(await screen.findByText("0.00 CU")).toBeTruthy()
+  expect(screen.getByText("0.00 CU/h")).toBeTruthy()
+  expect(screen.getByText("Active").parentElement?.textContent).toContain("0")
+  expect(screen.getByText(/Rate source offline/)).toBeTruthy()
+  expect(screen.getByText(/Assignment source offline/)).toBeTruthy()
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:00Z").toLocaleString())).toBeTruthy()
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:01Z").toLocaleString())).toBeTruthy()
+  expect(screen.getByTitle(new Date("2026-01-01T12:00:02Z").toLocaleString())).toBeTruthy()
+})
+
 test("successful sign in handles an empty RPC response", async () => {
   requests.signIn.mockClear().mockResolvedValueOnce(undefined)
   requests.refreshPanel

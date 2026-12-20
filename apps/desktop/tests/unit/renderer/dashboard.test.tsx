@@ -332,6 +332,85 @@ test("switching pages preserves each page state until an account reset, while a 
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
 })
 
+test("Overview entries expose stable navigation intents and reach provided destinations", async () => {
+  let reset: (() => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const content: Parameters<typeof Dashboard>[0]["pageContent"] = {
+    Usage: (intent) => <output data-testid="usage-intent">{intent?.intent ?? "none"}</output>,
+    Sessions: (intent) => <output data-testid="sessions-intent">{intent?.intent ?? "none"}</output>,
+  }
+  render(
+    <Dashboard
+      rpc={rpc}
+      pageContent={content}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("10.00 CU")
+
+  const clickFromOverview = (navigation: string, page: string, intent: string) => {
+    fireEvent.click(document.querySelector(`[data-dashboard-navigation="${navigation}"]`)!)
+    const destination = document.querySelector(`[data-dashboard-page="${page}"]`)
+    expect(destination?.hasAttribute("hidden")).toBe(false)
+    expect(destination?.getAttribute("data-dashboard-intent")).toBe(intent)
+    expect(screen.getByTestId(`${page}-intent`).textContent).toBe(intent)
+    fireEvent.click(document.querySelector('[data-dashboard-page-link="overview"]')!)
+  }
+
+  clickFromOverview("usage:balance", "usage", "balance")
+  clickFromOverview("usage:rate", "usage", "rate")
+  clickFromOverview("sessions:active", "sessions", "Active")
+  const sessionEntries = document.querySelectorAll('[data-dashboard-navigation="sessions:active"]')
+  expect(sessionEntries).toHaveLength(2)
+  fireEvent.click(sessionEntries[1]!)
+  expect(document.querySelector('[data-dashboard-page="sessions"]')?.hasAttribute("hidden")).toBe(
+    false,
+  )
+  fireEvent.click(document.querySelector('[data-dashboard-page-link="overview"]')!)
+
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="sessions:active"]')!)
+  act(() => reset?.())
+  expect(document.querySelector('[data-dashboard-page="overview"]')?.hasAttribute("hidden")).toBe(
+    false,
+  )
+  expect(
+    document
+      .querySelector('[data-dashboard-page="sessions"]')
+      ?.getAttribute("data-dashboard-intent"),
+  ).toBe(null)
+})
+
+test("Overview navigation remains safe when target page content is unavailable", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("10.00 CU")
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
+  const usage = document.querySelector('[data-dashboard-page="usage"]')
+  expect(usage?.hasAttribute("hidden")).toBe(false)
+  expect(usage?.getAttribute("data-dashboard-intent")).toBe("rate")
+})
+
 test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {
   let finish:
     | ((value: {

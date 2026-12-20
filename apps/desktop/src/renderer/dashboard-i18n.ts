@@ -56,6 +56,7 @@ const translations = {
   unavailable: ["Unavailable", "不可用"],
   updated: ["Updated", "更新于"],
   usage: ["Usage", "用量"],
+  viewAll: ["View all", "查看全部"],
 } as const
 export type TranslationKey = keyof typeof translations
 export type Language = "system" | "zh-CN" | "en"

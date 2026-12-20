@@ -11,11 +11,18 @@ import type {
   SubscriptionTier,
 } from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
-import { pages, type Page } from "./dashboard-pages"
+import {
+  navigationIntentKey,
+  overviewNavigation,
+  pages,
+  type DashboardNavigationIntent,
+  type Page,
+} from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
 import { Sessions } from "./sessions"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
 const pageKey: Record<Page, TranslationKey> = {
   Overview: "overview",
   Usage: "usage",
@@ -206,7 +213,7 @@ export function Dashboard({
   pageContent,
 }: {
   rpc: RPC
-  pageContent?: Partial<Record<Page, ReactNode>>
+  pageContent?: Partial<Record<Page, DashboardPageContent>>
   subscribe: (update: (value: Update) => void, reset: () => void) => () => void
 }) {
   const [language, setLanguage] = useState<Language>(() => {
@@ -230,6 +237,7 @@ export function Dashboard({
       : (message ?? "")
   }
   const [page, setPage] = useState<Page>("Overview")
+  const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
   const [dateRange, setDateRange] = useState("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
@@ -284,12 +292,21 @@ export function Dashboard({
     setSignedIn(false)
     setRefreshing(false)
     setPage("Overview")
+    setNavigationIntent(null)
     setDateRange("7")
     setStartDate("")
     setEndDate("")
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+  }
+  function navigate(intent: DashboardNavigationIntent) {
+    setNavigationIntent(intent)
+    setPage(intent.page)
+  }
+  function selectPage(next: Page) {
+    setNavigationIntent(null)
+    setPage(next)
   }
   function applySessions(next: SessionResult) {
     setSessionState((previous) => {
@@ -386,6 +403,7 @@ export function Dashboard({
 
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
+    if (typeof rpc.request.history !== "function") return
     if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
     let active = true
     setHistoryState("loading")
@@ -484,7 +502,7 @@ export function Dashboard({
   }
 
   useDashboardShortcuts({
-    setPage,
+    setPage: selectPage,
     refresh,
     refreshing,
     closeDashboard: () => rpc.request.closeDashboard(),
@@ -498,16 +516,30 @@ export function Dashboard({
     error?: string,
     code?: ErrorCode,
     status?: number,
+    intent?: DashboardNavigationIntent,
   ) => (
     <div className="min-w-0 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
-      <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
-      <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
-      {updatedAt && (
-        <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
-          {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
-        </small>
-      )}
-      {value === "—" && !error && !code && <small className="mt-1 block">{t("unavailable")}</small>}
+      <button
+        type="button"
+        data-dashboard-navigation={intent ? navigationIntentKey(intent) : undefined}
+        onClick={intent ? () => navigate(intent) : undefined}
+        className={
+          intent
+            ? "block w-full cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
+            : "block w-full bg-transparent p-0 text-left text-inherit"
+        }
+      >
+        <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
+        <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
+        {updatedAt && (
+          <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
+            {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
+          </small>
+        )}
+        {value === "—" && !error && !code && (
+          <small className="mt-1 block">{t("unavailable")}</small>
+        )}
+      </button>
       {(error || code) && (
         <div className="mt-1 text-sm">
           <span>
@@ -561,6 +593,11 @@ export function Dashboard({
       )}
     </div>
   )
+  const intentForPage = (item: Page) => (navigationIntent?.page === item ? navigationIntent : null)
+  const providedContentForPage = (item: Page) => {
+    const content = pageContent?.[item]
+    return typeof content === "function" ? content(intentForPage(item)) : content
+  }
   return (
     <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
       <aside
@@ -583,7 +620,8 @@ export function Dashboard({
               aria-label={t(pageKey[item])}
               title={t(pageKey[item])}
               aria-current={page === item ? "page" : undefined}
-              onClick={() => setPage(item)}
+              data-dashboard-page-link={item.toLowerCase()}
+              onClick={() => selectPage(item)}
               className="rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
             >
               <span aria-hidden="true">{icons[item]}</span>
@@ -596,7 +634,8 @@ export function Dashboard({
             aria-label={t("settings")}
             title={t("settings")}
             aria-current={page === "Settings" ? "page" : undefined}
-            onClick={() => setPage("Settings")}
+            data-dashboard-page-link="settings"
+            onClick={() => selectPage("Settings")}
             className="w-full rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
           >
             <span aria-hidden="true">{icons.Settings}</span>
@@ -615,6 +654,8 @@ export function Dashboard({
           <section
             key={item}
             hidden={page !== item}
+            data-dashboard-page={item.toLowerCase()}
+            data-dashboard-intent={intentForPage(item)?.intent}
             aria-label={zh ? `${t(pageKey[item])}页面` : `${item} page`}
             className="h-full overflow-auto p-8"
           >
@@ -698,7 +739,7 @@ export function Dashboard({
               </label>
             )}
             {item !== "Overview"
-              ? (pageContent?.[item] ??
+              ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
                   historyState === "loading" ? (
                     <output>{t("loadingHistory")}</output>
@@ -717,7 +758,7 @@ export function Dashboard({
                 ) : (
                   <p>{t("comingSoon")}</p>
                 )))
-              : (pageContent?.Overview ??
+              : (providedContentForPage(item) ??
                 (signedIn === false ? (
                   <p>{t("signInToViewAccountMetrics")}</p>
                 ) : balance === null ? (
@@ -745,6 +786,7 @@ export function Dashboard({
                         balance?.balanceError,
                         balance?.balanceErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.balance,
                       )}
                       {metric(
                         t("cuRate"),
@@ -753,6 +795,7 @@ export function Dashboard({
                         balance?.rateError,
                         balance?.rateErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.rate,
                       )}
                       {metric(
                         t("active"),
@@ -763,6 +806,7 @@ export function Dashboard({
                         balance?.assignmentsError,
                         balance?.assignmentsErrorCode,
                         balance?.httpStatus,
+                        overviewNavigation.active,
                       )}
                     </div>
                     {typeof rpc.request.history === "function" && (
@@ -779,6 +823,15 @@ export function Dashboard({
                     >
                       <header className="mb-2 flex items-center gap-3">
                         <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                        <button
+                          type="button"
+                          data-dashboard-navigation={navigationIntentKey(
+                            overviewNavigation.viewAll,
+                          )}
+                          onClick={() => navigate(overviewNavigation.viewAll)}
+                        >
+                          {t("viewAll")}
+                        </button>
                         {sessionState.updatedAt !== null && (
                           <time
                             className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"

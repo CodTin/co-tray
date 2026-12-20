@@ -1,6 +1,7 @@
 const translations = {
   account: ["Account", "账号"],
   active: ["Active", "活跃分配"],
+  activeSessions: ["Active sessions", "活跃会话"],
   alerts: ["Alerts", "提醒"],
   allHistory: ["All history", "全部历史"],
   balance: ["Balance", "余额"],
@@ -19,6 +20,8 @@ const translations = {
   lastUpdated: ["Last updated", "上次更新"],
   loadingDashboard: ["Loading dashboard", "正在加载仪表盘"],
   loadingHistory: ["Loading history…", "正在加载历史记录…"],
+  loadingSessions: ["Loading sessions…", "正在加载会话…"],
+  noActiveSessions: ["No active sessions", "暂无活跃会话"],
   noHistoryForThisDateRangeYet: ["No history for this date range yet.", "此日期范围暂无历史记录。"],
   notYetUpdated: ["Not yet updated", "尚未更新"],
   overview: ["Overview", "总览"],

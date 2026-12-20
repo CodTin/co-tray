@@ -41,13 +41,116 @@ test("dashboard shows shared metrics and clears the previous account on switch a
   await screen.findByText("0.00 CU")
   expect(screen.getByText("1.50 CU/h")).toBeTruthy()
   expect(screen.getByText("2")).toBeTruthy()
-  expect(screen.getAllByText(/Last updated/)).toHaveLength(3)
+  expect(screen.getAllByText(/Last updated/)).toHaveLength(4)
   act(() => reset?.())
   expect(screen.queryByText("0.00 CU")).toBeNull()
   act(() => push?.({ balance: { balance: 9 } }))
   expect(screen.getByText("9.00 CU")).toBeTruthy()
   act(() => reset?.())
   expect(screen.queryByText("9.00 CU")).toBeNull()
+})
+
+test("Overview shows active session summaries with independent allocation count", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 4, updatedAt: "2026-01-01T12:00:00Z" },
+        sessions: {
+          sessions: [
+            {
+              name: "Notebook",
+              endpoint: "session-one",
+              hardware: "NVIDIA A100-SXM4-80GB",
+            },
+          ],
+          updatedAt: Date.parse("2026-01-01T12:01:00Z"),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("Notebook")).toBeTruthy()
+  expect(screen.getByText("A100 80GB")).toBeTruthy()
+  expect(screen.getByText("Unknown")).toBeTruthy()
+  expect(screen.getByText("4")).toBeTruthy()
+  expect(screen.getByRole("region", { name: "Active sessions" })).toBeTruthy()
+})
+
+test("Overview shows an empty state when there are no active sessions", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 0 },
+        sessions: { sessions: [], updatedAt: Date.parse("2026-01-01T12:00:00Z") },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("No active sessions")).toBeTruthy()
+})
+
+test("Overview retains sessions and their cached time after validation fails", async () => {
+  const cachedAt = Date.parse("2026-01-01T12:00:00Z")
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({
+          balance: { assignmentsCount: 1 },
+          sessions: {
+            sessions: [{ name: "Cached", endpoint: "session-one", hardware: "GPU" }],
+            updatedAt: cachedAt,
+          },
+        })
+        .mockResolvedValueOnce({
+          balance: { assignmentsCount: 1 },
+          sessions: { error: "Unable to verify Google identity." },
+        }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByText("Cached")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  expect(await screen.findByText(/Unable to verify Google identity\./)).toBeTruthy()
+  expect(screen.getByText("Cached")).toBeTruthy()
+  expect(screen.getAllByText(/Stale/).length).toBeGreaterThan(0)
+  expect(screen.getByTitle(new Date(cachedAt).toLocaleString())).toBeTruthy()
+})
+
+test("Overview clears active sessions on account reset", async () => {
+  let reset: (() => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { assignmentsCount: 1 },
+        sessions: {
+          sessions: [{ name: "Old account", endpoint: "session-one", hardware: "GPU" }],
+          updatedAt: Date.parse("2026-01-01T12:00:00Z"),
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  expect(await screen.findByText("Old account")).toBeTruthy()
+  act(() => reset?.())
+  expect(screen.queryByText("Old account")).toBeNull()
+  expect(screen.getByText("Sign in to view account metrics.")).toBeTruthy()
 })
 
 test("dashboard offers ordered navigation and remembers the sidebar size on reopening", async () => {

@@ -27,7 +27,7 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
-type SessionResult =
+export type SessionResult =
   | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
   | { error: string; errorCode?: ErrorCode }
 

@@ -23,6 +23,33 @@ test("refreshes every minute until stopped and merges concurrent requests", asyn
   vi.useRealTimers()
 })
 
+test("changing refresh interval reschedules one active timer immediately", async () => {
+  vi.useFakeTimers()
+  const balance = vi.fn(async () => 1)
+  const scheduler = createRefresh(balance, async () => [])
+  scheduler.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+
+  scheduler.setRefreshInterval(30_000)
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(balance).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(balance).toHaveBeenCalledOnce()
+
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(balance).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(balance).toHaveBeenCalledTimes(2)
+
+  scheduler.setRefreshInterval(60_000)
+  await vi.advanceTimersByTimeAsync(59_999)
+  expect(balance).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(balance).toHaveBeenCalledTimes(3)
+  scheduler.stop()
+  vi.useRealTimers()
+})
+
 test("manual refresh passes retry through one balance query", async () => {
   const balance = vi.fn(async (_manual: boolean) => 1)
   const scheduler = createRefresh(balance, async () => [])

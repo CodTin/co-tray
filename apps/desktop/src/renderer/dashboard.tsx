@@ -1,7 +1,14 @@
 import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
+import { APP_VERSION, PROJECT_URL } from "../app-info"
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
+import {
+  DEFAULT_REFRESH_INTERVAL,
+  normalizeRefreshInterval,
+  refreshIntervals,
+  type RefreshInterval,
+} from "../refresh-interval"
 import {
   normalizeSessions,
   type AccountIdentity,
@@ -303,8 +310,31 @@ export function Dashboard({
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
+  const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(DEFAULT_REFRESH_INTERVAL)
+  const [appInfo, setAppInfo] = useState({ version: APP_VERSION, projectUrl: PROJECT_URL })
+  const [refreshIntervalError, setRefreshIntervalError] = useState(false)
   const generation = useRef(0)
   const authOperation = useRef(0)
+  useEffect(() => {
+    let active = true
+    if (typeof rpc.request.refreshInterval === "function")
+      void rpc.request
+        .refreshInterval()
+        .then((value) => {
+          if (active) setRefreshInterval(normalizeRefreshInterval(value))
+        })
+        .catch(() => {})
+    if (typeof rpc.request.appInfo === "function")
+      void rpc.request
+        .appInfo()
+        .then((value) => {
+          if (active && value) setAppInfo(value)
+        })
+        .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [rpc])
   function resetAccount(preservePage = false) {
     generation.current++
     setBalance(null)
@@ -530,6 +560,21 @@ export function Dashboard({
     }
   }
 
+  async function changeRefreshInterval(value: string) {
+    const next = normalizeRefreshInterval(Number(value))
+    const previous = refreshInterval
+    setRefreshInterval(next)
+    setRefreshIntervalError(false)
+    if (typeof rpc.request.setRefreshInterval !== "function") return
+    try {
+      const saved = await rpc.request.setRefreshInterval({ milliseconds: next })
+      setRefreshInterval(normalizeRefreshInterval(saved))
+    } catch {
+      setRefreshInterval(previous)
+      setRefreshIntervalError(true)
+    }
+  }
+
   async function signIn() {
     const current = ++authOperation.current
     setSigningIn(true)
@@ -688,6 +733,16 @@ export function Dashboard({
     </div>
   )
   const intentForPage = (item: Page) => (navigationIntent?.page === item ? navigationIntent : null)
+  const refreshIntervalText = (value: RefreshInterval) =>
+    t(
+      value === 30_000
+        ? "refresh30Seconds"
+        : value === 60_000
+          ? "refresh1Minute"
+          : value === 300_000
+            ? "refresh5Minutes"
+            : "refresh10Minutes",
+    )
   const providedContentForPage = (item: Page) => {
     const content = pageContent?.[item]
     return typeof content === "function" ? content(intentForPage(item)) : content
@@ -789,62 +844,147 @@ export function Dashboard({
               </button>
             </header>
             {item === "Settings" && (
-              <div className="space-y-6">
-                {page === "Settings" && (
-                  <section
-                    aria-label={t("account")}
-                    className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                  >
-                    <h2 className="mb-3 text-lg font-semibold">{t("account")}</h2>
-                    {signedIn === false ? (
-                      <div className="space-y-2">
-                        <p>{t("signInToManageAccount")}</p>
-                        <button disabled={signingIn} onClick={() => void signIn()}>
-                          {t("signIn")}
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-                          <dt>{t("email")}</dt>
-                          <dd>{identity?.email ?? t("unknown")}</dd>
-                          <dt>{t("subscription")}</dt>
-                          <dd>{subscriptionText}</dd>
-                        </dl>
-                        <div className="mt-4 flex flex-wrap gap-2">
-                          <button
-                            disabled={signingIn || signingOut}
-                            onClick={() => void switchAccount()}
-                          >
-                            {t("switchAccount")}
+              <div className="grid gap-4" data-dashboard-settings>
+                <section
+                  aria-labelledby="settings-general"
+                  data-dashboard-settings-section="general"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-general" className="mb-3 text-lg font-semibold">
+                    {t("general")}
+                  </h2>
+                  <div className="grid max-w-md gap-3">
+                    <label>
+                      {t("refreshFrequency")}{" "}
+                      <select
+                        aria-label={t("refreshFrequency")}
+                        value={refreshInterval}
+                        onChange={(event) => void changeRefreshInterval(event.target.value)}
+                      >
+                        {refreshIntervals.map((value) => (
+                          <option key={value} value={value}>
+                            {refreshIntervalText(value)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {refreshIntervalError && <p role="alert">{t("unableToSaveSettings")}</p>}
+                    <label>
+                      {t("language")}{" "}
+                      <select
+                        aria-label={t("language")}
+                        value={language}
+                        onChange={(event) => {
+                          const next = event.target.value as Language
+                          setLanguage(next)
+                          localStorage.setItem("dashboard-language", next)
+                        }}
+                      >
+                        <option value="system">{t("system")}</option>
+                        <option value="zh-CN">简体中文</option>
+                        <option value="en">English</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+                <section
+                  aria-labelledby="settings-account"
+                  data-dashboard-settings-section="account"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-account" className="mb-3 text-lg font-semibold">
+                    {t("account")}
+                  </h2>
+                  {page === "Settings" && (
+                    <>
+                      {signedIn === false ? (
+                        <div className="space-y-2">
+                          <p>{t("signInToManageAccount")}</p>
+                          <button disabled={signingIn} onClick={() => void signIn()}>
+                            {t("signIn")}
                           </button>
-                          <button disabled={signingIn || signingOut} onClick={() => void signOut()}>
-                            {signingOut ? t("signingOut") : t("signOut")}
-                          </button>
-                          {signingIn && switchingAccount && (
-                            <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
-                          )}
                         </div>
-                        {signingIn && switchingAccount && <output>{t("switchingAccount")}</output>}
-                      </>
-                    )}
-                  </section>
-                )}
-                <label>
-                  {t("language")}{" "}
-                  <select
-                    value={language}
-                    onChange={(event) => {
-                      const next = event.target.value as Language
-                      setLanguage(next)
-                      localStorage.setItem("dashboard-language", next)
-                    }}
-                  >
-                    <option value="system">{t("system")}</option>
-                    <option value="zh-CN">简体中文</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
+                      ) : (
+                        <>
+                          <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                            <dt>{t("email")}</dt>
+                            <dd>{identity?.email ?? t("unknown")}</dd>
+                            <dt>{t("subscription")}</dt>
+                            <dd>{subscriptionText}</dd>
+                          </dl>
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void switchAccount()}
+                            >
+                              {t("switchAccount")}
+                            </button>
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void signOut()}
+                            >
+                              {signingOut ? t("signingOut") : t("signOut")}
+                            </button>
+                            {signingIn && switchingAccount && (
+                              <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                            )}
+                          </div>
+                          {signingIn && switchingAccount && (
+                            <output>{t("switchingAccount")}</output>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
+                <section
+                  aria-labelledby="settings-appearance"
+                  data-dashboard-settings-section="appearance"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-appearance" className="mb-1 text-lg font-semibold">
+                    {t("appearance")}
+                  </h2>
+                  <p>{t("appearanceSettings")}</p>
+                </section>
+                <section
+                  aria-labelledby="settings-notifications"
+                  data-dashboard-settings-section="notifications"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-notifications" className="mb-1 text-lg font-semibold">
+                    {t("notifications")}
+                  </h2>
+                  <p>{t("notificationsSettings")}</p>
+                </section>
+                <section
+                  aria-labelledby="settings-data"
+                  data-dashboard-settings-section="data"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-data" className="mb-1 text-lg font-semibold">
+                    {t("data")}
+                  </h2>
+                  <p>{t("dataSettings")}</p>
+                </section>
+                <section
+                  aria-labelledby="settings-about"
+                  data-dashboard-settings-section="about"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-about" className="mb-2 text-lg font-semibold">
+                    {t("about")}
+                  </h2>
+                  <p>
+                    {t("appVersion")}: <span data-app-version>{appInfo.version}</span>
+                  </p>
+                  <p>
+                    {t("project")}:{" "}
+                    <a href={appInfo.projectUrl} target="_blank" rel="noreferrer">
+                      {appInfo.projectUrl}
+                    </a>
+                  </p>
+                </section>
               </div>
             )}
             {item !== "Overview"

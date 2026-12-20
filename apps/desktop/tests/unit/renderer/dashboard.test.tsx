@@ -1449,6 +1449,38 @@ test("language preference switches navigation and status between Chinese, Englis
   localStorage.removeItem("dashboard-language")
 })
 
+test("Settings exposes device sections, updates refresh interval, and shows About metadata", async () => {
+  const refreshInterval = vi.fn().mockResolvedValue(60_000)
+  const setRefreshInterval = vi.fn().mockResolvedValue(300_000)
+  const rpc = dashboardRpc({
+    refreshInterval,
+    setRefreshInterval,
+    appInfo: async () => ({
+      version: "0.0.1-test",
+      projectUrl: "https://github.com/CodTin/co-tray",
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  expect(
+    Array.from(document.querySelectorAll("[data-dashboard-settings-section]")).map((section) =>
+      section.getAttribute("data-dashboard-settings-section"),
+    ),
+  ).toEqual(["general", "account", "appearance", "notifications", "data", "about"])
+  expect(refreshInterval).toHaveBeenCalledOnce()
+  expect(await screen.findByText("0.0.1-test")).toBeTruthy()
+  expect(screen.getByRole("link", { name: "https://github.com/CodTin/co-tray" })).toBeTruthy()
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Refresh frequency" }), {
+    target: { value: "300000" },
+  })
+  await waitFor(() => expect(setRefreshInterval).toHaveBeenCalledWith({ milliseconds: 300_000 }))
+  expect(
+    (screen.getByRole("combobox", { name: "Refresh frequency" }) as HTMLSelectElement).value,
+  ).toBe("300000")
+})
+
 test("keyboard shortcuts work only in the focused dashboard", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
   const refreshPanel = vi.fn().mockResolvedValue({ balance: {}, sessions: { sessions: [] } })

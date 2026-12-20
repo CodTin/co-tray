@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
+import { CodedError } from "../src/errors"
 
 test("history retains the last known session name when CLI names are unavailable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-name-"))
@@ -454,10 +455,11 @@ test("closing prevents late writes and future refreshes", async () => {
   try {
     const pending = desktop.refresh()
     await balanceStarted
+    const updatesBeforeClose = [...updates]
     desktop.close()
     release({ balance: 1 })
     await pending
-    expect(updates).toEqual([])
+    expect(updates).toEqual(updatesBeforeClose)
     await expect(desktop.refresh()).rejects.toThrow("Refresh closed")
     const db = new Database(path, { readonly: true })
     expect(db.query("SELECT count(*) as count FROM balance_history").get()).toEqual({ count: 0 })
@@ -656,8 +658,9 @@ test("missing credentials still prompt the user to sign in", async () => {
     join(dir, "history.sqlite"),
   )
   try {
-    expect((await desktop.refresh()).balance).toEqual({
+    expect((await desktop.refresh()).balance).toMatchObject({
       error: "Sign in required. Please sign in again.",
+      authState: "required",
     })
   } finally {
     desktop.close()
@@ -1022,3 +1025,198 @@ test("history RPC migrates old balances without inventing rates and applies incl
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("refresh RPC broadcasts progress while an automatic collection is pending", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-progress-"))
+  let finish!: (value: { balance: number }) => void
+  const updates: { refreshing?: boolean }[] = []
+  const desktop = createDesktopRefresh(
+    {
+      balance: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+    (value) => updates.push(value),
+  )
+  try {
+    const pending = desktop.refresh()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updates.some((value) => value.refreshing === true)).toBe(true)
+    finish({ balance: 5 })
+    await pending
+    expect(updates.at(-1)?.refreshing).toBe(false)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("offline restart restores only the trusted account's last valid metrics and clears errors on recovery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-offline-"))
+  const path = join(dir, "history.sqlite")
+  let account = "A"
+  let offline = false
+  const data = {
+    identity: async () => {
+      if (offline) throw new Error("offline")
+      return { id: account, email: "test@example.com" }
+    },
+    trustedIdentity: async () => ({ id: account, email: "test@example.com" }),
+    balance: async () => ({ balance: account === "A" ? 11 : 22, rate: account === "A" ? 1 : 2 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    account = "B"
+    desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    account = "A"
+    offline = true
+    desktop = createDesktopRefresh(data, path)
+    const stale = await desktop.refresh()
+    expect(stale.balance).toMatchObject({
+      balance: 11,
+      rate: 1,
+      error: "Unable to verify Google identity.",
+      balanceError: "Unable to verify Google identity.",
+      rateError: "Unable to verify Google identity.",
+    })
+    expect(stale.balance.updatedAt).toBeDefined()
+    expect(stale.balance.rateUpdatedAt).toBeDefined()
+    offline = false
+    const recovered = await desktop.refresh()
+    expect(recovered.balance).toMatchObject({ balance: 11, rate: 1 })
+    expect(recovered.balance.error).toBeUndefined()
+    expect(recovered.balance.balanceError).toBeUndefined()
+    expect(recovered.balance.rateError).toBeUndefined()
+    desktop.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("partial collection failure restores each last valid metric without crossing accounts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-"))
+  const path = join(dir, "history.sqlite")
+  let account = "A"
+  let failure = false
+  const data = {
+    identity: async () => ({ id: account, email: "test@example.com" }),
+    balance: async () =>
+      failure ? { rate: 3, error: "Balance unavailable." } : { balance: 13, rate: 2 },
+    sessions: async () => ({ sessions: [] }),
+  }
+  try {
+    let desktop = createDesktopRefresh(data, path)
+    await desktop.refresh()
+    desktop.close()
+    failure = true
+    desktop = createDesktopRefresh(data, path)
+    const result = await desktop.refresh()
+    expect(result.balance).toMatchObject({
+      balance: 13,
+      rate: 3,
+      balanceError: "Balance unavailable.",
+    })
+    expect(result.balance.rateError).toBeUndefined()
+    desktop.close()
+    account = "B"
+    desktop = createDesktopRefresh(data, path)
+    const other = await desktop.refresh()
+    expect(other.balance.balance).toBeUndefined()
+    desktop.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh RPC preserves account isolation and reports coded authorization failures independently of wording", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-coded-identity-"))
+  let account = "a"
+  let denied = false
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => {
+        if (denied) throw new CodedError("permissionDenied", "changed internal diagnostic")
+        return { id: account, email: `${account}@example.com` }
+      },
+      balance: async () => ({ balance: account === "a" ? 8 : 3 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    expect((await desktop.refresh()).balance.balance).toBe(8)
+    denied = true
+    const failed = (await desktop.refresh()).balance
+    expect(failed).toMatchObject({
+      errorCode: "permissionDenied",
+      authState: "required",
+      balance: 8,
+    })
+    desktop.invalidate()
+    account = "b"
+    denied = false
+    expect((await desktop.refresh()).balance.balance).toBe(3)
+    expect((await desktop.queryHistory()).balances.map((row) => row.balance)).toEqual([3])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("unauthorized identity retains its old message and requests sign in", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-identity-unauthorized-"))
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => {
+        throw new CodedError("identityUnauthorized", "changed diagnostic")
+      },
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    expect((await desktop.refresh()).balance).toMatchObject({
+      error: "Unable to verify Google identity.",
+      errorCode: "identityFailed",
+      authState: "required",
+    })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each(["tokenExchange", "keychainSave"] as const)(
+  "refresh RPC preserves %s from Colab token acquisition",
+  async (code) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-token-code-"))
+    const data = createColabData(async () => {
+      throw new CodedError(code, "internal diagnostic")
+    })
+    const desktop = createVerifiedDesktopRefresh(
+      { ...data, identity: async () => ({ id: "account", email: "a@example.com" }) },
+      join(dir, "history.sqlite"),
+    )
+    try {
+      const result = await desktop.refresh()
+      expect(result.balance.errorCode).toBe(code)
+      expect(result.balance.balanceErrorCode).toBe(code)
+      expect(result.sessions).toMatchObject({ errorCode: code })
+      expect(result.balance.error).not.toContain("internal diagnostic")
+    } finally {
+      desktop.close()
+      data.stop()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)

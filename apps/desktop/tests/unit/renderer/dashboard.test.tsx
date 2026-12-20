@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { Dashboard } from "../../../src/renderer/dashboard"
@@ -12,6 +12,8 @@ test("dashboard shows shared metrics and clears the previous account on switch a
   let reset: (() => void) | undefined
   const rpc = {
     request: {
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
       oauthSignedIn: vi.fn().mockResolvedValue(true),
       refreshPanel: vi.fn().mockResolvedValue({
         balance: {
@@ -47,3 +49,777 @@ test("dashboard shows shared metrics and clears the previous account on switch a
   act(() => reset?.())
   expect(screen.queryByText("9.00 CU")).toBeNull()
 })
+
+test("dashboard offers ordered navigation and remembers the sidebar size on reopening", async () => {
+  let saved = false
+  const rpc = {
+    request: {
+      oauthSignedIn: () => Promise.resolve(false),
+      sidebarCollapsed: async () => saved,
+      setSidebarCollapsed: async ({ collapsed }: { collapsed: boolean }) => {
+        saved = collapsed
+      },
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const subscribe = () => () => {}
+  const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  const nav = screen.getByRole("navigation", { name: "Dashboard" })
+  expect(
+    Array.from(nav.querySelectorAll("button")).map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Overview", "Usage", "Sessions", "Resources", "Alerts"])
+  expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy()
+  expect(screen.getByLabelText("Sidebar").style.width).toBe("200px")
+  fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }))
+  expect(screen.getByLabelText("Sidebar").style.width).toBe("60px")
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  await waitFor(() => expect(screen.getByLabelText("Sidebar").style.width).toBe("60px"))
+})
+
+test("switching pages preserves each page state until an account reset, while a new window opens Overview", () => {
+  let reset: (() => void) | undefined
+  const rpc = {
+    request: {
+      oauthSignedIn: () => Promise.resolve(false),
+      sidebarCollapsed: async () => false,
+      setSidebarCollapsed: async () => {},
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const subscribe: Parameters<typeof Dashboard>[0]["subscribe"] = (_update, clear) => {
+    reset = clear
+    return () => {}
+  }
+  const content = {
+    Sessions: (
+      <>
+        <label>
+          Filter <input />
+        </label>
+        <label>
+          Selection{" "}
+          <select defaultValue="first">
+            <option value="first">First</option>
+            <option value="second">Second</option>
+          </select>
+        </label>
+      </>
+    ),
+  }
+  const view = render(<Dashboard rpc={rpc} subscribe={subscribe} pageContent={content} />)
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "GPU" } })
+  fireEvent.change(screen.getByLabelText("Selection"), { target: { value: "second" } })
+  const sessions = screen.getByRole("region", { name: "Sessions page" })
+  sessions.scrollTop = 120
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("GPU")
+  expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("second")
+  expect(sessions.scrollTop).toBe(120)
+  act(() => reset?.())
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("")
+  expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("first")
+  expect(screen.getByRole("region", { name: "Sessions page" }).scrollTop).toBe(0)
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={subscribe} pageContent={content} />)
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+})
+
+test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {
+  let finish:
+    | ((value: {
+        balance: { balance: number; updatedAt: string }
+        sessions: { sessions: [] }
+      }) => void)
+    | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({
+          balance: { balance: 5, updatedAt: "2026-01-01T12:00:00Z" },
+          sessions: { sessions: [] },
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve
+            }),
+        ),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("5.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  expect(screen.getByText("5.00 CU")).toBeTruthy()
+  expect(screen.getByRole("status")).toBeTruthy()
+  expect(rpc.request.refreshPanel).toHaveBeenLastCalledWith({ manual: true })
+  await act(async () =>
+    finish?.({
+      balance: { balance: 7, updatedAt: "2026-01-01T12:01:00Z" },
+      sessions: { sessions: [] },
+    }),
+  )
+  expect(screen.getByText("7.00 CU")).toBeTruthy()
+})
+
+test("first load shows a skeleton until the first response", async () => {
+  let finish:
+    | ((value: { balance: { balance: number }; sessions: { sessions: [] } }) => void)
+    | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(screen.getByRole("status", { name: "Loading dashboard" })).toBeTruthy()
+  await waitFor(() => expect(finish).toBeDefined())
+  await act(async () => finish?.({ balance: { balance: 4 }, sessions: { sessions: [] } }))
+  expect(screen.queryByRole("status", { name: "Loading dashboard" })).toBeNull()
+  expect(screen.getByText("4.00 CU")).toBeTruthy()
+})
+
+test("expired authorization offers sign in and recovers after login", async () => {
+  const refreshPanel = vi
+    .fn()
+    .mockResolvedValueOnce({
+      balance: { error: "Sign in required. Please sign in again." },
+      sessions: { error: "Sign in required. Please sign in again." },
+    })
+    .mockResolvedValueOnce({ balance: { balance: 8 }, sessions: { sessions: [] } })
+  const signIn = vi.fn().mockResolvedValue({})
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel,
+      signIn,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
+  expect(await screen.findByText("8.00 CU")).toBeTruthy()
+  expect(signIn).toHaveBeenCalled()
+})
+
+test("history pages offer a date filter and explain when history is empty", async () => {
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(screen.getByLabelText("Date range")).toBeTruthy()
+  expect(await screen.findByText("No history for this date range yet.")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "all" } })
+  await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
+})
+
+test("partial failures retain cached values and offer retry in the affected metric", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi.fn().mockResolvedValue({
+        balance: {
+          balance: 6,
+          rate: 2,
+          updatedAt: "2026-01-01T12:00:00Z",
+          rateUpdatedAt: "2026-01-01T12:00:00Z",
+        },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("6.00 CU")
+  act(() =>
+    push?.({
+      balance: {
+        balance: 6,
+        rate: 2,
+        updatedAt: "2026-01-01T12:00:00Z",
+        rateUpdatedAt: "2026-01-01T12:00:00Z",
+        rateError: "Rate unavailable.",
+      },
+    }),
+  )
+  expect(screen.getByText("2.00 CU/h")).toBeTruthy()
+  expect(screen.getByText(/Rate unavailable\./)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Retry CU rate" }))
+  await waitFor(() => expect(screen.queryByText(/Rate unavailable\./)).toBeNull())
+})
+
+test("offline refresh preserves the last successful values and their time", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({
+          balance: { balance: 6, updatedAt: "2026-01-01T12:00:00Z" },
+          sessions: { sessions: [] },
+        })
+        .mockResolvedValueOnce({
+          balance: { error: "Unable to verify Google identity." },
+          sessions: { error: "Unable to verify Google identity." },
+        }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("6.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  await screen.findByText("Unable to verify Google identity.")
+  expect(screen.getByText("6.00 CU")).toBeTruthy()
+  expect(screen.getAllByText(/Stale/).length).toBeGreaterThan(0)
+  expect(screen.getByText(/Last updated/)).toBeTruthy()
+})
+
+test("custom history range sends the selected dates to history RPC", async () => {
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
+  fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
+  await waitFor(() =>
+    expect(history).toHaveBeenLastCalledWith({
+      start: expect.any(String),
+      end: expect.any(String),
+    }),
+  )
+})
+
+test("account reset discards a pending manual refresh", async () => {
+  let reset: (() => void) | undefined
+  let finish:
+    | ((value: { balance: { balance: number }; sessions: { sessions: [] } }) => void)
+    | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { sessions: [] } })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve
+            }),
+        ),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  act(() => reset?.())
+  await act(async () => finish?.({ balance: { balance: 9 }, sessions: { sessions: [] } }))
+  expect(screen.queryByText("9.00 CU")).toBeNull()
+  expect(screen.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(false)
+})
+
+test("authorization recovery remains available on other pages", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { error: "Sign in required. Please sign in again." },
+        sessions: { error: "Sign in required. Please sign in again." },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "Sign in again" })
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy()
+})
+
+test("a signed-out refresh clears cached account data", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: vi
+        .fn()
+        .mockResolvedValueOnce({ balance: { balance: 6 }, sessions: { sessions: [] } })
+        .mockResolvedValueOnce({
+          balance: { error: "Signed out." },
+          sessions: { error: "Signed out." },
+        }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("6.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  await screen.findByText("Sign in to view account metrics.")
+  expect(screen.queryByText("6.00 CU")).toBeNull()
+})
+
+test("background refresh shows progress while preserving content until completion", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 6 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("6.00 CU")
+  act(() => push?.({ refreshing: true }))
+  expect(screen.getByRole("status").textContent).toBe("Refreshing…")
+  expect(screen.getByText("6.00 CU")).toBeTruthy()
+  act(() => push?.({ refreshing: false, balance: { balance: 7 } }))
+  expect(screen.queryByRole("status")).toBeNull()
+  expect(screen.getByText("7.00 CU")).toBeTruthy()
+})
+
+test("language preference switches navigation and status between Chinese, English, and system", async () => {
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+  expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
+  expect(screen.getAllByText("尚未更新")[0]).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
+  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "system" } })
+  view.unmount()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("keyboard shortcuts work only in the focused dashboard", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const refreshPanel = vi.fn().mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
+  const closeDashboard = vi.fn().mockResolvedValue(undefined)
+  const quitApp = vi.fn().mockResolvedValue(undefined)
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => false,
+      refreshPanel,
+      closeDashboard,
+      quitApp,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{ Sessions: <input aria-label="Search sessions" data-dashboard-search /> }}
+    />,
+  )
+  fireEvent.keyDown(window, { key: "3", metaKey: true })
+  expect(screen.getByRole("button", { name: "Sessions" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.keyDown(window, { key: "f", metaKey: true })
+  expect(document.activeElement).toBe(screen.getByLabelText("Search sessions"))
+  fireEvent.keyDown(window, { key: ",", metaKey: true })
+  expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.keyDown(window, { key: "r", metaKey: true })
+  await waitFor(() => expect(refreshPanel).toHaveBeenCalledWith({ manual: true }))
+  fireEvent.keyDown(window, { key: "w", metaKey: true })
+  fireEvent.keyDown(window, { key: "q", metaKey: true })
+  expect(closeDashboard).toHaveBeenCalledOnce()
+  expect(quitApp).toHaveBeenCalledOnce()
+  focus.mockReturnValue(false)
+  fireEvent.keyDown(window, { key: "1", metaKey: true })
+  expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page")
+  focus.mockRestore()
+})
+
+test("system language and saved preference survive reopening", () => {
+  const language = vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN")
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const subscribe = () => () => {}
+  const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
+  view.unmount()
+  render(<Dashboard rpc={rpc} subscribe={subscribe} />)
+  expect(screen.getByRole("button", { name: "Overview" })).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+  language.mockRestore()
+})
+
+test("search shortcut is not consumed when the current page has no registered search", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{ Sessions: <input data-dashboard-search /> }}
+    />,
+  )
+  const event = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true })
+  window.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(false)
+  focus.mockRestore()
+})
+
+test("Escape closes only the topmost open dashboard dialog", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const rpc = {
+    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={() => () => {}}
+      pageContent={{
+        Overview: (
+          <>
+            <dialog open aria-label="First" />
+            <dialog open aria-label="Second" />
+          </>
+        ),
+      }}
+    />,
+  )
+  const first = screen.getByRole("dialog", { name: "First" }) as HTMLDialogElement
+  const second = screen.getByRole("dialog", { name: "Second" }) as HTMLDialogElement
+  second.close = () => second.removeAttribute("open")
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(first.hasAttribute("open")).toBe(true)
+  expect(second.hasAttribute("open")).toBe(false)
+  focus.mockRestore()
+})
+
+test("account reset restores usage date controls and page scroll", async () => {
+  let reset: (() => void) | undefined
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
+  fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
+  screen.getByRole("region", { name: "Usage page" }).scrollTop = 120
+  act(() => reset?.())
+  expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
+  expect(screen.getByRole("region", { name: "Usage page" }).scrollTop).toBe(0)
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  expect((screen.getByLabelText("Start date") as HTMLInputElement).value).toBe("")
+  expect((screen.getByLabelText("End date") as HTMLInputElement).value).toBe("")
+})
+
+test("history load failure is translated in Chinese and can be retried", async () => {
+  const history = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "用量" }))
+  expect(await screen.findByText(/无法加载历史记录。/)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "重试" }))
+  expect(await screen.findByText("此日期范围暂无历史记录。")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("authentication status from RPC controls recovery independent of error wording", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { error: "Authorization expired.", authState: "required" },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByRole("button", { name: "Sign in again" })).toBeTruthy()
+})
+
+test("error codes select localized messages even when RPC wording changes", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => push?.({ balance: { errorCode: "oauthNetwork" } }))
+  expect(screen.getByText("无法连接 OAuth 服务器，请检查网络后重试。")).toBeTruthy()
+  act(() =>
+    push?.({
+      balance: {
+        error: "changed authorization wording",
+        errorCode: "permissionDenied",
+        authState: "required",
+      },
+    }),
+  )
+  expect(screen.getByRole("button", { name: "重新登录" })).toBeTruthy()
+  expect(
+    screen.getByText("请重新登录并在 Google 中选择 Colab 和电子邮件权限。 ".trim()),
+  ).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("sign-in failure uses semantic code in both languages", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => false,
+      signIn: async () => ({ error: "changed wording", errorCode: "browserTimeout" }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Browser authorization timed out. Sign in and complete it again.",
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+  expect(screen.getByRole("alert").textContent).toBe("浏览器授权超时，请重新登录并完成授权。")
+  localStorage.removeItem("dashboard-language")
+})
+
+test("legacy RPC errors still localize and prompt for authorization", async () => {
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({
+        balance: { error: "Sign in required. Please sign in again." },
+        sessions: { sessions: [] },
+      }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy()
+  expect(screen.getByText("需要登录，请重新登录。")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("coded HTTP failures and legacy unknown errors keep useful messages", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  localStorage.setItem("dashboard-language", "zh-CN")
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  act(() => push?.({ balance: { error: "changed", errorCode: "balanceHttp", httpStatus: 403 } }))
+  expect(screen.getByText("余额请求失败（Colab API HTTP 403）。")).toBeTruthy()
+  act(() => push?.({ balance: { error: "unrecognized legacy error" } }))
+  expect(screen.getByText("unrecognized legacy error")).toBeTruthy()
+  localStorage.removeItem("dashboard-language")
+})
+
+test("signed-out code clears cached account even if message changes", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 9 }, sessions: { sessions: [] } }),
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("9.00 CU")
+  act(() => push?.({ balance: { error: "wording changed", errorCode: "signedOut" } }))
+  expect(screen.queryByText("9.00 CU")).toBeNull()
+  expect(screen.getByText("Sign in to view account metrics.")).toBeTruthy()
+})
+
+test.each([
+  [
+    "oauthNetwork",
+    "Unable to contact the OAuth server. Check your connection and retry.",
+    "无法连接 OAuth 服务器，请检查网络后重试。",
+  ],
+  [
+    "identityNetwork",
+    "Unable to contact Google to verify identity. Check your connection and retry.",
+    "无法连接 Google 验证身份，请检查网络后重试。",
+  ],
+  [
+    "keychainAccess",
+    "Unable to access Keychain. Check Keychain access and retry.",
+    "无法访问钥匙串，请检查访问权限后重试。",
+  ],
+  ["identityFailed", "Unable to verify Google identity.", "无法验证 Google 身份。"],
+  [
+    "tokenExchange",
+    "Unable to exchange OAuth token. Check your OAuth client configuration and retry.",
+    "无法交换 OAuth 令牌，请检查客户端配置后重试。",
+  ],
+  [
+    "keychainSave",
+    "Unable to save credentials in Keychain. Check Keychain access and retry.",
+    "无法将凭据保存到钥匙串，请检查访问权限后重试。",
+  ],
+] as const)(
+  "dashboard shows %s in both languages and restores metrics",
+  async (errorCode, english, chinese) => {
+    let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+    const updatedAt = "2026-01-01T12:00:00Z"
+    const rpc = {
+      request: {
+        sidebarCollapsed: async () => false,
+        oauthSignedIn: async () => true,
+        refreshPanel: async () => ({
+          balance: { balance: 7, updatedAt },
+          sessions: { sessions: [] },
+        }),
+      },
+    } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+    render(
+      <Dashboard
+        rpc={rpc}
+        subscribe={(update) => {
+          push = update
+          return () => {}
+        }}
+      />,
+    )
+    await screen.findByText("7.00 CU")
+    act(() =>
+      push?.({
+        balance: {
+          balance: 7,
+          updatedAt,
+          errorCode,
+          error: english,
+          balanceErrorCode: errorCode,
+          balanceError: english,
+        },
+      }),
+    )
+    expect(screen.getByText(english)).toBeTruthy()
+    expect(screen.getByText("7.00 CU")).toBeTruthy()
+    expect(screen.getByTitle(new Date(updatedAt).toLocaleString())).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
+    fireEvent.click(screen.getByRole("button", { name: "总览" }))
+    expect(screen.getByText(chinese)).toBeTruthy()
+    act(() => push?.({ balance: { balance: 8, updatedAt } }))
+    expect(screen.getByText("8.00 CU")).toBeTruthy()
+    expect(screen.queryByText(chinese)).toBeNull()
+    localStorage.removeItem("dashboard-language")
+  },
+)

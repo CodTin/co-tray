@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer } from "node:http"
 
+import { CodedError } from "../errors"
+
 type LoginOptions = {
   clientId: string
   clientSecret?: string | undefined
@@ -51,7 +53,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
   const address = server.address()
   if (!address || typeof address === "string") {
     server.close()
-    throw new Error("Unable to start OAuth callback")
+    throw new CodedError("browserStart", "Unable to start OAuth callback")
   }
   const redirectUri = `http://127.0.0.1:${address.port}/callback`
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth")
@@ -73,7 +75,10 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
   const loginAbort = new AbortController()
   try {
     const codePromise = new Promise<string>((resolve, reject) => {
-      complete = (code) => (code ? resolve(code) : reject(new Error("OAuth authorization failed")))
+      complete = (code) =>
+        code
+          ? resolve(code)
+          : reject(new CodedError("browserIncomplete", "OAuth authorization failed"))
     })
     const interrupted = new Promise<never>((_, reject) => {
       abort = () => {
@@ -84,7 +89,7 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
       if (options.signal?.aborted) abort()
       timer = setTimeout(() => {
         loginAbort.abort()
-        reject(new Error("OAuth login timed out"))
+        reject(new CodedError("browserTimeout", "OAuth login timed out"))
       }, options.timeoutMs ?? 120_000)
     })
     await Promise.race([
@@ -101,7 +106,8 @@ export async function oauthLogin(options: LoginOptions): Promise<void> {
           }),
         )
         if (!active || options.signal?.aborted) throw new Error("OAuth login cancelled")
-        if (!token.refresh_token) throw new Error("OAuth response missing refresh token")
+        if (!token.refresh_token)
+          throw new CodedError("tokenExchange", "OAuth response missing refresh token")
         await options.save(token.refresh_token, loginAbort.signal, token.access_token)
       }),
     ])

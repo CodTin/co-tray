@@ -168,6 +168,27 @@ export function createHistory(path: string) {
         console.error("Unable to save session history.")
       }
     },
+    latestMetrics(accountId: string) {
+      if (!accountId || !db) return {}
+      try {
+        const balance = db
+          .query(
+            "SELECT balance, collected_at FROM metric_samples WHERE account_id = ? AND balance_valid = 1 AND balance IS NOT NULL ORDER BY collected_at DESC, rowid DESC LIMIT 1",
+          )
+          .get(accountId) as { balance: number; collected_at: string } | null
+        const rate = db
+          .query(
+            "SELECT rate, collected_at FROM metric_samples WHERE account_id = ? AND rate_valid = 1 AND rate IS NOT NULL ORDER BY collected_at DESC, rowid DESC LIMIT 1",
+          )
+          .get(accountId) as { rate: number; collected_at: string } | null
+        return {
+          ...(balance ? { balance: balance.balance, updatedAt: balance.collected_at } : {}),
+          ...(rate ? { rate: rate.rate, rateUpdatedAt: rate.collected_at } : {}),
+        }
+      } catch {
+        return {}
+      }
+    },
     query(accountId: string, range: HistoryRange = {}) {
       const normalize = (value: string | undefined) => {
         if (value === undefined) return undefined

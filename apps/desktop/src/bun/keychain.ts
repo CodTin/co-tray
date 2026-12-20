@@ -1,5 +1,7 @@
 import { dlopen, FFIType, ptr, toArrayBuffer } from "bun:ffi"
 
+import { CodedError } from "../errors"
+
 const keychain = dlopen("/System/Library/Frameworks/Security.framework/Security", {
   SecKeychainFindGenericPassword: {
     args: ["ptr", "u32", "ptr", "u32", "ptr", "ptr", "ptr", "ptr"],
@@ -37,7 +39,7 @@ function find(account: Buffer) {
     ptr(item),
   )
   if (status === notFound) return undefined
-  if (status !== 0) throw new Error("Unable to access Keychain")
+  if (status !== 0) throw new CodedError("keychainAccess", "Unable to access Keychain")
   try {
     return {
       value: Buffer.from(toArrayBuffer(data[0]!, 0, size[0])).toString("utf8"),
@@ -91,7 +93,7 @@ async function save(account: Buffer, value: string) {
       bytes.fill(0)
     }
   }
-  if (status !== 0) throw new Error("Unable to save token in Keychain")
+  if (status !== 0) throw new CodedError("keychainSave", "Unable to save token in Keychain")
 }
 
 async function remove(account: Buffer) {

@@ -1,40 +1,167 @@
 import type { Electroview } from "electrobun/view"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 
+import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
 import type { BalanceStatus, DesktopRPC } from "../rpc"
+import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
+import { pages, type Page } from "./dashboard-pages"
+import { useDashboardShortcuts } from "./dashboard-shortcuts"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+const pageKey: Record<Page, TranslationKey> = {
+  Overview: "overview",
+  Usage: "usage",
+  Sessions: "sessions",
+  Resources: "resources",
+  Alerts: "alerts",
+  Settings: "settings",
+}
+const icons: Record<Page, string> = {
+  Overview: "◫",
+  Usage: "⌁",
+  Sessions: "▤",
+  Resources: "▦",
+  Alerts: "♧",
+  Settings: "⚙",
+}
+
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+
+function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
+  if (
+    (!next.error && !next.errorCode) ||
+    next.balance !== undefined ||
+    next.rate !== undefined ||
+    next.assignmentsCount !== undefined
+  )
+    return next
+  const message = next.error ?? errorText(next.errorCode!, false, next.httpStatus)
+  const result = {
+    ...previous,
+    ...next,
+    error: message,
+    balanceError: message,
+    rateError: message,
+    assignmentsError: message,
+    ...(next.errorCode
+      ? {
+          balanceErrorCode: next.errorCode,
+          rateErrorCode: next.errorCode,
+          assignmentsErrorCode: next.errorCode,
+        }
+      : {}),
+  }
+  if (!next.authState) delete result.authState
+  if (next.httpStatus === undefined) delete result.httpStatus
+  if (!next.errorCode) {
+    delete result.errorCode
+    delete result.balanceErrorCode
+    delete result.rateErrorCode
+    delete result.assignmentsErrorCode
+  }
+  return result
+}
+
+function authState(value: BalanceStatus) {
+  if (value.authState) return value.authState
+  const code = value.errorCode ?? (value.error ? legacyErrorCode(value.error) : undefined)
+  if (code === "signedOut") return "signedOut"
+  if (code === "signInRequired" || code === "permissionDenied") return "required"
+  return undefined
+}
 
 export function Dashboard({
   rpc,
   subscribe,
+  pageContent,
 }: {
   rpc: RPC
+  pageContent?: Partial<Record<Page, ReactNode>>
   subscribe: (update: (value: Update) => void, reset: () => void) => () => void
 }) {
+  const [language, setLanguage] = useState<Language>(() => {
+    const saved = localStorage.getItem("dashboard-language")
+    return saved === "zh-CN" || saved === "en" ? saved : "system"
+  })
+  const zh =
+    language === "zh-CN" ||
+    (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
+  const t = (text: TranslationKey) => translateDashboard(text, zh)
+  const displayError = (message?: string, code?: ErrorCode, status?: number) => {
+    const legacyHttp =
+      !code && message
+        ? /^Balance request failed \(Colab API HTTP (\d{3})\)\.$/.exec(message)
+        : null
+    const resolved =
+      code ?? (legacyHttp ? "balanceHttp" : message ? legacyErrorCode(message) : undefined)
+    const httpStatus = status ?? (legacyHttp ? Number(legacyHttp[1]) : undefined)
+    return resolved && (resolved !== "balanceHttp" || httpStatus !== undefined)
+      ? errorText(resolved, zh, httpStatus)
+      : (message ?? "")
+  }
+  const [page, setPage] = useState<Page>("Overview")
+  const [dateRange, setDateRange] = useState("7")
+  const [startDate, setStartDate] = useState("")
+  const [endDate, setEndDate] = useState("")
+  const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
+    "loading",
+  )
+  const [historyRetry, setHistoryRetry] = useState(0)
+  const [accountGeneration, setAccountGeneration] = useState(0)
+  const [collapsed, setCollapsed] = useState(false)
+  const sidebarChanged = useRef(false)
+  useEffect(() => {
+    let active = true
+    void rpc.request
+      .sidebarCollapsed()
+      .then((saved) => {
+        if (active && !sidebarChanged.current) setCollapsed(saved)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [rpc])
+  const toggleSidebar = () => {
+    const next = !collapsed
+    sidebarChanged.current = true
+    setCollapsed(next)
+    void rpc.request.setSidebarCollapsed({ collapsed: next }).catch(() => {})
+  }
   const [balance, setBalance] = useState<BalanceStatus | null>(null)
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
   const generation = useRef(0)
+  function resetAccount() {
+    generation.current++
+    setBalance(null)
+    setAccountGeneration((value) => value + 1)
+    setSignedIn(false)
+    setRefreshing(false)
+    setPage("Overview")
+    setDateRange("7")
+    setStartDate("")
+    setEndDate("")
+    setSignInError(null)
+  }
   useEffect(() => {
     let active = true
     const current = generation.current
     const unsubscribe = subscribe(
       (value) => {
+        if (value.refreshing !== undefined) setRefreshing(value.refreshing)
         if (!value.balance) return
-        if (value.balance.error === "Signed out.") {
-          generation.current++
-          setBalance(null)
-          setSignedIn(false)
+        if (authState(value.balance) === "signedOut") {
+          resetAccount()
           return
         }
-        setBalance(value.balance)
+        setBalance((previous) => preserveCached(previous, value.balance!))
         setSignedIn(true)
       },
       () => {
-        generation.current++
-        setBalance(null)
-        setSignedIn(false)
+        resetAccount()
       },
     )
     void rpc.request
@@ -44,11 +171,14 @@ export function Dashboard({
         setSignedIn(signed)
         if (!signed) return
         const result = await rpc.request.refreshPanel({ manual: false })
-        if (active && current === generation.current) setBalance(result.balance)
+        if (active && current === generation.current) {
+          if (authState(result.balance) === "signedOut") resetAccount()
+          else setBalance((previous) => preserveCached(previous, result.balance))
+        }
       })
       .catch(() => {
         if (active && current === generation.current)
-          setBalance({ error: "Unable to refresh. Try again." })
+          setBalance({ error: "Unable to refresh. Try again.", errorCode: "refreshFailed" })
       })
     return () => {
       active = false
@@ -56,50 +186,325 @@ export function Dashboard({
     }
   }, [rpc, subscribe])
 
-  const metric = (label: string, value: string, updatedAt?: string, error?: string) => (
+  useEffect(() => {
+    if (page !== "Usage" || !signedIn || pageContent?.Usage) return
+    if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
+    let active = true
+    setHistoryState("loading")
+    const range =
+      dateRange === "all"
+        ? undefined
+        : dateRange === "custom"
+          ? {
+              start: new Date(`${startDate}T00:00:00`).toISOString(),
+              end: new Date(`${endDate}T23:59:59.999`).toISOString(),
+            }
+          : { start: new Date(Date.now() - Number(dateRange) * 86400000).toISOString() }
+    void rpc.request
+      .history(range)
+      .then((result) => {
+        if (active) setHistoryState(result.samples.length ? "ready" : "empty")
+      })
+      .catch(() => {
+        if (active) setHistoryState("error")
+      })
+    return () => {
+      active = false
+    }
+  }, [page, signedIn, dateRange, startDate, endDate, historyRetry, rpc, pageContent])
+
+  async function refresh() {
+    const current = generation.current
+    setRefreshing(true)
+    try {
+      const result = await rpc.request.refreshPanel({ manual: true })
+      if (current === generation.current && authState(result.balance) === "signedOut") {
+        resetAccount()
+        return
+      }
+      if (current === generation.current) {
+        setBalance((previous) => preserveCached(previous, result.balance))
+        setHistoryRetry((value) => value + 1)
+      }
+    } catch {
+      if (current === generation.current)
+        setBalance((previous) =>
+          preserveCached(previous, {
+            error: "Unable to refresh. Try again.",
+            errorCode: "refreshFailed",
+          }),
+        )
+    } finally {
+      if (current === generation.current) setRefreshing(false)
+    }
+  }
+
+  async function signIn() {
+    setSigningIn(true)
+    setSignInError(null)
+    try {
+      const result = await rpc.request.signIn(undefined, { maxRequestTime: Infinity })
+      if (result?.error || result?.errorCode) setSignInError(result)
+      else {
+        setSignedIn(true)
+        await refresh()
+      }
+    } catch {
+      setSignInError({ errorCode: "signInFailed" })
+    } finally {
+      setSigningIn(false)
+    }
+  }
+
+  useDashboardShortcuts({
+    setPage,
+    refresh,
+    refreshing,
+    closeDashboard: () => rpc.request.closeDashboard(),
+    quitApp: () => rpc.request.quitApp(),
+  })
+
+  const metric = (
+    label: string,
+    value: string,
+    updatedAt?: string,
+    error?: string,
+    code?: ErrorCode,
+    status?: number,
+  ) => (
     <div className="min-w-0 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
       <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
       <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
       {updatedAt && (
         <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
-          Last updated {new Date(updatedAt).toLocaleString()}
+          {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
         </small>
       )}
-      {error && <small className="mt-1 block">{value === "—" ? "Unavailable" : "Stale"}</small>}
+      {(error || code) && (
+        <div className="mt-1 text-sm">
+          <span>
+            {t(value === "—" ? "unavailable" : "stale")}: {displayError(error, code, status)}
+          </span>{" "}
+          <button
+            disabled={refreshing}
+            aria-label={`${t("retry")} ${label}`}
+            onClick={() => void refresh()}
+          >
+            {t("retry")}
+          </button>
+        </div>
+      )}
     </div>
   )
   return (
-    <main className="dashboard min-h-screen bg-[#f5f6f8] p-8 font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
-      <h1 className="mb-6 text-2xl font-semibold">CoTray</h1>
-      {signedIn === false ? (
-        <p>Sign in from the menu bar to view account metrics.</p>
-      ) : (
-        <>
-          <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
-            {metric(
-              "Balance",
-              balance?.balance === undefined ? "—" : `${balance.balance.toFixed(2)} CU`,
-              balance?.updatedAt,
-              balance?.balanceError,
-            )}
-            {metric(
-              "CU rate",
-              balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`,
-              balance?.rateUpdatedAt,
-              balance?.rateError,
-            )}
-            {metric(
-              "Active",
-              balance?.assignmentsCount === undefined ? "—" : String(balance.assignmentsCount),
-              balance?.assignmentsUpdatedAt,
-              balance?.assignmentsError,
-            )}
+    <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
+      <aside
+        aria-label={t("sidebar")}
+        style={{ width: collapsed ? 60 : 200 }}
+        className="flex shrink-0 flex-col border-r border-[#1518291a] p-2 dark:border-[#ffffff1a]"
+      >
+        <button
+          aria-label={t(collapsed ? "expandSidebar" : "collapseSidebar")}
+          title={t(collapsed ? "expandSidebar" : "collapseSidebar")}
+          onClick={toggleSidebar}
+          className="mb-4 rounded p-2 text-left"
+        >
+          ☰
+        </button>
+        <nav aria-label={t("dashboard")} className="flex flex-col gap-1">
+          {pages.map((item) => (
+            <button
+              key={item}
+              aria-label={t(pageKey[item])}
+              title={t(pageKey[item])}
+              aria-current={page === item ? "page" : undefined}
+              onClick={() => setPage(item)}
+              className="rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
+            >
+              <span aria-hidden="true">{icons[item]}</span>
+              {!collapsed && <span className="ml-3">{t(pageKey[item])}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto">
+          <button
+            aria-label={t("settings")}
+            title={t("settings")}
+            aria-current={page === "Settings" ? "page" : undefined}
+            onClick={() => setPage("Settings")}
+            className="w-full rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
+          >
+            <span aria-hidden="true">{icons.Settings}</span>
+            {!collapsed && <span className="ml-3">{t("settings")}</span>}
+          </button>
+          <div
+            aria-label={t("account")}
+            className="mt-2 border-t border-[#1518291a] p-2 dark:border-[#ffffff1a]"
+          >
+            <span aria-hidden="true">◯</span>
+            {!collapsed && <span className="ml-3">{t("account")}</span>}
           </div>
-          {balance?.error && (
-            <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">{balance.error}</p>
-          )}
-        </>
-      )}
+        </div>
+      </aside>
+      <div className="min-w-0 flex-1" key={accountGeneration}>
+        {([...pages, "Settings"] as Page[]).map((item) => (
+          <section
+            key={item}
+            hidden={page !== item}
+            aria-label={zh ? `${t(pageKey[item])}页面` : `${item} page`}
+            className="h-full overflow-auto p-8"
+          >
+            <header className="mb-6 flex flex-wrap items-center gap-4">
+              <h1 className="text-2xl font-semibold">{t(pageKey[item])}</h1>
+              <span className="ml-auto text-sm">
+                {balance?.updatedAt
+                  ? `${t("updated")} ${new Date(balance.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}`
+                  : t("notYetUpdated")}
+              </span>
+              {item === "Usage" && (
+                <div>
+                  <label>
+                    {t("dateRange")}{" "}
+                    <select
+                      value={dateRange}
+                      onChange={(event) => setDateRange(event.target.value)}
+                    >
+                      <option value="1">{t("last24Hours")}</option>
+                      <option value="7">{t("last7Days")}</option>
+                      <option value="30">{t("last30Days")}</option>
+                      <option value="all">{t("allHistory")}</option>
+                      <option value="custom">{t("custom")}</option>
+                    </select>
+                  </label>
+                  {dateRange === "custom" && (
+                    <>
+                      <label>
+                        {t("startDate")}{" "}
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(event) => setStartDate(event.target.value)}
+                        />
+                      </label>
+                      <label>
+                        {t("endDate")}{" "}
+                        <input
+                          type="date"
+                          value={endDate}
+                          onChange={(event) => setEndDate(event.target.value)}
+                        />
+                      </label>
+                      {startDate && endDate && startDate > endDate && (
+                        <span role="alert">{t("startDateMustBeBeforeEndDate")}</span>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {(signedIn === false || (balance && authState(balance) === "required")) && (
+                <button disabled={signingIn} onClick={() => void signIn()}>
+                  {t("signInAgain")}
+                </button>
+              )}
+              {signInError && (
+                <span role="alert">
+                  {displayError(signInError.error, signInError.errorCode, signInError.httpStatus)}
+                </span>
+              )}
+              {refreshing && <output>{t("refreshing")}</output>}
+              <button disabled={refreshing} onClick={() => void refresh()}>
+                {t("refresh")}
+              </button>
+            </header>
+            {item === "Settings" && (
+              <label>
+                {t("language")}{" "}
+                <select
+                  value={language}
+                  onChange={(event) => {
+                    const next = event.target.value as Language
+                    setLanguage(next)
+                    localStorage.setItem("dashboard-language", next)
+                  }}
+                >
+                  <option value="system">{t("system")}</option>
+                  <option value="zh-CN">简体中文</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+            )}
+            {item !== "Overview"
+              ? (pageContent?.[item] ??
+                (item === "Usage" && signedIn ? (
+                  historyState === "loading" ? (
+                    <output>{t("loadingHistory")}</output>
+                  ) : historyState === "empty" ? (
+                    <p>{t("noHistoryForThisDateRangeYet")}</p>
+                  ) : historyState === "error" ? (
+                    <p>
+                      {t("unableToLoadHistory")}{" "}
+                      <button onClick={() => setHistoryRetry((value) => value + 1)}>
+                        {t("retry")}
+                      </button>
+                    </p>
+                  ) : (
+                    <p>{t("comingSoon")}</p>
+                  )
+                ) : (
+                  <p>{t("comingSoon")}</p>
+                )))
+              : (pageContent?.Overview ??
+                (signedIn === false ? (
+                  <p>{t("signInToViewAccountMetrics")}</p>
+                ) : balance === null ? (
+                  <output aria-label={t("loadingDashboard")} className="grid grid-cols-3 gap-3">
+                    {[0, 1, 2].map((item) => (
+                      <div
+                        key={item}
+                        className="h-24 animate-pulse rounded-lg bg-[#1518291a] dark:bg-[#ffffff1a]"
+                      />
+                    ))}
+                  </output>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
+                      {metric(
+                        t("balance"),
+                        balance?.balance === undefined ? "—" : `${balance.balance.toFixed(2)} CU`,
+                        balance?.updatedAt,
+                        balance?.balanceError,
+                        balance?.balanceErrorCode,
+                        balance?.httpStatus,
+                      )}
+                      {metric(
+                        t("cuRate"),
+                        balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`,
+                        balance?.rateUpdatedAt,
+                        balance?.rateError,
+                        balance?.rateErrorCode,
+                        balance?.httpStatus,
+                      )}
+                      {metric(
+                        t("active"),
+                        balance?.assignmentsCount === undefined
+                          ? "—"
+                          : String(balance.assignmentsCount),
+                        balance?.assignmentsUpdatedAt,
+                        balance?.assignmentsError,
+                        balance?.assignmentsErrorCode,
+                        balance?.httpStatus,
+                      )}
+                    </div>
+                    {(balance?.error || balance?.errorCode) && (
+                      <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
+                        {displayError(balance.error, balance.errorCode, balance.httpStatus)}
+                      </p>
+                    )}
+                  </>
+                )))}
+          </section>
+        ))}
+      </div>
     </main>
   )
 }

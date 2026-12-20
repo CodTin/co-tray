@@ -12,6 +12,6 @@ test("sign in uses app configuration without accepting credentials from the pane
 test("missing configuration does not start sign-in", async () => {
   const signIn = vi.fn()
   const login = createBundledSignIn(signIn, { clientId: "", clientSecret: "" })
-  expect(await login()).toEqual({ error: "Google sign-in is not configured." })
+  expect(await login()).toMatchObject({ error: "Google sign-in is not configured." })
   expect(signIn).not.toHaveBeenCalled()
 })

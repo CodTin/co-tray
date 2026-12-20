@@ -79,7 +79,7 @@ test.each([
 ])("reports actionable sign-in failure: %s", async (cause, message) => {
   const { auth, oauth } = setup()
   oauth.signIn.mockRejectedValueOnce(new Error(cause))
-  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toMatchObject({
     error: message,
   })
 })
@@ -113,7 +113,7 @@ test("sign out cancels an in-flight sign in without refreshing", async () => {
   const pending = auth.signIn({ clientId: "example.apps.googleusercontent.com" })
   await auth.signOut()
   finish()
-  expect(await pending).toEqual({ error: "Sign in cancelled." })
+  expect(await pending).toMatchObject({ error: "Sign in cancelled." })
   expect(refresh.refresh).not.toHaveBeenCalled()
 })
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -196,8 +196,9 @@ test("upgrade to another client requires sign-in and preserves history across re
     writeFileSync(join(dir, "history.sqlite"), "history")
     const first = await start()
     expect(await first.auth.oauthSignedIn()).toBe(false)
-    expect(await first.oauth.balance()).toEqual({
+    expect(await first.oauth.balance()).toMatchObject({
       error: "Sign in required. Please sign in again.",
+      authState: "required",
     })
     expect(fetch).not.toHaveBeenCalled()
     first.oauth.stop()
@@ -319,7 +320,7 @@ test("sign out waits for a client switch to finish before cancelling login", asy
     const logout = auth.signOut()
     expect(oauth.signOut).not.toHaveBeenCalled()
     release()
-    expect(await login).toEqual({ error: "Sign in cancelled." })
+    expect(await login).toMatchObject({ error: "Sign in cancelled." })
     await logout
     expect(auth.oauthClientId()).toBe("other.apps.googleusercontent.com")
     expect(auth.oauthConfigured()).toBe(false)
@@ -390,14 +391,17 @@ test("client switch and concurrent sign out keep OAuth, config and credentials c
     await began
     const logout = auth.signOut()
     release()
-    expect(await login).toEqual({ error: "Sign in cancelled." })
+    expect(await login).toMatchObject({ error: "Sign in cancelled." })
     await expect(logout).resolves.toBeUndefined()
     expect(auth.oauthClientId()).toBe("new.apps.googleusercontent.com")
     expect(readFileSync(join(dir, "client"), "utf8")).toBe(auth.oauthClientId())
     expect(auth.oauthConfigured()).toBe(false)
     expect(secret).toBeUndefined()
     expect(token).toBeUndefined()
-    expect(await oauth.balance()).toEqual({ error: "Sign in required. Please sign in again." })
+    expect(await oauth.balance()).toMatchObject({
+      error: "Sign in required. Please sign in again.",
+      authState: "required",
+    })
     expect(refresh.refresh).not.toHaveBeenCalled()
   } finally {
     oauth.stop()
@@ -429,7 +433,7 @@ test("sign out waits for a pending client secret write", async () => {
     const logout = auth.signOut()
     expect(oauth.signOut).toHaveBeenCalledTimes(1)
     release()
-    expect(await login).toEqual({ error: "Sign in cancelled." })
+    expect(await login).toMatchObject({ error: "Sign in cancelled." })
     await logout
     expect(oauth.setClientSecret).toHaveBeenCalledWith("new-secret")
     expect(oauth.signIn).not.toHaveBeenCalled()
@@ -443,7 +447,7 @@ test("failed client secret deletion blocks credentials until the switch is safel
   try {
     const { auth, oauth, deleteClientSecret } = setup(dir)
     deleteClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
-    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual({
+    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toMatchObject({
       error: "Unable to update credentials. Check Keychain and storage access, then retry.",
     })
     expect(await auth.oauthSignedIn()).toBe(false)
@@ -506,7 +510,7 @@ test("config replacement failure retains the recovery marker and succeeds after 
   try {
     mkdirSync(join(dir, "client"))
     const { auth } = setup(dir)
-    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toEqual({
+    expect(await auth.signIn({ clientId: "other.apps.googleusercontent.com" })).toMatchObject({
       error: "Unable to update credentials. Check Keychain and storage access, then retry.",
     })
     expect(await auth.oauthSignedIn()).toBe(false)
@@ -526,7 +530,7 @@ test("failed secret update is left blocked and can be recovered", async () => {
     saveClientSecret.mockRejectedValueOnce(new Error("Keychain unavailable"))
     expect(
       await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
-    ).toEqual({
+    ).toMatchObject({
       error: "Unable to update credentials. Check Keychain and storage access, then retry.",
     })
     expect(await auth.oauthSignedIn()).toBe(false)
@@ -548,7 +552,7 @@ test("failed refresh token deletion leaves credential updates blocked", async ()
     oauth.signOut.mockRejectedValueOnce(new Error("Keychain unavailable"))
     expect(
       await auth.signIn({ clientId: "example.apps.googleusercontent.com", clientSecret: "new" }),
-    ).toEqual({
+    ).toMatchObject({
       error: "Unable to update credentials. Check Keychain and storage access, then retry.",
     })
     expect(auth.oauthConfigured()).toBe(false)
@@ -576,7 +580,7 @@ test("cancelled sign-in ignores a late result and permits retry", async () => {
   const cancelled = auth.cancelSignIn()
   finish()
   await cancelled
-  expect(await login).toEqual({ error: "Sign in cancelled." })
+  expect(await login).toMatchObject({ error: "Sign in cancelled." })
   expect(refresh.refresh).not.toHaveBeenCalled()
   expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
 })
@@ -591,7 +595,7 @@ test("sign in cannot restart collection while sign out is deleting credentials",
       }),
   )
   const logout = auth.signOut()
-  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toMatchObject({
     error: "Sign out is in progress.",
   })
   expect(refresh.refresh).not.toHaveBeenCalled()
@@ -650,4 +654,16 @@ test("sign out removes stored credentials across restart", async () => {
     first.oauth.stop()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test.each([
+  ["OAuth token request failed", "tokenExchange"],
+  ["Unable to save token in Keychain", "keychainSave"],
+  ["Unable to access Keychain", "keychainAccess"],
+])("sign-in preserves credential failure code for %s", async (message, code) => {
+  const { auth, oauth } = setup()
+  oauth.signIn.mockRejectedValueOnce(new Error(message))
+  expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toMatchObject({
+    errorCode: code,
+  })
 })

@@ -1,3 +1,5 @@
+import type { ErrorCode } from "./errors"
+
 export type Session = {
   name: string
   endpoint: string
@@ -7,6 +9,12 @@ export type Session = {
 }
 
 export type BalanceStatus = {
+  errorCode?: ErrorCode
+  balanceErrorCode?: ErrorCode
+  rateErrorCode?: ErrorCode
+  assignmentsErrorCode?: ErrorCode
+  httpStatus?: number
+  authState?: "required" | "signedOut"
   balance?: number
   updatedAt?: string
   error?: string
@@ -19,7 +27,9 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
-type SessionResult = { sessions: Session[]; updatedAt?: number; error?: string } | { error: string }
+type SessionResult =
+  | { sessions: Session[]; updatedAt?: number; error?: string; errorCode?: ErrorCode }
+  | { error: string; errorCode?: ErrorCode }
 
 export type DesktopRPC = {
   bun: {
@@ -44,8 +54,8 @@ export type DesktopRPC = {
         }
       }
       oauthSignedIn: { params: undefined; response: boolean }
-      signIn: { params: undefined; response: { error?: string } }
-      switchAccount: { params: undefined; response: { error?: string } }
+      signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
+      switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       cancelSignIn: { params: undefined; response: void }
       signOut: { params: undefined; response: void }
       platform: { params: undefined; response: string }
@@ -57,6 +67,9 @@ export type DesktopRPC = {
         }
       }
       smoke: { params: undefined; response: boolean }
+      sidebarCollapsed: { params: undefined; response: boolean }
+      setSidebarCollapsed: { params: { collapsed: boolean }; response: void }
+      closeDashboard: { params: undefined; response: void }
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
@@ -68,6 +81,7 @@ export type DesktopRPC = {
     messages: {
       accountReset: undefined
       refreshed: {
+        refreshing?: boolean
         balance?: BalanceStatus
         sessions?: SessionResult
       }

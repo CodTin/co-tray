@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -9,6 +9,7 @@ import { Tray } from "electrobun/main/tray"
 import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
+import { CodedError } from "../errors"
 import type { DesktopRPC } from "../rpc"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
@@ -33,8 +34,13 @@ declare global {
 
 const dev = (await Updater.localInfo.channel()) === "dev"
 const smoke = dev && process.env.CO_TRAY_SMOKE === "1"
-const configDir = join(homedir(), "Library", "Application Support", "co-tray")
+const smokeDir = process.env.CO_TRAY_SMOKE_DIR
+if (smoke && !smokeDir) throw new Error("CO_TRAY_SMOKE_DIR is required for smoke tests")
+const configDir =
+  smoke && smokeDir ? smokeDir : join(homedir(), "Library", "Application Support", "co-tray")
 const configFile = join(configDir, "oauth-client-id")
+const sidebarFile = join(configDir, "dashboard-sidebar.json")
+const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -50,6 +56,8 @@ try {
 let credentialsReady = false
 let panel: BrowserWindow | undefined
 let dashboard: BrowserWindow | undefined
+let smokeClosedAt = 0
+let smokeBackgroundUpdate: (() => void) | undefined
 const loadReadyRefreshToken = () =>
   credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
 const oauth = createOAuthService(
@@ -63,13 +71,26 @@ const oauth = createOAuthService(
     deleteIdentity: deleteVerifiedIdentity,
   },
   async (url) => {
-    if (!openExternal(url)) throw new Error("Unable to open browser")
+    if (!openExternal(url)) throw new CodedError("browserStart", "Unable to open browser")
   },
 )
 const refresh = createDesktopRefresh(
-  oauth,
+  smoke
+    ? {
+        identity: async () => ({ id: "smoke", email: "smoke@example.invalid" }),
+        balance: async () => ({ balance: 10, rate: 1, assignmentsCount: 0 }),
+        sessions: async () => ({ sessions: [], complete: false }),
+      }
+    : oauth,
   join(configDir, "history.sqlite"),
   (value) => {
+    if (
+      smokeClosedAt &&
+      !dashboard &&
+      Date.now() - smokeClosedAt > 50_000 &&
+      value.balance?.balance === 10
+    )
+      smokeBackgroundUpdate?.()
     if (panel) rpc.send.refreshed(value)
     if (dashboard) dashboardRpc.send.refreshed(value)
   },
@@ -112,8 +133,9 @@ function initializeBundled() {
   return initializing
 }
 try {
-  await initializeBundled()
+  if (!smoke) await initializeBundled()
   if (
+    smoke ||
     !(await initialRefreshPaused(() => loadStableRefreshToken(configFile, loadReadyRefreshToken)))
   )
     refresh.resume()
@@ -163,15 +185,55 @@ function togglePanel() {
 function openDashboard() {
   panel?.hide()
   if (dashboard) {
+    if (dashboard.isMinimized()) dashboard.unminimize()
     dashboard.activate()
     return dashboard
   }
+  let frame: { x?: number; y?: number; width: number; height: number } = {
+    width: 1100,
+    height: 740,
+  }
+  try {
+    const saved = JSON.parse(readFileSync(dashboardFrameFile, "utf8"))
+    if (
+      [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) &&
+      saved.width >= 860 &&
+      saved.height >= 600 &&
+      Screen.getAllDisplays().some(
+        ({ bounds }) =>
+          saved.x < bounds.x + bounds.width &&
+          saved.x + saved.width > bounds.x &&
+          saved.y < bounds.y + bounds.height &&
+          saved.y + saved.height > bounds.y,
+      )
+    )
+      frame = saved
+  } catch {}
   dashboard = new BrowserWindow({
     title: "CoTray",
     url: `${url}?dashboard`,
     rpc: dashboardRpc,
-    frame: { width: 880, height: 600 },
+    frame,
+    hidden: true,
   })
+  const window = dashboard
+  const initialFrame = window.getFrame()
+  window.setFrame(frame.x ?? initialFrame.x, frame.y ?? initialFrame.y, frame.width, frame.height)
+  window.show()
+  const saveFrame = () => {
+    const current = window.getFrame()
+    if (current.width < 860 || current.height < 600) {
+      window.setSize(Math.max(current.width, 860), Math.max(current.height, 600))
+      return
+    }
+    try {
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(dashboardFrameFile, JSON.stringify(current))
+    } catch {}
+  }
+  window.on("resize", saveFrame)
+  window.on("move", saveFrame)
+  window.on("will-close", saveFrame)
   dashboard.on("close", () => {
     dashboard = undefined
   })
@@ -195,10 +257,12 @@ const makeRPC = () =>
               return {
                 error:
                   "Unable to update credentials. Check Keychain and storage access, then retry.",
+                errorCode: "credentialsUpdate" as const,
               }
             }
           }
-          if (current !== signInGeneration) return { error: "Sign in cancelled." }
+          if (current !== signInGeneration)
+            return { error: "Sign in cancelled.", errorCode: "signInCancelled" as const }
           return auth.signIn(credentials)
         }, bundledCredentials),
         signOut: async () => {
@@ -212,28 +276,87 @@ const makeRPC = () =>
           await auth.cancelSignIn()
         },
         smoke: () => smoke,
+        sidebarCollapsed: () => {
+          try {
+            return JSON.parse(readFileSync(sidebarFile, "utf8")) === true
+          } catch {
+            return false
+          }
+        },
+        setSidebarCollapsed: ({ collapsed }) => {
+          mkdirSync(configDir, { recursive: true })
+          writeFileSync(sidebarFile, JSON.stringify(collapsed))
+        },
+        closeDashboard: () => {
+          dashboard?.close()
+        },
         openDashboard: () => {
           openDashboard()
         },
-        smokeDashboard: async () => {
-          if (!smoke || !dashboard?.isVisible()) throw new Error("Dashboard did not open")
-          const first = dashboard
-          console.log("CO_TRAY_DASHBOARD_OPEN")
-          openDashboard()
-          if (dashboard !== first || !dashboard.isVisible())
-            throw new Error("Dashboard was replaced")
-          console.log("CO_TRAY_DASHBOARD_REUSED")
-          await new Promise<void>((resolve) => {
-            first.on("close", () => resolve())
-            first.close()
+        smokeDashboard: () => {
+          if (!smoke) throw new Error("Smoke test is disabled")
+          void (async () => {
+            if (!dashboard?.isVisible()) throw new Error("Dashboard did not open")
+            const first = dashboard
+            const initial = first.getFrame()
+            if (
+              initial.width < 860 ||
+              initial.height < 600 ||
+              initial.width > 1100 ||
+              initial.height > 740
+            )
+              throw new Error(`Unexpected dashboard size: ${initial.width}x${initial.height}`)
+            console.log("CO_TRAY_DASHBOARD_OPEN")
+            openDashboard()
+            if (dashboard !== first || !dashboard.isVisible())
+              throw new Error("Dashboard was replaced")
+            console.log("CO_TRAY_DASHBOARD_REUSED")
+            first.setSize(700, 500)
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            const minimum = first.getSize()
+            if (minimum.width < 860 || minimum.height < 600)
+              throw new Error("Dashboard is smaller than its minimum size")
+            first.setFrame(initial.x + 20, initial.y + 20, 1000, 700)
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            const resized = first.getFrame()
+            await new Promise<void>((resolve) => {
+              first.on("close", () => resolve())
+              first.close()
+            })
+            if (dashboard) throw new Error("Dashboard did not close")
+            console.log("CO_TRAY_DASHBOARD_CLOSED")
+            smokeClosedAt = Date.now()
+            await new Promise<void>((resolve, reject) => {
+              smokeBackgroundUpdate = resolve
+              setTimeout(
+                () => reject(new Error("No scheduled refresh while Dashboard was closed")),
+                70_000,
+              )
+            })
+            smokeBackgroundUpdate = undefined
+            console.log("CO_TRAY_SCHEDULED_REFRESH_WHILE_CLOSED")
+            const reopened = openDashboard()
+            if (reopened === first || !reopened.isVisible()) {
+              throw new Error("Dashboard did not reopen")
+            }
+            const restored = reopened.getFrame()
+            if (
+              Object.keys(resized).some(
+                (key) =>
+                  resized[key as keyof typeof resized] !== restored[key as keyof typeof restored],
+              )
+            )
+              throw new Error("Dashboard frame was not restored")
+            console.log("CO_TRAY_DASHBOARD_FRAME_RESTORED")
+            console.log("CO_TRAY_DASHBOARD_REOPENED")
+            refresh.close()
+            oauth.stop()
+            console.log("CO_TRAY_QUIT")
+            setTimeout(() => quit(0), 50)
+          })().catch((error) => {
+            console.error("CO_TRAY_SMOKE_FAILED", error)
+            quit(1)
           })
-          if (dashboard) throw new Error("Dashboard did not close")
-          console.log("CO_TRAY_DASHBOARD_CLOSED")
-          const reopened = openDashboard()
-          if (reopened === first || !reopened.isVisible()) {
-            throw new Error("Dashboard did not reopen")
-          }
-          console.log("CO_TRAY_DASHBOARD_REOPENED")
         },
         quitApp: () => {
           refresh.close()
@@ -264,5 +387,5 @@ if (smoke) {
   if (!tray.visible || isDockIconVisible() || panel) quit(1)
   console.log("CO_TRAY_STARTED")
   togglePanel()
-  setTimeout(() => quit(1), 15000)
+  setTimeout(() => quit(1), 85_000)
 }

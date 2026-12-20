@@ -1,0 +1,51 @@
+const translations = {
+  account: ["Account", "账号"],
+  active: ["Active", "活跃分配"],
+  alerts: ["Alerts", "提醒"],
+  allHistory: ["All history", "全部历史"],
+  balance: ["Balance", "余额"],
+  collapseSidebar: ["Collapse sidebar", "折叠侧边栏"],
+  comingSoon: ["Coming soon.", "即将推出。"],
+  cuRate: ["CU rate", "CU 费率"],
+  custom: ["Custom", "自定义"],
+  dashboard: ["Dashboard", "仪表盘"],
+  dateRange: ["Date range", "日期范围"],
+  endDate: ["End date", "结束日期"],
+  expandSidebar: ["Expand sidebar", "展开侧边栏"],
+  language: ["Language", "语言"],
+  last24Hours: ["Last 24 hours", "过去 24 小时"],
+  last30Days: ["Last 30 days", "过去 30 天"],
+  last7Days: ["Last 7 days", "过去 7 天"],
+  lastUpdated: ["Last updated", "上次更新"],
+  loadingDashboard: ["Loading dashboard", "正在加载仪表盘"],
+  loadingHistory: ["Loading history…", "正在加载历史记录…"],
+  noHistoryForThisDateRangeYet: ["No history for this date range yet.", "此日期范围暂无历史记录。"],
+  notYetUpdated: ["Not yet updated", "尚未更新"],
+  overview: ["Overview", "总览"],
+  refresh: ["Refresh", "刷新"],
+  refreshing: ["Refreshing…", "正在刷新…"],
+  resources: ["Resources", "资源"],
+  retry: ["Retry", "重试"],
+  sessions: ["Sessions", "会话"],
+  settings: ["Settings", "设置"],
+  sidebar: ["Sidebar", "侧边栏"],
+  signInAgain: ["Sign in again", "重新登录"],
+  signInToViewAccountMetrics: ["Sign in to view account metrics.", "登录后查看账号指标。"],
+  stale: ["Stale", "已过期"],
+  startDate: ["Start date", "开始日期"],
+  startDateMustBeBeforeEndDate: [
+    "Start date must be before end date.",
+    "开始日期必须早于结束日期。",
+  ],
+  system: ["System", "系统语言"],
+  unableToLoadHistory: ["Unable to load history.", "无法加载历史记录。"],
+  unavailable: ["Unavailable", "不可用"],
+  updated: ["Updated", "更新于"],
+  usage: ["Usage", "用量"],
+} as const
+export type TranslationKey = keyof typeof translations
+export type Language = "system" | "zh-CN" | "en"
+
+export function translateDashboard(key: TranslationKey, zh: boolean) {
+  return translations[key][zh ? 1 : 0]
+}

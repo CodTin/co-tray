@@ -14,7 +14,7 @@ test.each([
   const data = createColabData(async () => {
     throw new Error(cause)
   })
-  expect(await data.balance()).toEqual({ error: message })
+  expect(await data.balance()).toMatchObject({ error: message })
 })
 
 test("reads zero and sessions without exposing proxy tokens", async () => {
@@ -53,8 +53,10 @@ test("returns a sanitized error for failed responses", async () => {
     "fetch",
     vi.fn(async () => new Response("secret", { status: 401 })),
   )
-  expect(await createColabData(async () => "secret").balance()).toEqual({
+  expect(await createColabData(async () => "secret").balance()).toMatchObject({
     error: "Sign in required. Please sign in again.",
+    authState: "required",
+    errorCode: "signInRequired",
   })
 })
 
@@ -71,7 +73,7 @@ test("a timed out balance request does not delay sessions", async () => {
   const api = createColabData(async () => "secret", 20)
   const pending = api.balance()
   expect(await api.sessions()).toEqual({ sessions: [], complete: false })
-  expect(await pending).toEqual({ error: "Balance request timed out." })
+  expect(await pending).toMatchObject({ error: "Balance request timed out." })
 })
 
 test("reports safe status, invalid response and network failures without response content", async () => {
@@ -80,12 +82,16 @@ test("reports safe status, invalid response and network failures without respons
     vi.fn(async () => new Response("private", { status: 403 })),
   )
   const api = createColabData(async () => "secret")
-  expect(await api.balance()).toEqual({ error: "Balance request failed (Colab API HTTP 403)." })
+  expect(await api.balance()).toMatchObject({
+    error: "Balance request failed (Colab API HTTP 403).",
+    errorCode: "balanceHttp",
+    httpStatus: 403,
+  })
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("private")),
   )
-  expect(await api.sessions()).toEqual({
+  expect(await api.sessions()).toMatchObject({
     error: "Unable to read sessions: invalid server response.",
   })
   vi.stubGlobal(
@@ -94,7 +100,7 @@ test("reports safe status, invalid response and network failures without respons
       throw new Error("secret")
     }),
   )
-  expect(await api.balance()).toEqual({
+  expect(await api.balance()).toMatchObject({
     error: "Unable to contact Colab for balance. Check your network.",
   })
 })
@@ -103,11 +109,11 @@ test("bounds token acquisition and stops subsequent requests", async () => {
   const fetchMock = vi.fn()
   vi.stubGlobal("fetch", fetchMock)
   const api = createColabData(() => new Promise(() => {}), 20)
-  expect(await api.balance()).toEqual({ error: "Balance request timed out." })
+  expect(await api.balance()).toMatchObject({ error: "Balance request timed out." })
   const pending = api.sessions()
   api.stop()
-  expect(await pending).toEqual({ error: "Unable to read sessions." })
-  expect(await api.balance()).toEqual({ error: "Unable to read balance." })
+  expect(await pending).toMatchObject({ error: "Unable to read sessions." })
+  expect(await api.balance()).toMatchObject({ error: "Unable to read balance." })
   expect(fetchMock).not.toHaveBeenCalled()
 })
 

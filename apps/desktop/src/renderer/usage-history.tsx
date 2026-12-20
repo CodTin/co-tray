@@ -100,7 +100,7 @@ function timestampFor(x: number, domain: TimeDomain) {
   return domain.start + (x / WIDTH) * (domain.end - domain.start)
 }
 
-type ChartEvent = ReactPointerEvent<SVGSVGElement> | ReactMouseEvent<SVGSVGElement>
+type ChartEvent = ReactPointerEvent<HTMLElement> | ReactMouseEvent<HTMLElement>
 
 function pointX(event: ChartEvent) {
   const rect = event.currentTarget.getBoundingClientRect()
@@ -217,13 +217,10 @@ function MetricChart({
     >
       <figcaption className="font-semibold">{label}</figcaption>
       {points.length ? (
-        <svg
-          role="img"
-          aria-label={label}
-          data-domain={`${new Date(chartDomain.start).toISOString()}..${new Date(chartDomain.end).toISOString()}`}
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="mt-3 h-44 w-full touch-none"
-          preserveAspectRatio="none"
+        <button
+          type="button"
+          aria-label={`${label}. ${text("dragToZoom")}`}
+          className="mt-3 block w-full touch-none border-0 bg-transparent p-0 text-inherit"
           onPointerDown={(event) => {
             const x = pointX(event)
             dragStartRef.current = x
@@ -252,78 +249,87 @@ function MetricChart({
             if (dragStart === null) onHoverTimestamp(null)
           }}
         >
-          {segments.map((items, index) => (
-            <path
-              key={index}
-              d={items
-                .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
-                .join(" ")}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="3"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {pointsWithCoordinates.map((point, index) => (
-            <circle
-              key={`${point.sample.collected_at}-${index}`}
-              data-testid="usage-history-point"
-              data-raw-value={String(point.value)}
-              cx={point.x}
-              cy={point.y}
-              r="4"
-              fill="currentColor"
-            >
-              <title>{pointTitle(metric, point)}</title>
-            </circle>
-          ))}
-          {hoveredX !== null && (
-            <>
-              <line
-                x1={hoveredX}
-                x2={hoveredX}
-                y1="0"
-                y2={HEIGHT}
+          <svg
+            role="img"
+            aria-label={label}
+            data-domain={`${new Date(chartDomain.start).toISOString()}..${new Date(chartDomain.end).toISOString()}`}
+            viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+            className="h-44 w-full"
+            preserveAspectRatio="none"
+          >
+            {segments.map((items, index) => (
+              <path
+                key={index}
+                d={items
+                  .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
+                  .join(" ")}
+                fill="none"
                 stroke="currentColor"
-                strokeDasharray="4 4"
+                strokeWidth="3"
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+            {pointsWithCoordinates.map((point, index) => (
+              <circle
+                key={`${point.sample.collected_at}-${index}`}
+                data-testid="usage-history-point"
+                data-raw-value={String(point.value)}
+                cx={point.x}
+                cy={point.y}
+                r="4"
+                fill="currentColor"
+              >
+                <title>{pointTitle(metric, point)}</title>
+              </circle>
+            ))}
+            {hoveredX !== null && (
+              <>
+                <line
+                  x1={hoveredX}
+                  x2={hoveredX}
+                  y1="0"
+                  y2={HEIGHT}
+                  stroke="currentColor"
+                  strokeDasharray="4 4"
+                  aria-hidden="true"
+                />
+                {hovered && hoveredY !== null && (
+                  <>
+                    <line
+                      x1="0"
+                      x2={WIDTH}
+                      y1={hoveredY}
+                      y2={hoveredY}
+                      stroke="currentColor"
+                      strokeDasharray="4 4"
+                      aria-hidden="true"
+                    />
+                    <title>{pointTitle(metric, hovered)}</title>
+                  </>
+                )}
+              </>
+            )}
+            {dragLeft !== null && dragWidth !== null && (
+              <rect
+                x={dragLeft}
+                y="0"
+                width={dragWidth}
+                height={HEIGHT}
+                fill="currentColor"
+                fillOpacity="0.12"
                 aria-hidden="true"
               />
-              {hovered && hoveredY !== null && (
-                <>
-                  <line
-                    x1="0"
-                    x2={WIDTH}
-                    y1={hoveredY}
-                    y2={hoveredY}
-                    stroke="currentColor"
-                    strokeDasharray="4 4"
-                    aria-hidden="true"
-                  />
-                  <title>{pointTitle(metric, hovered)}</title>
-                </>
-              )}
-            </>
-          )}
-          {dragLeft !== null && dragWidth !== null && (
+            )}
             <rect
-              x={dragLeft}
+              x="0"
               y="0"
-              width={dragWidth}
+              width={WIDTH}
               height={HEIGHT}
-              fill="currentColor"
-              fillOpacity="0.12"
-              aria-hidden="true"
+              fill="transparent"
+              aria-label={text("dragToZoom")}
             />
-          )}
-          <rect
-            x="0"
-            y="0"
-            width={WIDTH}
-            height={HEIGHT}
-            fill="transparent"
-            aria-label={text("dragToZoom")}
-          />
-        </svg>
+          </svg>
+        </button>
       ) : (
         <p className="mt-3 text-sm">{text(descriptor.noSamples)}</p>
       )}

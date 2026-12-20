@@ -30,7 +30,6 @@ export function usePanelState(
   useEffect(() => {
     let active = true
     const current = generation.current
-    setIdentity(null)
     if (signedIn) {
       identityPending.current = true
       void rpc.request
@@ -54,13 +53,20 @@ export function usePanelState(
     const current = generation.current
     void rpc.request.oauthSignedIn().then(
       (value) => {
-        if (current === generation.current) setSignedIn(value)
+        if (current === generation.current) {
+          setIdentity(null)
+          setSignedIn(value)
+        }
       },
       () => {
         if (current === generation.current) {
           keychainFailed.current = true
-          setSignedIn(verifiedByRefresh.current)
-          if (!verifiedByRefresh.current) setAuthError("Unable to access Keychain.")
+          const recovered = verifiedByRefresh.current
+          setIdentity(null)
+          setSignedIn(recovered)
+          if (!recovered) {
+            setAuthError("Unable to access Keychain.")
+          }
         }
       },
     )
@@ -96,6 +102,7 @@ export function usePanelState(
       )
       if (authFailure) {
         setSignedIn(false)
+        setIdentity(null)
         setAuthError(authFailure)
       }
       if (

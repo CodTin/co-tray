@@ -23,6 +23,19 @@ export type RuntimeSpec = {
   shape: string
 }
 
+export type ResourceSpec = RuntimeSpec & {
+  eligible?: boolean
+  eligibilityConflict?: boolean
+}
+
+export type RuntimeSpecsResult = {
+  listed: boolean
+  specs: ResourceSpec[]
+  error?: string
+  errorCode?: ErrorCode
+  httpStatus?: number
+}
+
 export type SessionStatus = "Active" | "Last seen" | "Ended"
 
 export type SessionHistory = {
@@ -126,6 +139,7 @@ export type DesktopRPC = {
         params: { start?: string; end?: string } | undefined
         response: HistoryResponse
       }
+      runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }

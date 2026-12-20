@@ -38,6 +38,17 @@ export const errorMessages = {
   rateUnavailable: ["CU rate unavailable.", "CU 费率不可用。"],
   assignmentsUnavailable: ["Assignment count unavailable.", "活跃分配数不可用。"],
   historyFailed: ["Unable to load history.", "无法加载历史记录。"],
+  runtimeSpecsNetwork: [
+    "Unable to contact Colab for runtime specs. Check your network.",
+    "无法从 Colab 获取运行规格，请检查网络。",
+  ],
+  runtimeSpecsInvalid: [
+    "Unable to read runtime specs: invalid server response.",
+    "无法读取运行规格：服务器响应无效。",
+  ],
+  runtimeSpecsTimeout: ["Runtime specs request timed out.", "运行规格请求超时。"],
+  runtimeSpecsFailed: ["Unable to load runtime specs.", "无法加载运行规格。"],
+  runtimeSpecsUnavailable: ["Runtime specs are unavailable.", "运行规格不可用。"],
   notConfigured: ["Google sign-in is not configured.", "尚未配置 Google 登录。"],
   signInInProgress: ["Sign in is already in progress.", "正在登录。"],
   signOutInProgress: ["Sign out is in progress.", "正在退出登录。"],
@@ -67,13 +78,17 @@ export const errorMessages = {
     "无法启动浏览器登录，请检查系统后重试。",
   ],
 } as const
-export type ErrorCode = keyof typeof errorMessages | "balanceHttp"
+export type ErrorCode = keyof typeof errorMessages | "balanceHttp" | "runtimeSpecsHttp"
 export type ErrorInfo = { error?: string; errorCode?: ErrorCode; httpStatus?: number }
 export function errorText(code: ErrorCode, zh = false, status?: number): string {
   if (code === "balanceHttp")
     return zh
       ? `余额请求失败（Colab API HTTP ${status}）。`
       : `Balance request failed (Colab API HTTP ${status}).`
+  if (code === "runtimeSpecsHttp")
+    return zh
+      ? `运行规格请求失败（Colab API HTTP ${status}）。`
+      : `Runtime specs request failed (Colab API HTTP ${status}).`
   return errorMessages[code][zh ? 1 : 0]
 }
 export function legacyErrorCode(message: string): ErrorCode | undefined {

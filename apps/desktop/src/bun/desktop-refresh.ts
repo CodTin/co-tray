@@ -1,5 +1,11 @@
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
-import { normalizeSessions, type BalanceStatus, type DesktopRPC, type Session } from "../rpc"
+import {
+  normalizeSessions,
+  type BalanceStatus,
+  type DesktopRPC,
+  type RuntimeSpecsResult,
+  type Session,
+} from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -11,6 +17,7 @@ function identityErrorCode(error: unknown): ErrorCode {
 
 export function createDesktopRefresh(
   data: Pick<ReturnType<typeof createColabData>, "sessions"> & {
+    runtimeSpecs?: () => Promise<RuntimeSpecsResult>
     balance: () => Promise<BalanceStatus>
     identity: () => Promise<{ id: string; email: string }>
     trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
@@ -224,6 +231,34 @@ export function createDesktopRefresh(
       }
       if (closed || current !== generation) throw new Error("History request cancelled")
       return history.query(account.id, range)
+    },
+    async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
+      if (paused) throw new Error("Sign in required")
+      const current = generation
+      let account: { id: string; email: string } | undefined
+      try {
+        account = await data.identity()
+      } catch (error) {
+        account = await data.trustedIdentity?.()
+        if (!account) throw error
+      }
+      if (closed || current !== generation) throw new Error("Runtime specs request cancelled")
+      if (!data.runtimeSpecs)
+        return {
+          listed: false,
+          specs: [],
+          error: "Runtime specs are unavailable.",
+          errorCode: "runtimeSpecsUnavailable",
+        }
+      const result = await data.runtimeSpecs()
+      if (closed || current !== generation)
+        return {
+          listed: false,
+          specs: [],
+          error: "Signed out.",
+          errorCode: "signedOut",
+        }
+      return result
     },
     refresh: (manual = false) =>
       closed

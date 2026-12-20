@@ -54,6 +54,163 @@ test("dashboard shows account avatar, email, and subscription in sidebar and ove
   expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
 })
 
+test("Resources renders every returned spec by category, shape, and eligibility", async () => {
+  const specs = [
+    ["VARIANT_CPU", "NONE", "SHAPE_STANDARD", true],
+    ["VARIANT_CPU", "NONE", "SHAPE_HIGHMEM", true],
+    ["VARIANT_GPU", "T4", "SHAPE_STANDARD", true],
+    ["VARIANT_GPU", "T4", "SHAPE_HIGHMEM", false],
+    ["VARIANT_GPU", "L4", "SHAPE_STANDARD", undefined],
+    ["VARIANT_GPU", "A100", "SHAPE_STANDARD", true],
+    ["VARIANT_GPU", "A100", "SHAPE_HIGHMEM", true],
+    ["VARIANT_GPU", "H100", "SHAPE_STANDARD", false],
+    ["VARIANT_TPU", "V5E", "SHAPE_STANDARD", true],
+    ["VARIANT_TPU", "V5E", "SHAPE_HIGHMEM", true],
+    ["VARIANT_TPU", "V6E", "SHAPE_STANDARD", undefined],
+  ].map(([variant, accelerator, shape, eligible]) => ({
+    variant,
+    accelerator,
+    shape,
+    ...(eligible === undefined ? {} : { eligible }),
+  }))
+  const rpc = dashboardRpc({
+    runtimeSpecs: async () => ({ listed: true, specs }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+
+  expect(await screen.findByRole("region", { name: "CPU resources" })).toBeTruthy()
+  expect(screen.getByRole("region", { name: "GPU resources" })).toBeTruthy()
+  expect(screen.getByRole("region", { name: "TPU resources" })).toBeTruthy()
+  expect(document.querySelectorAll("[data-resource-row]").length).toBe(11)
+  expect(
+    document.querySelectorAll('[data-resource-row][data-eligibility="eligible"]'),
+  ).toHaveLength(7)
+  expect(
+    document.querySelectorAll('[data-resource-row][data-eligibility="ineligible"]'),
+  ).toHaveLength(2)
+  expect(document.querySelectorAll('[data-resource-row][data-eligibility="unknown"]')).toHaveLength(
+    2,
+  )
+  expect(screen.getAllByText("T4")).toHaveLength(2)
+  expect(screen.getAllByText("High memory")).toHaveLength(4)
+  expect(screen.getByText("Qualification does not guarantee real-time inventory.")).toBeTruthy()
+})
+
+test("Resources localizes category labels in Chinese", async () => {
+  localStorage.setItem("dashboard-language", "zh-CN")
+  try {
+    const rpc = dashboardRpc({
+      runtimeSpecs: async () => ({
+        listed: true,
+        specs: [
+          { variant: "VARIANT_CPU", accelerator: "NONE", shape: "SHAPE_STANDARD" },
+          { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+          { variant: "VARIANT_TPU", accelerator: "V5E", shape: "SHAPE_STANDARD" },
+        ],
+      }),
+    })
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    await screen.findByText("1.00 CU")
+    fireEvent.click(screen.getByRole("button", { name: "资源" }))
+
+    expect(await screen.findByRole("region", { name: "CPU 资源" })).toBeTruthy()
+    expect(screen.getByRole("region", { name: "GPU 资源" })).toBeTruthy()
+    expect(screen.getByRole("region", { name: "TPU 资源" })).toBeTruthy()
+  } finally {
+    localStorage.removeItem("dashboard-language")
+  }
+})
+
+test("Resources marks source conflicts as unknown with an explanation", async () => {
+  const rpc = dashboardRpc({
+    runtimeSpecs: async () => ({
+      listed: true,
+      specs: [
+        {
+          variant: "VARIANT_GPU",
+          accelerator: "T4",
+          shape: "SHAPE_STANDARD",
+          eligibilityConflict: true,
+        },
+      ],
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+
+  const row = await screen.findByRole("row", { name: /T4/ })
+  expect(row.getAttribute("data-eligibility")).toBe("unknown")
+  expect(screen.getByText("Sources conflict; eligibility is unknown.")).toBeTruthy()
+})
+
+test.each([1, 3, 7])("Resources adapts to %s returned specs", async (count) => {
+  const specs = Array.from({ length: count }, (_, index) => ({
+    variant: "VARIANT_GPU",
+    accelerator: `GPU-${index}`,
+    shape: index % 2 ? "SHAPE_HIGHMEM" : "SHAPE_STANDARD",
+    eligible: index % 3 !== 0,
+  }))
+  const rpc = dashboardRpc({ runtimeSpecs: async () => ({ listed: true, specs }) })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  await screen.findByRole("region", { name: "GPU resources" })
+  expect(document.querySelectorAll("[data-resource-row]")).toHaveLength(count)
+})
+
+test.each([
+  ["empty", { listed: true, specs: [] }, "No runtime specs were returned."],
+  ["unlisted", { listed: false, specs: [] }, "Runtime specs were not listed by Colab."],
+  [
+    "failure",
+    { listed: false, specs: [], errorCode: "runtimeSpecsFailed" },
+    "Unable to load runtime specs.",
+  ],
+] as const)("Resources distinguishes %s runtime spec state", async (_name, result, message) => {
+  const rpc = dashboardRpc({ runtimeSpecs: async () => result })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  expect(await screen.findByText(message)).toBeTruthy()
+  expect(document.querySelector("[data-resource-inventory-note]")?.textContent).toContain(
+    "Qualification does not guarantee real-time inventory.",
+  )
+})
+
+test("Resources ignores a late response after account switching", async () => {
+  let reset: (() => void) | undefined
+  let release!: (value: { listed: boolean; specs: unknown[] }) => void
+  const rpc = dashboardRpc({
+    runtimeSpecs: () =>
+      new Promise<{ listed: boolean; specs: unknown[] }>((resolve) => {
+        release = resolve
+      }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(_update, clear) => {
+        reset = clear
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  expect(await screen.findByText("Loading runtime specs…")).toBeTruthy()
+  act(() => reset?.())
+  await act(async () => {
+    release({
+      listed: true,
+      specs: [{ variant: "VARIANT_GPU", accelerator: "OLD", shape: "SHAPE_STANDARD" }],
+    })
+  })
+  expect(screen.queryByText("OLD")).toBeNull()
+})
+
 test("dashboard keeps legacy subscription aliases compatible at the display boundary", async () => {
   const rpc = {
     request: {

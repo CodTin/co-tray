@@ -276,6 +276,233 @@ test("reads all reported account metrics, including zero", async () => {
   })
 })
 
+test("reads and sanitizes runtime specs without turning omitted eligibility into denial", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("ccu-info")) return Response.json({})
+      expect(url).toBe("https://colaboratory.googleapis.com/v1beta/runtimespecs")
+      return Response.json({
+        runtimeSpecs: [
+          {
+            key: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+            eligible: true,
+          },
+          { key: { variant: "VARIANT_GPU", accelerator: "H100", shape: "SHAPE_STANDARD" } },
+        ],
+      })
+    }),
+  )
+
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [
+      {
+        variant: "VARIANT_GPU",
+        accelerator: "T4",
+        shape: "SHAPE_STANDARD",
+        eligible: true,
+      },
+      { variant: "VARIANT_GPU", accelerator: "H100", shape: "SHAPE_STANDARD" },
+    ],
+  })
+})
+
+test("keeps omitted eligibility unknown and explains a conflicting model source", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("runtimespecs"))
+        return Response.json({
+          runtimeSpecs: [
+            { key: { variant: "VARIANT_GPU", accelerator: "H100", shape: "SHAPE_STANDARD" } },
+            {
+              key: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+              eligible: true,
+            },
+          ],
+        })
+      return Response.json({ ineligibleGpus: ["H100", "T4"] })
+    }),
+  )
+
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [
+      {
+        variant: "VARIANT_GPU",
+        accelerator: "H100",
+        shape: "SHAPE_STANDARD",
+      },
+      {
+        variant: "VARIANT_GPU",
+        accelerator: "T4",
+        shape: "SHAPE_STANDARD",
+        eligibilityConflict: true,
+      },
+    ],
+  })
+})
+
+test("keeps an explicit denial when ccu-info has no matching model evidence", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("runtimespecs"))
+        return Response.json({
+          runtimeSpecs: [
+            {
+              key: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_HIGHMEM" },
+              eligible: false,
+            },
+          ],
+        })
+      return Response.json({ eligibleGpus: ["L4"] })
+    }),
+  )
+
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [
+      {
+        variant: "VARIANT_GPU",
+        accelerator: "T4",
+        shape: "SHAPE_HIGHMEM",
+        eligible: false,
+      },
+    ],
+  })
+})
+
+test("does not cross variants when matching ccu-info model evidence", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("runtimespecs"))
+        return Response.json({
+          runtimeSpecs: [
+            {
+              key: { variant: "VARIANT_TPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+              eligible: true,
+            },
+          ],
+        })
+      return Response.json({ ineligibleGpus: ["T4"] })
+    }),
+  )
+
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [
+      {
+        variant: "VARIANT_TPU",
+        accelerator: "T4",
+        shape: "SHAPE_STANDARD",
+        eligible: true,
+      },
+    ],
+  })
+})
+
+test("preserves runtime specs when the auxiliary ccu-info request fails", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("runtimespecs"))
+        return Response.json({
+          runtimeSpecs: [
+            {
+              key: { variant: "VARIANT_GPU", accelerator: "T4", shape: "SHAPE_STANDARD" },
+              eligible: true,
+            },
+            { key: { variant: "VARIANT_GPU", accelerator: "H100", shape: "SHAPE_STANDARD" } },
+          ],
+        })
+      throw new Error("ccu-info unavailable")
+    }),
+  )
+
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [
+      {
+        variant: "VARIANT_GPU",
+        accelerator: "T4",
+        shape: "SHAPE_STANDARD",
+        eligible: true,
+      },
+      { variant: "VARIANT_GPU", accelerator: "H100", shape: "SHAPE_STANDARD" },
+    ],
+  })
+})
+
+test("distinguishes empty and unlisted runtime spec responses", async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal("fetch", fetchMock)
+  fetchMock.mockResolvedValueOnce(Response.json({ runtimeSpecs: [] }))
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: true,
+    specs: [],
+  })
+  fetchMock.mockResolvedValueOnce(Response.json({}))
+  expect(await createColabData(async () => "token").runtimeSpecs()).toEqual({
+    listed: false,
+    specs: [],
+  })
+})
+
+test("reports malformed runtime specs as a request failure", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ runtimeSpecs: [{ key: { accelerator: "secret" } }] })),
+  )
+  expect(await createColabData(async () => "token").runtimeSpecs()).toMatchObject({
+    listed: false,
+    specs: [],
+    errorCode: "runtimeSpecsInvalid",
+    error: "Unable to read runtime specs: invalid server response.",
+  })
+})
+
+test("keeps scoped runtime specs failure codes for network, HTTP, and timeout errors", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new Error("private")
+    }),
+  )
+  expect(await createColabData(async () => "token").runtimeSpecs()).toMatchObject({
+    listed: false,
+    errorCode: "runtimeSpecsNetwork",
+  })
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("private", { status: 503 })),
+  )
+  expect(await createColabData(async () => "token").runtimeSpecs()).toMatchObject({
+    listed: false,
+    errorCode: "runtimeSpecsHttp",
+    httpStatus: 503,
+  })
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          }),
+        ),
+    ),
+  )
+  expect(await createColabData(async () => "token", 20).runtimeSpecs()).toMatchObject({
+    listed: false,
+    errorCode: "runtimeSpecsTimeout",
+  })
+})
+
 test("validates metrics independently when balance or count is invalid", async () => {
   vi.stubGlobal(
     "fetch",

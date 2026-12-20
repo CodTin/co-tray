@@ -2,7 +2,15 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type { AccountIdentity, BalanceStatus, DesktopRPC, Session, SessionResult } from "../rpc"
+import type {
+  AccountIdentity,
+  BalanceStatus,
+  DesktopRPC,
+  HistoryResponse,
+  HistorySample,
+  Session,
+  SessionResult,
+} from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
@@ -12,7 +20,8 @@ import {
   type Page,
 } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
-import { historyQueryRange, type DateRangeSelection } from "./history-range"
+import { hasHistoryRecords, normalizeHistorySamples } from "./history-data"
+import { historyQueryRange, isDateRangeSelection, type DateRangeSelection } from "./history-range"
 import { Sessions } from "./sessions"
 import {
   parseSubscriptionTier,
@@ -42,8 +51,6 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
-type HistoryResponse = Awaited<ReturnType<RPC["request"]["history"]>>
-type TrendSample = { collected_at: string; balance: number | null; balance_valid: number }
 type SessionState = {
   rows: Session[] | null
   updatedAt: number | null
@@ -94,7 +101,7 @@ function authState(value: BalanceStatus) {
   return undefined
 }
 
-function balanceSampleIsValid(sample: TrendSample) {
+function balanceSampleIsValid(sample: HistorySample) {
   return (
     sample.balance_valid === 1 &&
     typeof sample.balance === "number" &&
@@ -122,16 +129,9 @@ function BalanceTrend({
         {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
       </p>
     )
-  if (!result || (result.samples.length === 0 && result.balances.length === 0))
-    return <p>{text("noBalanceHistory")}</p>
+  if (!result || !hasHistoryRecords(result)) return <p>{text("noBalanceHistory")}</p>
 
-  const samples: TrendSample[] = result.samples.length
-    ? result.samples.map(({ collected_at, balance, balance_valid }) => ({
-        collected_at,
-        balance,
-        balance_valid,
-      }))
-    : result.balances.map((sample) => ({ ...sample, balance_valid: 1 }))
+  const samples = normalizeHistorySamples(result)
   const valid = samples.filter(balanceSampleIsValid)
   if (!valid.length) return <p>{text("noValidBalanceSamples")}</p>
 
@@ -140,12 +140,12 @@ function BalanceTrend({
   const maximum = Math.max(...values)
   const width = 640
   const height = 180
-  type TrendPoint = { x: number; y: number; sample: TrendSample; gapBefore: boolean }
+  type TrendPoint = { x: number; y: number; sample: HistorySample; gapBefore: boolean }
   const points = samples.map((sample, index) => {
     const timestamp = Date.parse(sample.collected_at)
     const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
     const gapBefore =
-      previousTimestamp !== undefined && timestamp - previousTimestamp > 2 * 60 * 1000
+      previousTimestamp !== undefined && timestamp - previousTimestamp >= 2 * 60 * 1000
     if (!balanceSampleIsValid(sample)) return null
     const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
     const y = height - 20 - ((sample.balance! - minimum) / (maximum - minimum || 1)) * (height - 40)
@@ -208,193 +208,6 @@ function BalanceTrend({
   )
 }
 
-type UsageMetric = "balance" | "rate"
-type UsageMetricSample = {
-  collected_at: string
-  value: number | null
-  valid: number
-}
-
-function usageMetricSamples(result: HistoryResponse, metric: UsageMetric): UsageMetricSample[] {
-  if (metric === "balance" && result.samples.length === 0)
-    return result.balances.map(({ collected_at, balance }) => ({
-      collected_at,
-      value: balance,
-      valid: 1,
-    }))
-  return result.samples.map((sample) => ({
-    collected_at: sample.collected_at,
-    value: metric === "balance" ? sample.balance : sample.rate,
-    valid: metric === "balance" ? sample.balance_valid : sample.rate_valid,
-  }))
-}
-
-function usageMetricSampleIsValid(sample: UsageMetricSample) {
-  return (
-    sample.valid === 1 &&
-    typeof sample.value === "number" &&
-    Number.isFinite(sample.value) &&
-    Number.isFinite(Date.parse(sample.collected_at))
-  )
-}
-
-function UsageMetricChart({
-  result,
-  metric,
-  zh,
-}: {
-  result: HistoryResponse | null
-  metric: UsageMetric
-  zh: boolean
-}) {
-  const text = (key: TranslationKey) => translateDashboard(key, zh)
-  const title = text(metric === "balance" ? "balanceHistory" : "rateHistory")
-  const samples = result ? usageMetricSamples(result, metric) : []
-  const valid = samples.filter(usageMetricSampleIsValid)
-  const chartId = `usage-${metric}-history`
-
-  if (!result || samples.length === 0)
-    return (
-      <section
-        id={chartId}
-        data-dashboard-chart={metric}
-        tabIndex={-1}
-        aria-label={title}
-        className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-      >
-        <h2 className="font-semibold">{title}</h2>
-        <p className="mt-3">{text(metric === "balance" ? "noBalanceHistory" : "noRateHistory")}</p>
-      </section>
-    )
-
-  if (!valid.length)
-    return (
-      <section
-        id={chartId}
-        data-dashboard-chart={metric}
-        tabIndex={-1}
-        aria-label={title}
-        className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-      >
-        <h2 className="font-semibold">{title}</h2>
-        <p className="mt-3">
-          {text(metric === "balance" ? "noValidBalanceSamples" : "noRateSamples")}
-        </p>
-      </section>
-    )
-
-  const values = valid.map((sample) => sample.value as number)
-  const minimum = Math.min(...values)
-  const maximum = Math.max(...values)
-  const width = 640
-  const height = 180
-  type TrendPoint = { x: number; y: number; sample: UsageMetricSample; gapBefore: boolean }
-  const points = samples.map((sample, index) => {
-    if (!usageMetricSampleIsValid(sample)) return null
-    const timestamp = Date.parse(sample.collected_at)
-    const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
-    const gapBefore =
-      previousTimestamp !== undefined &&
-      Number.isFinite(previousTimestamp) &&
-      timestamp - previousTimestamp > 2 * 60 * 1000
-    const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
-    const y = height - 20 - ((sample.value! - minimum) / (maximum - minimum || 1)) * (height - 40)
-    return { x, y, sample, gapBefore }
-  })
-  const segments: TrendPoint[][] = []
-  let segment: TrendPoint[] = []
-  points.forEach((point) => {
-    if (point && !point.gapBefore) segment.push(point)
-    else if (point) {
-      if (segment.length) segments.push(segment)
-      segment = [point]
-    } else if (segment.length) {
-      segments.push(segment)
-      segment = []
-    }
-  })
-  if (segment.length) segments.push(segment)
-  const hasGap =
-    samples.some((sample) => !usageMetricSampleIsValid(sample)) ||
-    points.some((point) => point?.gapBefore)
-  const formatValue = (value: number) =>
-    `${value.toFixed(2)} ${metric === "balance" ? "CU" : "CU/h"}`
-  return (
-    <section
-      id={chartId}
-      data-dashboard-chart={metric}
-      tabIndex={-1}
-      aria-label={title}
-      className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-    >
-      <h2 className="font-semibold">{title}</h2>
-      <svg
-        role="img"
-        aria-label={title}
-        viewBox={`0 0 ${width} ${height}`}
-        className="mt-3 h-44 w-full"
-        preserveAspectRatio="none"
-      >
-        {segments.map((items, index) => (
-          <path
-            key={index}
-            aria-label={`${title} ${index + 1}`}
-            d={items
-              .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
-              .join(" ")}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {points.map(
-          (point, index) =>
-            point && (
-              <circle key={index} cx={point.x} cy={point.y} r="4" fill="currentColor">
-                <title>
-                  {formatValue(point.sample.value as number)} ·{" "}
-                  {new Date(point.sample.collected_at).toLocaleString(zh ? "zh-CN" : "en")}
-                </title>
-              </circle>
-            ),
-        )}
-      </svg>
-      {hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
-    </section>
-  )
-}
-
-function UsageHistoryCharts({
-  result,
-  state,
-  zh,
-  onRetry,
-}: {
-  result: HistoryResponse | null
-  state: "loading" | "empty" | "ready" | "error"
-  zh: boolean
-  onRetry: () => void
-}) {
-  const text = (key: TranslationKey) => translateDashboard(key, zh)
-  if (state === "loading") return <output>{text("loadingHistory")}</output>
-  if (state === "error")
-    return (
-      <p>
-        {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
-      </p>
-    )
-  return (
-    <>
-      {state === "empty" && <p className="mb-4">{text("noHistoryForThisDateRangeYet")}</p>}
-      <div className="grid gap-4">
-        <UsageMetricChart result={result} metric="balance" zh={zh} />
-        <UsageMetricChart result={result} metric="rate" zh={zh} />
-      </div>
-    </>
-  )
-}
-
 export function Dashboard({
   rpc,
   subscribe,
@@ -426,13 +239,14 @@ export function Dashboard({
   }
   const [page, setPage] = useState<Page>("Overview")
   const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
-  const [dateRange, setDateRange] = useState("7")
+  const [dateRange, setDateRange] = useState<DateRangeSelection>("7")
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const customRangeInvalid =
     dateRange === "custom" &&
     Boolean(startDate && endDate) &&
     historyQueryRange("custom", startDate, endDate) === null
+  const customRangePending = dateRange === "custom" && (!startDate || !endDate)
   const [historyState, setHistoryState] = useState<"loading" | "empty" | "ready" | "error">(
     "loading",
   )
@@ -604,7 +418,7 @@ export function Dashboard({
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
     if (typeof rpc.request.history !== "function") return
-    const range = historyQueryRange(dateRange as DateRangeSelection, startDate, endDate)
+    const range = historyQueryRange(dateRange, startDate, endDate)
     if (range === null) return
     let active = true
     setHistoryState("loading")
@@ -614,7 +428,7 @@ export function Dashboard({
       .then((result) => {
         if (active) {
           setUsageHistory(result)
-          setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
+          setHistoryState(hasHistoryRecords(result) ? "ready" : "empty")
         }
       })
       .catch(() => {
@@ -649,7 +463,7 @@ export function Dashboard({
         .then((result) => {
           if (!active) return
           setTrend(result)
-          setTrendState(result.samples.length || result.balances.length ? "ready" : "empty")
+          setTrendState(hasHistoryRecords(result) ? "ready" : "empty")
         })
         .catch(() => {
           if (active) setTrendState("error")
@@ -873,6 +687,7 @@ export function Dashboard({
                     <select
                       value={dateRange}
                       onChange={(event) => {
+                        if (!isDateRangeSelection(event.target.value)) return
                         resetUsageHistoryForRangeChange()
                         setDateRange(event.target.value)
                       }}
@@ -950,7 +765,11 @@ export function Dashboard({
             {item !== "Overview"
               ? (providedContentForPage(item) ??
                 (item === "Usage" && signedIn ? (
-                  historyState === "loading" ? (
+                  customRangePending ? (
+                    <output>{t("customDatesRequired")}</output>
+                  ) : customRangeInvalid ? (
+                    <output>{t("startDateMustBeBeforeEndDate")}</output>
+                  ) : historyState === "loading" ? (
                     <output>{t("loadingHistory")}</output>
                   ) : historyState === "empty" ? (
                     <p>{t("noHistoryForThisDateRangeYet")}</p>

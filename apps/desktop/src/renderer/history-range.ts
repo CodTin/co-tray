@@ -1,6 +1,10 @@
 export type DateRangeSelection = "1" | "7" | "30" | "all" | "custom"
 export type HistoryQueryRange = { start?: string; end?: string }
 
+export function isDateRangeSelection(value: string): value is DateRangeSelection {
+  return value === "1" || value === "7" || value === "30" || value === "all" || value === "custom"
+}
+
 function parseDateInput(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
   const date = new Date(`${value}T00:00:00.000Z`)

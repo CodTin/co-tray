@@ -5,25 +5,22 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react"
 
+import type { HistoryResponse, HistorySample } from "../rpc"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { normalizeHistorySamples } from "./history-data"
 
-export type UsageSample = {
-  collected_at: string
-  balance: number | null
-  rate: number | null
-  balance_valid: number
-  rate_valid: number
-  balance_error: string | null
-  rate_error: string | null
-}
-
-export type UsageHistoryResult = {
-  balances: { collected_at: string; balance: number }[]
-  samples: UsageSample[]
-  sessions: unknown[]
-}
+export type UsageSample = HistorySample
+export type UsageHistoryResult = HistoryResponse
 
 type Metric = "balance" | "rate"
+type MetricDescriptor = {
+  value: (sample: UsageSample) => number | null
+  valid: (sample: UsageSample) => number
+  title: string
+  unit: string
+  label: TranslationKey
+  noSamples: TranslationKey
+}
 type TimeDomain = { start: number; end: number }
 type Zoom = TimeDomain
 type Point = {
@@ -37,22 +34,29 @@ const WIDTH = 640
 const HEIGHT = 180
 const GAP_MS = 2 * 60 * 1000
 
-function samplesFor(result: UsageHistoryResult) {
-  if (result.samples.length) return result.samples
-  return result.balances.map((sample) => ({
-    collected_at: sample.collected_at,
-    balance: sample.balance,
-    rate: null,
-    balance_valid: 1,
-    rate_valid: 0,
-    balance_error: null,
-    rate_error: "CU rate unavailable.",
-  }))
+const metricDescriptors: Record<Metric, MetricDescriptor> = {
+  balance: {
+    value: (sample) => sample.balance,
+    valid: (sample) => sample.balance_valid,
+    title: "Balance",
+    unit: "CU",
+    label: "balanceHistory",
+    noSamples: "noValidBalanceSamples",
+  },
+  rate: {
+    value: (sample) => sample.rate,
+    valid: (sample) => sample.rate_valid,
+    title: "CU rate",
+    unit: "CU/h",
+    label: "rateHistory",
+    noSamples: "noRateSamples",
+  },
 }
 
 function sampleValue(sample: UsageSample, metric: Metric) {
-  const value = metric === "balance" ? sample.balance : sample.rate
-  const valid = metric === "balance" ? sample.balance_valid : sample.rate_valid
+  const descriptor = metricDescriptors[metric]
+  const value = descriptor.value(sample)
+  const valid = descriptor.valid(sample)
   return valid === 1 && typeof value === "number" && Number.isFinite(value) ? value : null
 }
 
@@ -78,7 +82,9 @@ function metricPoints(samples: UsageSample[], metric: Metric): Point[] {
         sample,
         gapBefore:
           index > 0 &&
-          (!Number.isFinite(previousTimestamp) || timestamp - previousTimestamp > GAP_MS),
+          (sampleValue(previous!, metric) === null ||
+            !Number.isFinite(previousTimestamp) ||
+            timestamp - previousTimestamp >= GAP_MS),
       },
     ]
   })
@@ -104,14 +110,14 @@ function pointX(event: ChartEvent) {
 }
 
 function valueText(metric: Metric, value: number) {
-  const unit = metric === "balance" ? "CU" : "CU/h"
+  const unit = metricDescriptors[metric].unit
   const raw = String(value)
   const formatted = value.toFixed(2)
   return raw === formatted ? `${formatted} ${unit}` : `${formatted} ${unit} (${raw} ${unit})`
 }
 
 function pointTitle(metric: Metric, point: Point) {
-  return `${metric === "balance" ? "Balance" : "CU rate"}: ${valueText(metric, point.value)} · ${point.sample.collected_at}`
+  return `${metricDescriptors[metric].title}: ${valueText(metric, point.value)} · ${point.sample.collected_at}`
 }
 
 function nearestPoint(points: Point[], timestamp: number) {
@@ -165,13 +171,14 @@ function MetricChart({
   }
   if (segment.length) segments.push(segment)
   const hovered = hoverTimestamp === null ? null : nearestPoint(points, hoverTimestamp)
-  const hoveredX = hovered ? xFor(hovered.timestamp, chartDomain) : null
+  const hoveredX = hoverTimestamp === null ? null : xFor(hoverTimestamp, chartDomain)
   const hoveredY = hovered
     ? HEIGHT - 20 - ((hovered.value - minimum) / (maximum - minimum || 1)) * (HEIGHT - 40)
     : null
   const dragLeft = dragStart === null || dragEnd === null ? null : Math.min(dragStart, dragEnd)
   const dragWidth = dragLeft === null ? null : Math.abs(dragEnd! - dragStart!)
-  const label = metric === "balance" ? text("balanceHistory") : text("rateHistory")
+  const descriptor = metricDescriptors[metric]
+  const label = text(descriptor.label)
   const hasGap =
     samples.some((sample) => {
       const timestamp = Date.parse(sample.collected_at)
@@ -270,7 +277,7 @@ function MetricChart({
               <title>{pointTitle(metric, point)}</title>
             </circle>
           ))}
-          {hovered && hoveredX !== null && hoveredY !== null && (
+          {hoveredX !== null && (
             <>
               <line
                 x1={hoveredX}
@@ -281,16 +288,20 @@ function MetricChart({
                 strokeDasharray="4 4"
                 aria-hidden="true"
               />
-              <line
-                x1="0"
-                x2={WIDTH}
-                y1={hoveredY}
-                y2={hoveredY}
-                stroke="currentColor"
-                strokeDasharray="4 4"
-                aria-hidden="true"
-              />
-              <title>{pointTitle(metric, hovered)}</title>
+              {hovered && hoveredY !== null && (
+                <>
+                  <line
+                    x1="0"
+                    x2={WIDTH}
+                    y1={hoveredY}
+                    y2={hoveredY}
+                    stroke="currentColor"
+                    strokeDasharray="4 4"
+                    aria-hidden="true"
+                  />
+                  <title>{pointTitle(metric, hovered)}</title>
+                </>
+              )}
             </>
           )}
           {dragLeft !== null && dragWidth !== null && (
@@ -314,9 +325,7 @@ function MetricChart({
           />
         </svg>
       ) : (
-        <p className="mt-3 text-sm">
-          {text(metric === "balance" ? "noValidBalanceSamples" : "noRateSamples")}
-        </p>
+        <p className="mt-3 text-sm">{text(descriptor.noSamples)}</p>
       )}
       {points.length > 0 && hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
     </figure>
@@ -324,7 +333,7 @@ function MetricChart({
 }
 
 export function UsageCharts({ result, zh }: { result: UsageHistoryResult; zh: boolean }) {
-  const samples = samplesFor(result)
+  const samples = normalizeHistorySamples(result)
   const domain = timeDomain(samples)
   const [zoom, setZoom] = useState<Zoom | null>(null)
   const [hoverTimestamp, setHoverTimestamp] = useState<number | null>(null)

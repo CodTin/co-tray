@@ -8,7 +8,10 @@ const translations = {
   balance: ["Balance", "余额"],
   balanceHistory: ["Balance history", "余额历史"],
   balanceNetChange: ["Balance net change", "余额净变化"],
-  balanceNetChangeFormula: ["Last balance − first balance", "末次余额 − 首次余额"],
+  balanceNetChangeFormula: [
+    "Last balance − first balance; positive change may include grants or purchases.",
+    "末次余额 − 首次余额；正值可能包含发放或购买。",
+  ],
   balanceTrend: ["Balance trend", "余额趋势"],
   collectionGap: ["Collection gap", "采集空档"],
   actualCoverage: ["Actual coverage", "实际覆盖"],
@@ -16,6 +19,10 @@ const translations = {
   comingSoon: ["Coming soon.", "即将推出。"],
   cuRate: ["CU rate", "CU 费率"],
   custom: ["Custom", "自定义"],
+  customDatesRequired: [
+    "Choose both a start and end date to load history.",
+    "请选择开始日期和结束日期后加载历史记录。",
+  ],
   dashboard: ["Dashboard", "仪表盘"],
   dateRange: ["Date range", "日期范围"],
   daily: ["Daily", "按日"],

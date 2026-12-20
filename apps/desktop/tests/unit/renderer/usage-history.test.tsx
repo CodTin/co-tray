@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { Dashboard } from "../../../src/renderer/dashboard"
+import type { HistorySample } from "../../../src/rpc"
 
 afterEach(cleanup)
 
-const samples = [
+const samples: HistorySample[] = [
   {
     collected_at: "2026-01-01T00:00:00.000Z",
     balance: 4.25,
@@ -35,7 +36,10 @@ const samples = [
   },
 ]
 
-function renderUsage(history = vi.fn().mockResolvedValue({ balances: [], samples, sessions: [] })) {
+function renderUsage(
+  historySamples = samples,
+  history = vi.fn().mockResolvedValue({ balances: [], samples: historySamples, sessions: [] }),
+) {
   const rpc = {
     request: {
       sidebarCollapsed: async () => false,
@@ -75,6 +79,53 @@ test("Usage renders balance and rate charts from real samples", async () => {
   expect(
     screen.getByRole("img", { name: "CU rate history" }).querySelectorAll("line"),
   ).toHaveLength(2)
+})
+
+test("Usage breaks each metric line after an invalid sample", async () => {
+  renderUsage(samples)
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+
+  const balance = await screen.findByRole("img", { name: "Balance history" })
+  const rate = screen.getByRole("img", { name: "CU rate history" })
+  expect(balance.querySelectorAll("path")).toHaveLength(2)
+  expect(rate.querySelectorAll("path")).toHaveLength(2)
+})
+
+test("Usage disconnects points exactly two minutes apart", async () => {
+  renderUsage([
+    { ...samples[0]!, collected_at: "2026-01-01T00:00:00.000Z" },
+    { ...samples[2]!, collected_at: "2026-01-01T00:02:00.000Z" },
+  ])
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+
+  const balance = await screen.findByRole("img", { name: "Balance history" })
+  expect(balance.querySelectorAll("path")).toHaveLength(2)
+})
+
+test("Usage uses one shared timestamp for both crosshair vertical lines", async () => {
+  renderUsage([
+    { ...samples[0]!, collected_at: "2026-01-01T00:00:00.000Z" },
+    {
+      ...samples[0]!,
+      collected_at: "2026-01-01T00:01:00.000Z",
+      balance: null,
+      balance_valid: 0,
+      balance_error: "Balance unavailable.",
+    },
+    { ...samples[2]!, collected_at: "2026-01-01T00:02:00.000Z", rate: 2.5 },
+  ])
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+
+  const balance = await screen.findByRole("img", { name: "Balance history" })
+  const rate = screen.getByRole("img", { name: "CU rate history" })
+  fireEvent.mouseMove(balance, { clientX: 320 })
+
+  const vertical = (chart: HTMLElement) =>
+    Array.from(chart.querySelectorAll("line")).find(
+      (line) => line.getAttribute("x1") === line.getAttribute("x2"),
+    )
+  expect(vertical(balance)?.getAttribute("x1")).toBe("320")
+  expect(vertical(rate)?.getAttribute("x1")).toBe("320")
 })
 
 test("Usage shares zoom domain across both charts and restores it", async () => {
@@ -133,4 +184,18 @@ test("custom history range sends inclusive UTC boundaries to history RPC", async
       end: "2026-01-03T23:59:59.999Z",
     }),
   )
+})
+
+test("incomplete custom history range shows required-date guidance", async () => {
+  const history = renderUsage()
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  await screen.findByRole("img", { name: "Balance history" })
+  const callsBefore = history.mock.calls.length
+
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
+
+  expect(await screen.findByText("Choose both a start and end date to load history.")).toBeTruthy()
+  expect(screen.queryByText("Loading history…")).toBeNull()
+  expect(history).toHaveBeenCalledTimes(callsBefore)
 })

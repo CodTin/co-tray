@@ -1,18 +1,12 @@
+import type { HistorySample } from "../rpc"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { normalizeHistorySamples, type HistoryData } from "./history-data"
 
-export type BalanceChangeSample = {
-  collected_at: string
-  balance: number | null
-  balance_valid: number
-}
-
-export type BalanceChangeHistory = {
-  balances: { collected_at: string; balance: number }[]
-  samples: BalanceChangeSample[]
-}
+export type BalanceChangeSample = HistorySample
+export type BalanceChangeHistory = HistoryData
 
 type BalanceChangePeriod = "day" | "week" | "month"
-type ValidSample = BalanceChangeSample & { timestamp: number; order: number; balance: number }
+type ValidSample = HistorySample & { timestamp: number; order: number; balance: number }
 type PeriodSamples = {
   key: string
   samples: ValidSample[]
@@ -37,13 +31,7 @@ function periodKey(timestamp: number, period: BalanceChangePeriod) {
 }
 
 function validSamples(result: BalanceChangeHistory): ValidSample[] {
-  const samples = result.samples.length
-    ? result.samples
-    : result.balances.map(({ collected_at, balance }) => ({
-        collected_at,
-        balance,
-        balance_valid: 1,
-      }))
+  const samples = normalizeHistorySamples(result)
   return samples
     .map((sample, order) => {
       const timestamp = Date.parse(sample.collected_at)
@@ -88,7 +76,7 @@ function formatPeriod(key: string, period: BalanceChangePeriod, zh: boolean) {
 }
 
 function formatSampleTime(timestamp: number, zh: boolean) {
-  return new Date(timestamp).toLocaleString(zh ? "zh-CN" : "en")
+  return new Date(timestamp).toLocaleString(zh ? "zh-CN" : "en", { timeZone: "UTC" })
 }
 
 function PeriodRows({

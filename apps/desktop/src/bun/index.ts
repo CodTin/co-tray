@@ -29,6 +29,7 @@ import {
   saveVerifiedIdentity,
   deleteVerifiedIdentity,
 } from "./keychain"
+import { createLaunchAtLogin } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings } from "./settings"
@@ -48,6 +49,7 @@ const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
 const settingsFile = join(configDir, "settings.json")
 let deviceSettings = loadDeviceSettings(settingsFile)
+const launchAtLogin = createLaunchAtLogin({ executablePath: process.execPath })
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -128,7 +130,6 @@ const auth = createDesktopAuth({
     ...refresh,
     invalidate: () => {
       refresh.invalidate()
-      if (dashboard) dashboardRpc.send.accountReset()
     },
   },
   loadRefreshToken: loadReadyRefreshToken,
@@ -137,7 +138,10 @@ const auth = createDesktopAuth({
   onSignedOut: () => {
     if (panel)
       rpc.send.refreshed({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } })
-    if (dashboard) dashboardRpc.send.accountReset()
+    if (dashboard) dashboardRpc.send.accountReset({})
+  },
+  onAccountChanged: () => {
+    if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
   },
 })
 let initializing: Promise<void> | undefined
@@ -268,6 +272,8 @@ const makeRPC = () =>
       requests: {
         platform: () => process.platform,
         appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
+        launchAtLogin: () => launchAtLogin.getState(),
+        setLaunchAtLogin: ({ enabled }) => launchAtLogin.setEnabled(enabled),
         refreshInterval: () => refresh.refreshInterval,
         setRefreshInterval: ({ milliseconds }) => {
           const interval = normalizeRefreshInterval(milliseconds)

@@ -24,6 +24,7 @@ import {
   type DesktopRPC,
   type HistoryResponse,
   type HistorySample,
+  type LaunchAtLoginState,
   type Session,
   type SessionHistory,
   type SessionResult,
@@ -78,6 +79,7 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+type AccountReset = DesktopRPC["webview"]["messages"]["accountReset"]
 type SessionState = {
   rows: Session[] | null
   updatedAt: number | null
@@ -251,7 +253,7 @@ export function Dashboard({
   pageContent?: Partial<Record<Page, DashboardPageContent>>
   subscribe: (
     update: (value: Update) => void,
-    reset: () => void,
+    reset: (value?: AccountReset) => void,
     settings?: (value: DeviceSettings) => void,
   ) => () => void
 }) {
@@ -338,6 +340,8 @@ export function Dashboard({
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
+  const [switchingAccount, setSwitchingAccount] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
@@ -345,7 +349,13 @@ export function Dashboard({
   const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(DEFAULT_REFRESH_INTERVAL)
   const [appInfo, setAppInfo] = useState({ version: APP_VERSION, projectUrl: PROJECT_URL })
   const [refreshIntervalError, setRefreshIntervalError] = useState(false)
+  const [launchAtLogin, setLaunchAtLogin] = useState<LaunchAtLoginState>({
+    enabled: false,
+    supported: true,
+  })
+  const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
   const generation = useRef(0)
+  const authOperation = useRef(0)
   useEffect(() => {
     let active = true
     if (typeof rpc.request.refreshInterval === "function")
@@ -362,11 +372,18 @@ export function Dashboard({
           if (active && value) setAppInfo(value)
         })
         .catch(() => {})
+    if (typeof rpc.request.launchAtLogin === "function")
+      void rpc.request
+        .launchAtLogin()
+        .then((value) => {
+          if (active) setLaunchAtLogin(value)
+        })
+        .catch(() => {})
     return () => {
       active = false
     }
   }, [rpc])
-  function resetAccount() {
+  function resetAccount(preservePage = false) {
     generation.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
@@ -378,7 +395,7 @@ export function Dashboard({
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
-    setPage("Overview")
+    if (!preservePage) setPage("Overview")
     setNavigationIntent(null)
     setSignInError(null)
     setTrend(null)
@@ -427,8 +444,8 @@ export function Dashboard({
         }
         if (value.sessions) applySessions(value.sessions)
       },
-      () => {
-        resetAccount()
+      (value) => {
+        resetAccount(value?.preservePage === true)
       },
       (settings) => {
         applyDeviceSettings(settings)
@@ -494,7 +511,7 @@ export function Dashboard({
     return () => {
       active = false
     }
-  }, [signedIn, rpc])
+  }, [signedIn, accountGeneration, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -627,45 +644,94 @@ export function Dashboard({
     } catch {}
   }
 
+  async function changeLaunchAtLogin(enabled: boolean) {
+    if (typeof rpc.request.setLaunchAtLogin !== "function") return
+    const previous = launchAtLogin
+    setLaunchAtLoginBusy(true)
+    const optimistic = { ...previous, enabled }
+    delete optimistic.error
+    setLaunchAtLogin(optimistic)
+    try {
+      setLaunchAtLogin(await rpc.request.setLaunchAtLogin({ enabled }))
+    } catch {
+      let actual = previous
+      try {
+        actual = await rpc.request.launchAtLogin()
+      } catch {}
+      setLaunchAtLogin({ ...actual, error: "Unable to save settings." })
+    } finally {
+      setLaunchAtLoginBusy(false)
+    }
+  }
+
   async function signIn() {
+    const current = ++authOperation.current
     setSigningIn(true)
+    setSwitchingAccount(false)
     setSignInError(null)
     try {
       const result = await rpc.request.signIn(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
       if (result?.error || result?.errorCode) setSignInError(result)
       else {
         setSignedIn(true)
         await refresh()
       }
     } catch {
-      setSignInError({ errorCode: "signInFailed" })
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
     } finally {
-      setSigningIn(false)
+      if (current === authOperation.current) setSigningIn(false)
     }
   }
 
   async function switchAccount() {
+    const current = ++authOperation.current
     setSigningIn(true)
+    setSwitchingAccount(true)
     setSignInError(null)
     try {
-      const result = await rpc.request.switchAccount()
-      if (result?.error || result?.errorCode) setSignInError(result)
-      else {
-        setSignedIn(true)
-        await refresh()
+      const result = await rpc.request.switchAccount(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
+      if (result?.error || result?.errorCode) {
+        setSignInError(result)
+        return
       }
+      resetAccount(true)
+      setSignedIn(true)
+      await refresh()
+    } catch {
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
+    } finally {
+      if (current === authOperation.current) {
+        setSigningIn(false)
+        setSwitchingAccount(false)
+      }
+    }
+  }
+
+  async function cancelSignIn() {
+    authOperation.current++
+    try {
+      await rpc.request.cancelSignIn()
+      setSigningIn(false)
+      setSwitchingAccount(false)
     } catch {
       setSignInError({ errorCode: "signInFailed" })
-    } finally {
-      setSigningIn(false)
     }
   }
 
   async function signOut() {
+    if (signingOut) return
+    authOperation.current++
+    setSigningOut(true)
+    setSignInError(null)
     try {
       await rpc.request.signOut()
-    } finally {
       resetAccount()
+    } catch {
+      setSignInError({ error: "Unable to sign out." })
+    } finally {
+      setSigningOut(false)
     }
   }
 
@@ -892,6 +958,20 @@ export function Dashboard({
                       </select>
                     </label>
                     {refreshIntervalError && <p role="alert">{t("unableToSaveSettings")}</p>}
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={t("launchAtLogin")}
+                        checked={launchAtLogin.enabled}
+                        disabled={!launchAtLogin.supported || launchAtLoginBusy}
+                        onChange={(event) => void changeLaunchAtLogin(event.target.checked)}
+                      />
+                      <span>{t("launchAtLogin")}</span>
+                    </label>
+                    <p className="text-sm">{t("launchAtLoginSettings")}</p>
+                    {(launchAtLogin.error || !launchAtLogin.supported) && (
+                      <p role="alert">{t("unableToSaveSettings")}</p>
+                    )}
                     <label>
                       {t("language")}{" "}
                       <select
@@ -920,18 +1000,43 @@ export function Dashboard({
                   </h2>
                   {page === "Settings" && (
                     <>
-                      {accountSummary(false)}
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {signedIn === false && !signingIn && (
-                          <button onClick={() => void signIn()}>{t("signInAgain")}</button>
-                        )}
-                        {signedIn === true && !signingIn && (
-                          <button onClick={() => void switchAccount()}>{t("switchAccount")}</button>
-                        )}
-                        {signedIn === true && !signingIn && (
-                          <button onClick={() => void signOut()}>{t("signOut")}</button>
-                        )}
-                      </div>
+                      {signedIn === false ? (
+                        <div className="space-y-2">
+                          <p>{t("signInToManageAccount")}</p>
+                          <button disabled={signingIn} onClick={() => void signIn()}>
+                            {t("signIn")}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                            <dt>{t("email")}</dt>
+                            <dd>{identity?.email ?? t("unknown")}</dd>
+                            <dt>{t("subscription")}</dt>
+                            <dd>{subscriptionText}</dd>
+                          </dl>
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void switchAccount()}
+                            >
+                              {t("switchAccount")}
+                            </button>
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void signOut()}
+                            >
+                              {signingOut ? t("signingOut") : t("signOut")}
+                            </button>
+                            {signingIn && switchingAccount && (
+                              <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                            )}
+                          </div>
+                          {signingIn && switchingAccount && (
+                            <output>{t("switchingAccount")}</output>
+                          )}
+                        </>
+                      )}
                     </>
                   )}
                 </section>
@@ -1140,7 +1245,7 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
-                ) : (
+                ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))
               : (providedContentForPage(item) ??

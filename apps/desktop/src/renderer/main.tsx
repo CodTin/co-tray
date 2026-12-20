@@ -38,13 +38,13 @@ function Icon({ name }: { name: keyof typeof paths }) {
 const root = createRoot(document.getElementById("root")!)
 if (location.search === "?dashboard") {
   let onUpdate: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  let onReset: (() => void) | undefined
+  let onReset: ((value?: DesktopRPC["webview"]["messages"]["accountReset"]) => void) | undefined
   let onDeviceSettings: ((value: DeviceSettings) => void) | undefined
   const rpc = Electroview.defineRPC<DesktopRPC>({
     handlers: {
       messages: {
         refreshed: (value) => onUpdate?.(value),
-        accountReset: () => onReset?.(),
+        accountReset: (value) => onReset?.(value),
         deviceSettings: (value) => onDeviceSettings?.(value),
       },
     },

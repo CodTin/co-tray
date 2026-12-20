@@ -559,6 +559,142 @@ test("history pages offer a date filter and explain when history is empty", asyn
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
 })
 
+test("Usage shows daily, weekly, and monthly balance net changes from actual first and last samples", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-01-31T23:00:00.000Z",
+        balance: 10,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 8,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T02:00:00.000Z",
+        balance: 12,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-07T02:00:00.000Z",
+        balance: 13,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-08T02:00:00.000Z",
+        balance: 14,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-28T03:00:00.000Z",
+        balance: 13,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-03-01T03:00:00.000Z",
+        balance: 16,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Balance net change")).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Daily" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Weekly" })).toBeTruthy()
+  expect(screen.getByRole("heading", { name: "Monthly" })).toBeTruthy()
+  expect(screen.getByText("+4.00 CU")).toBeTruthy()
+  expect(screen.getByText("+1.00 CU")).toBeTruthy()
+  expect(screen.getByText("+5.00 CU")).toBeTruthy()
+  expect(screen.getByText("+2.00 CU")).toBeTruthy()
+  expect(screen.getAllByText(/Actual coverage:/).length).toBeGreaterThanOrEqual(3)
+  expect(screen.queryByText(/actual consumption/i)).toBeNull()
+})
+
+test("Usage does not calculate a change from one sample time or repeated sample times", async () => {
+  const history = vi.fn().mockResolvedValue({
+    balances: [],
+    samples: [
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 8,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+      {
+        collected_at: "2026-02-01T01:00:00.000Z",
+        balance: 12,
+        rate: null,
+        balance_valid: 1,
+        rate_valid: 0,
+        balance_error: null,
+        rate_error: null,
+      },
+    ],
+    sessions: [],
+  })
+  const rpc = {
+    request: {
+      sidebarCollapsed: async () => false,
+      oauthSignedIn: async () => true,
+      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
+      history,
+    },
+  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+
+  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  expect(await screen.findByText("Balance net change")).toBeTruthy()
+  expect(screen.getAllByText("Not calculated: fewer than two distinct sample times.")).toHaveLength(
+    3,
+  )
+  expect(screen.queryByText("+4.00 CU")).toBeNull()
+})
+
 test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
   const history = vi.fn().mockResolvedValue({
     balances: [],

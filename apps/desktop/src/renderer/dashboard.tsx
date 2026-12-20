@@ -18,6 +18,7 @@ import {
   subscriptionTierLabels,
   type SubscriptionTier,
 } from "./subscription-tier"
+import { UsageBalanceChange } from "./usage-balance-change"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -244,6 +245,7 @@ export function Dashboard({
   )
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
+  const [usageHistory, setUsageHistory] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -297,6 +299,7 @@ export function Dashboard({
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+    setUsageHistory(null)
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -406,6 +409,7 @@ export function Dashboard({
     if (dateRange === "custom" && (!startDate || !endDate || startDate > endDate)) return
     let active = true
     setHistoryState("loading")
+    setUsageHistory(null)
     const range =
       dateRange === "all"
         ? undefined
@@ -418,8 +422,10 @@ export function Dashboard({
     void rpc.request
       .history(range)
       .then((result) => {
-        if (active)
+        if (active) {
+          setUsageHistory(result)
           setHistoryState(result.samples.length || result.balances.length ? "ready" : "empty")
+        }
       })
       .catch(() => {
         if (active) setHistoryState("error")
@@ -746,7 +752,7 @@ export function Dashboard({
                       </button>
                     </p>
                   ) : (
-                    <p>{t("comingSoon")}</p>
+                    <UsageBalanceChange result={usageHistory!} zh={zh} />
                   )
                 ) : (
                   <p>{t("comingSoon")}</p>

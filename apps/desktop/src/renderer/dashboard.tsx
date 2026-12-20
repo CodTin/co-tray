@@ -2,10 +2,18 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
-import type { BalanceStatus, DesktopRPC } from "../rpc"
+import type {
+  AccountIdentity,
+  BalanceStatus,
+  DesktopRPC,
+  Session,
+  SessionResult,
+  SubscriptionTier,
+} from "../rpc"
 import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
 import { pages, type Page } from "./dashboard-pages"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
+import { Sessions } from "./sessions"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 const pageKey: Record<Page, TranslationKey> = {
@@ -28,6 +36,12 @@ const icons: Record<Page, string> = {
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
 type HistoryResponse = Awaited<ReturnType<RPC["request"]["history"]>>
 type TrendSample = { collected_at: string; balance: number | null; balance_valid: number }
+type SessionState = {
+  rows: Session[] | null
+  updatedAt: number | null
+  error?: string
+  errorCode?: ErrorCode
+}
 
 function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): BalanceStatus {
   if (
@@ -247,14 +261,25 @@ export function Dashboard({
     void rpc.request.setSidebarCollapsed({ collapsed: next }).catch(() => {})
   }
   const [balance, setBalance] = useState<BalanceStatus | null>(null)
+  const [sessionState, setSessionState] = useState<SessionState>({
+    rows: null,
+    updatedAt: null,
+  })
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
+  const [identity, setIdentity] = useState<AccountIdentity | null>(null)
+  const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
+  const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
   const generation = useRef(0)
   function resetAccount() {
     generation.current++
     setBalance(null)
+    setSessionState({ rows: null, updatedAt: null })
+    setIdentity(null)
+    setSubscription(null)
+    setSubscriptionLoaded(false)
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
@@ -266,19 +291,38 @@ export function Dashboard({
     setTrend(null)
     setTrendState("loading")
   }
+  function applySessions(next: SessionResult) {
+    setSessionState((previous) => {
+      if ("sessions" in next && Array.isArray(next.sessions)) {
+        return {
+          rows: next.sessions,
+          updatedAt: next.updatedAt ?? Date.now(),
+          ...(next.error ? { error: next.error } : {}),
+          ...(next.errorCode ? { errorCode: next.errorCode } : {}),
+        }
+      }
+      return {
+        ...previous,
+        ...(next.error ? { error: next.error } : {}),
+        ...(next.errorCode ? { errorCode: next.errorCode } : {}),
+      }
+    })
+  }
   useEffect(() => {
     let active = true
     const current = generation.current
     const unsubscribe = subscribe(
       (value) => {
         if (value.refreshing !== undefined) setRefreshing(value.refreshing)
-        if (!value.balance) return
-        if (authState(value.balance) === "signedOut") {
-          resetAccount()
-          return
+        if (value.balance) {
+          if (authState(value.balance) === "signedOut") {
+            resetAccount()
+            return
+          }
+          setBalance((previous) => preserveCached(previous, value.balance!))
+          setSignedIn(true)
         }
-        setBalance((previous) => preserveCached(previous, value.balance!))
-        setSignedIn(true)
+        if (value.sessions) applySessions(value.sessions)
       },
       () => {
         resetAccount()
@@ -293,7 +337,10 @@ export function Dashboard({
         const result = await rpc.request.refreshPanel({ manual: false })
         if (active && current === generation.current) {
           if (authState(result.balance) === "signedOut") resetAccount()
-          else setBalance((previous) => preserveCached(previous, result.balance))
+          else {
+            setBalance((previous) => preserveCached(previous, result.balance))
+            applySessions(result.sessions)
+          }
         }
       })
       .catch(() => {
@@ -305,6 +352,37 @@ export function Dashboard({
       unsubscribe()
     }
   }, [rpc, subscribe])
+
+  useEffect(() => {
+    if (signedIn !== true) return
+    let active = true
+    const current = generation.current
+    const identityRequest = rpc.request.oauthIdentity?.()
+    if (identityRequest !== undefined) {
+      void identityRequest.then(
+        (value) => {
+          if (active && current === generation.current) setIdentity(value)
+        },
+        () => {},
+      )
+    }
+    const subscriptionRequest = rpc.request.oauthSubscription?.()
+    if (subscriptionRequest !== undefined) {
+      void subscriptionRequest
+        .then(
+          (value) => {
+            if (active && current === generation.current) setSubscription(value)
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (active && current === generation.current) setSubscriptionLoaded(true)
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [signedIn, rpc])
 
   useEffect(() => {
     if (page !== "Usage" || !signedIn || pageContent?.Usage) return
@@ -370,6 +448,7 @@ export function Dashboard({
       }
       if (current === generation.current) {
         setBalance((previous) => preserveCached(previous, result.balance))
+        applySessions(result.sessions)
         setHistoryRetry((value) => value + 1)
       }
     } catch {
@@ -380,6 +459,8 @@ export function Dashboard({
             errorCode: "refreshFailed",
           }),
         )
+      if (current === generation.current)
+        setSessionState((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
     } finally {
       if (current === generation.current) setRefreshing(false)
     }
@@ -443,6 +524,43 @@ export function Dashboard({
       )}
     </div>
   )
+  const subscriptionText = !subscriptionLoaded
+    ? "…"
+    : ["SUBSCRIPTION_TIER_FREE", "FREE", "free", "Free"].includes(subscription as string)
+      ? "Free"
+      : ["SUBSCRIPTION_TIER_PRO", "PRO", "pro", "Pro"].includes(subscription as string)
+        ? "Pro"
+        : ["SUBSCRIPTION_TIER_PRO_PLUS", "PRO_PLUS", "proPlus", "Pro+"].includes(
+              subscription as string,
+            )
+          ? "Pro+"
+          : t("unknown")
+  const accountSummary = (compact: boolean) => (
+    <div className="flex min-w-0 items-center gap-2" data-account-summary>
+      {identity?.picture ? (
+        <img
+          src={identity.picture}
+          alt={identity.email + " avatar"}
+          className="size-8 shrink-0 rounded-full object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1518291a] dark:bg-[#ffffff1a]"
+        >
+          ◯
+        </span>
+      )}
+      {!compact && (
+        <div className="min-w-0">
+          <strong className="block truncate font-medium">{identity?.email ?? t("account")}</strong>
+          <span className="block text-xs text-[#62646d] dark:text-[#b3b5bf]">
+            {t("subscription")}: <strong className="font-medium">{subscriptionText}</strong>
+          </span>
+        </div>
+      )}
+    </div>
+  )
   return (
     <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
       <aside
@@ -488,8 +606,7 @@ export function Dashboard({
             aria-label={t("account")}
             className="mt-2 border-t border-[#1518291a] p-2 dark:border-[#ffffff1a]"
           >
-            <span aria-hidden="true">◯</span>
-            {!collapsed && <span className="ml-3">{t("account")}</span>}
+            {accountSummary(collapsed)}
           </div>
         </div>
       </aside>
@@ -614,6 +731,12 @@ export function Dashboard({
                   </output>
                 ) : (
                   <>
+                    <div
+                      aria-label={t("accountSummary")}
+                      className="mb-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                    >
+                      {accountSummary(false)}
+                    </div>
                     <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
                       {metric(
                         t("balance"),
@@ -650,6 +773,41 @@ export function Dashboard({
                         onRetry={() => setHistoryRetry((value) => value + 1)}
                       />
                     )}
+                    <section
+                      className="mt-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                      aria-label={t("activeSessions")}
+                    >
+                      <header className="mb-2 flex items-center gap-3">
+                        <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                        {sessionState.updatedAt !== null && (
+                          <time
+                            className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
+                            title={new Date(sessionState.updatedAt).toLocaleString()}
+                          >
+                            {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
+                            {new Date(sessionState.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
+                          </time>
+                        )}
+                      </header>
+                      {sessionState.error && (
+                        <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                          {t("stale")}: {displayError(sessionState.error, sessionState.errorCode)}
+                        </p>
+                      )}
+                      {sessionState.rows === null ? (
+                        sessionState.error ? null : (
+                          <output>{t("loadingSessions")}</output>
+                        )
+                      ) : sessionState.rows.length === 0 ? (
+                        <p>{t("noActiveSessions")}</p>
+                      ) : (
+                        <Sessions
+                          rows={sessionState.rows}
+                          updatedAt={sessionState.updatedAt}
+                          frozenAt={sessionState.error ? sessionState.updatedAt : null}
+                        />
+                      )}
+                    </section>
                     {(balance?.error || balance?.errorCode) && (
                       <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
                         {displayError(balance.error, balance.errorCode, balance.httpStatus)}

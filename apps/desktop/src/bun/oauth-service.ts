@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto"
 
 import { CodedError } from "../errors"
+import type { SubscriptionTier } from "../rpc"
 import { createColabData } from "./colab-data"
 import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
 import { requestOAuthToken } from "./oauth-token"
 
-type Identity = { id: string; email: string }
+type Identity = { id: string; email: string; picture?: string }
 
 async function getIdentity(token: string, signal: AbortSignal): Promise<Identity> {
   let response: Response
@@ -42,7 +43,47 @@ async function getIdentity(token: string, signal: AbortSignal): Promise<Identity
     value.email_verified !== true
   )
     throw new Error("Unable to verify Google identity")
-  return { id: value.sub, email: value.email }
+  return {
+    id: value.sub,
+    email: value.email,
+    ...("picture" in value && typeof value.picture === "string" && value.picture
+      ? { picture: value.picture }
+      : {}),
+  }
+}
+
+async function getSubscription(
+  token: string,
+  signal: AbortSignal,
+): Promise<SubscriptionTier | null> {
+  let response: Response
+  try {
+    response = await fetch("https://colaboratory.googleapis.com/v1beta/subscription", {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    })
+  } catch (error) {
+    if (signal.aborted) throw error
+    throw new Error("Unable to read Colab subscription")
+  }
+  if (!response.ok) throw new Error("Unable to read Colab subscription")
+  let value: unknown
+  try {
+    value = await response.json()
+  } catch (error) {
+    if (signal.aborted || error instanceof SyntaxError) throw error
+    throw new Error("Unable to read Colab subscription")
+  }
+  if (!value || typeof value !== "object" || !("tier" in value) || typeof value.tier !== "string")
+    return null
+  switch (value.tier) {
+    case "SUBSCRIPTION_TIER_FREE":
+    case "SUBSCRIPTION_TIER_PRO":
+    case "SUBSCRIPTION_TIER_PRO_PLUS":
+      return value.tier
+    default:
+      return null
+  }
 }
 
 type Store = {
@@ -88,7 +129,17 @@ function identityForCredential(
       ("fingerprints" in value &&
         Array.isArray(value.fingerprints) &&
         value.fingerprints.includes(fingerprint))
-    return matches ? { id: value.identity.id, email: value.identity.email } : undefined
+    return matches
+      ? {
+          id: value.identity.id,
+          email: value.identity.email,
+          ...("picture" in value.identity &&
+          typeof value.identity.picture === "string" &&
+          value.identity.picture
+            ? { picture: value.identity.picture }
+            : {}),
+        }
+      : undefined
   } catch {
     return undefined
   }
@@ -275,7 +326,24 @@ export function createOAuthService(
         })
       return identity
     }
-    return { shutdown, options, data, identity: getCurrentIdentity }
+    let subscription: Promise<SubscriptionTier | null> | undefined
+    const getCurrentSubscription = () => {
+      subscription ??= credentials
+        .tokenWithContext()
+        .then(({ accessToken }) => getSubscription(accessToken, shutdown.signal))
+        .catch((error) => {
+          subscription = undefined
+          throw error
+        })
+      return subscription
+    }
+    return {
+      shutdown,
+      options,
+      data,
+      identity: getCurrentIdentity,
+      subscription: getCurrentSubscription,
+    }
   }
   let session = makeSession()
   const invalidate = () => {
@@ -417,6 +485,13 @@ export function createOAuthService(
       await saveVerifiedIdentity(current, token, account)
       if (current !== generation || closed) throw new Error("Service unavailable")
       return account
+    },
+    subscription: async () => {
+      if (credentialLocked) throw new Error("Service unavailable")
+      const current = generation
+      const tier = await session.subscription()
+      if (current !== generation || closed) throw new Error("Service unavailable")
+      return tier
     },
     trustedIdentity: async (): Promise<Identity | undefined> => {
       const current = generation

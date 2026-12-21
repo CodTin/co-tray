@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite"
-import { closeSync, mkdirSync, openSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, statSync } from "node:fs"
 import { dirname } from "node:path"
 
-import type { Session, SessionStatus } from "../rpc"
+import type { HistoryCleanupScope, Session, SessionStatus } from "../rpc"
 import { hardwareDistribution } from "../session-hardware"
 
 type Sessions = Session[]
@@ -310,6 +310,55 @@ export function createHistory(path: string) {
       } catch {
         console.error("Unable to clean expired history.")
       }
+    },
+    databaseSize() {
+      return statSync(path).size
+    },
+    clear(accountId: string, scope: HistoryCleanupScope) {
+      if (!accountId) throw new Error("Account is required")
+      if (!db) throw new Error("History unavailable")
+      let removed = 0
+      const historyDb = db
+      historyDb.transaction(() => {
+        if (scope === "balanceRate") {
+          removed += Number(
+            (
+              historyDb
+                .query("SELECT COUNT(*) AS count FROM balance_history WHERE account_id = ?")
+                .get(accountId) as { count: number }
+            ).count,
+          )
+          removed += Number(
+            (
+              historyDb
+                .query("SELECT COUNT(*) AS count FROM metric_samples WHERE account_id = ?")
+                .get(accountId) as { count: number }
+            ).count,
+          )
+          historyDb.run("DELETE FROM balance_history WHERE account_id = ?", [accountId])
+          historyDb.run("DELETE FROM metric_samples WHERE account_id = ?", [accountId])
+        } else if (scope === "sessions") {
+          removed += Number(
+            (
+              historyDb
+                .query("SELECT COUNT(*) AS count FROM session_history WHERE account_id = ?")
+                .get(accountId) as { count: number }
+            ).count,
+          )
+          removed += Number(
+            (
+              historyDb
+                .query("SELECT COUNT(*) AS count FROM session_observations WHERE account_id = ?")
+                .get(accountId) as { count: number }
+            ).count,
+          )
+          historyDb.run("DELETE FROM session_history WHERE account_id = ?", [accountId])
+          historyDb.run("DELETE FROM session_observations WHERE account_id = ?", [accountId])
+        } else {
+          throw new Error("Unknown history cleanup scope")
+        }
+      })()
+      return removed
     },
     query(accountId: string, range: HistoryRange = {}) {
       const normalize = (value: string | undefined) => {

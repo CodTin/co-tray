@@ -9,11 +9,13 @@ import {
   normalizeSessions,
   type BalanceStatus,
   type DesktopRPC,
+  type HistoryCleanupScope,
   type RuntimeSpecsResult,
   type Session,
 } from "../rpc"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
+import { HistoryCleanupCancelled } from "./history-errors"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
@@ -276,6 +278,25 @@ export function createDesktopRefresh(
       if (closed || current !== generation) throw new Error("History request cancelled")
       history.cleanupExpired(account.id, retentionDays)
       return history.query(account.id, range)
+    },
+    queryHistoryUsage() {
+      if (closed) throw new Error("History storage is closed")
+      return history.databaseSize()
+    },
+    async clearHistory(accountId: string, scope: HistoryCleanupScope) {
+      if (paused || closed || !accountId) throw new HistoryCleanupCancelled()
+      const current = generation
+      let account: { id: string; email: string }
+      try {
+        account = await data.identity()
+      } catch {
+        throw new HistoryCleanupCancelled()
+      }
+      if (closed || paused || current !== generation || account.id !== accountId)
+        throw new HistoryCleanupCancelled()
+      const removed = history.clear(account.id, scope)
+      if (closed || paused || current !== generation) throw new HistoryCleanupCancelled()
+      return removed
     },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")

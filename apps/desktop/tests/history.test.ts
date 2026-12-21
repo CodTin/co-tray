@@ -66,6 +66,109 @@ test("history records an identity failure only for the already verified account"
   }
 })
 
+test("history usage and cleanup preserve other accounts and unowned rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-cleanup-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordBalance(1, "2025-01-01T00:00:00.000Z", "account-a")
+    history.recordBalance(2, "2025-01-01T00:00:00.000Z", "account-b")
+    history.recordSample(1, 0.5, "2025-01-01T00:00:00.000Z", "account-a")
+    history.recordSample(2, 1.5, "2025-01-01T00:00:00.000Z", "account-b")
+    history.recordSessions(
+      [{ endpoint: "a", name: "A", hardware: "CPU" }],
+      true,
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "b", name: "B", hardware: "GPU" }],
+      true,
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      "account-b",
+    )
+    const db = new Database(path)
+    db.run("INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, NULL)", [
+      "2025-01-01T00:00:00.000Z",
+      99,
+    ])
+    db.run(
+      `INSERT INTO session_history
+        (account_id, endpoint, name, hardware, first_observed_at, last_observed_at, status)
+        VALUES (NULL, ?, ?, ?, ?, ?, 'Last seen')`,
+      ["unknown", "Unknown", "CPU", "2025-01-01T00:00:00.000Z", "2025-01-01T00:00:00.000Z"],
+    )
+    db.close()
+
+    expect(history.databaseSize()).toBeGreaterThan(0)
+    expect(history.clear("account-a", "balanceRate")).toBeGreaterThan(0)
+    expect(history.query("account-a").balances).toEqual([])
+    expect(history.query("account-a").samples).toEqual([])
+    expect(history.query("account-a").sessions).toHaveLength(1)
+    expect(history.query("account-b").balances).toHaveLength(1)
+    expect(history.query("account-b").samples).toHaveLength(1)
+    expect(history.query("account-b").sessions).toHaveLength(1)
+
+    expect(history.clear("account-a", "sessions")).toBeGreaterThan(0)
+    expect(history.query("account-a").sessions).toEqual([])
+    expect(history.query("account-b").sessions).toHaveLength(1)
+    history.close()
+
+    const remaining = new Database(path, { readonly: true })
+    expect(
+      (
+        remaining
+          .query("SELECT COUNT(*) AS count FROM balance_history WHERE account_id IS NULL")
+          .get() as {
+          count: number
+        }
+      ).count,
+    ).toBe(1)
+    expect(
+      (
+        remaining
+          .query("SELECT COUNT(*) AS count FROM session_history WHERE account_id IS NULL")
+          .get() as {
+          count: number
+        }
+      ).count,
+    ).toBe(1)
+    remaining.close()
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("cleanup rejects a changed account before deleting history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-cleanup-account-"))
+  const path = join(dir, "history.sqlite")
+  let accountId = "account-a"
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: accountId, email: `${accountId}@example.com` }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  try {
+    await desktop.refresh()
+    accountId = "account-b"
+    await expect(desktop.clearHistory("account-a", "balanceRate")).rejects.toThrow()
+    desktop.close()
+    const history = createHistory(path)
+    try {
+      expect(history.query("account-a").balances).toHaveLength(1)
+    } finally {
+      history.close()
+    }
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("runtime specs from an old account cannot enter the new account", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-runtime-account-"))
   let runtimeStartedResolve!: () => void

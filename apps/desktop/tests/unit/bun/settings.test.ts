@@ -20,6 +20,25 @@ test("device refresh interval defaults to one minute", () => {
   expect(loadDeviceSettings(join(directory, "settings.json"))).toEqual(DEFAULT_DEVICE_SETTINGS)
 })
 
+test("history retention defaults to forever and persists supported periods", () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
+  const path = join(directory, "settings.json")
+
+  expect(DEFAULT_DEVICE_SETTINGS.historyRetentionDays).toBe(0)
+  saveDeviceSettings(path, { historyRetentionDays: 90 })
+
+  expect(loadDeviceSettings(path).historyRetentionDays).toBe(90)
+  expect(readFileSync(path, "utf8")).toContain('"historyRetentionDays":90')
+})
+
+test("invalid history retention falls back to forever", () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
+  const path = join(directory, "settings.json")
+  writeFileSync(path, JSON.stringify({ historyRetentionDays: 31 }))
+
+  expect(loadDeviceSettings(path).historyRetentionDays).toBe(0)
+})
+
 test("device refresh interval persists across loads independent of account", () => {
   directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
   const path = join(directory, "settings.json")

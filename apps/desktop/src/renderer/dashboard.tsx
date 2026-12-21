@@ -4,7 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { APP_VERSION, PROJECT_URL } from "../app-info"
 import {
   DEFAULT_DEVICE_SETTINGS,
+  historyRetentionPeriods,
+  normalizeHistoryRetentionDays,
   type DeviceLanguage,
+  type HistoryRetentionDays,
   type DeviceSettings,
   type DeviceTheme,
   type TrayDisplayMode,
@@ -262,6 +265,9 @@ export function Dashboard({
   const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
     DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
   )
+  const [historyRetentionDays, setHistoryRetentionDays] = useState<HistoryRetentionDays>(
+    DEFAULT_DEVICE_SETTINGS.historyRetentionDays,
+  )
   const zh =
     language === "zh-CN" ||
     (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
@@ -270,6 +276,7 @@ export function Dashboard({
     setLanguage(settings.language)
     setTheme(settings.theme)
     setTrayDisplayMode(settings.trayDisplayMode)
+    setHistoryRetentionDays(normalizeHistoryRetentionDays(settings.historyRetentionDays))
   }
   useTheme(theme, zh ? "zh-CN" : "en")
   const displayError = (message?: string, code?: ErrorCode, status?: number) => {
@@ -619,12 +626,14 @@ export function Dashboard({
   }
 
   async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
-    const previous = { language, theme, trayDisplayMode }
+    const previous = { language, theme, trayDisplayMode, historyRetentionDays }
     if (patch.language) {
       setLanguage(patch.language)
     }
     if (patch.theme) setTheme(patch.theme)
     if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
+    if (patch.historyRetentionDays !== undefined)
+      setHistoryRetentionDays(normalizeHistoryRetentionDays(patch.historyRetentionDays))
     if (typeof rpc.request.setDeviceSettings !== "function") return
     try {
       applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
@@ -633,8 +642,16 @@ export function Dashboard({
       setLanguage(previous.language)
       setTheme(previous.theme)
       setTrayDisplayMode(previous.trayDisplayMode)
+      setHistoryRetentionDays(previous.historyRetentionDays)
       setDeviceSettingsError(true)
     }
+  }
+
+  async function changeHistoryRetention(value: string) {
+    const next = normalizeHistoryRetentionDays(Number(value))
+    const shortening = next !== 0 && (historyRetentionDays === 0 || next < historyRetentionDays)
+    if (shortening && !window.confirm(t("historyRetentionWarning"))) return
+    await changeDeviceSetting({ historyRetentionDays: next })
   }
 
   async function changeLaunchAtLogin(enabled: boolean) {
@@ -1107,6 +1124,23 @@ export function Dashboard({
                     {t("data")}
                   </h2>
                   <p>{t("dataSettings")}</p>
+                  <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
+                  <label className="mt-3 block max-w-md">
+                    {t("historyRetention")}{" "}
+                    <select
+                      aria-label={t("historyRetention")}
+                      value={historyRetentionDays}
+                      onChange={(event) => void changeHistoryRetention(event.target.value)}
+                    >
+                      {historyRetentionPeriods.map((days) => (
+                        <option key={days} value={days}>
+                          {days === 0
+                            ? t("historyRetentionForever")
+                            : t("historyRetentionDays").replace("{days}", String(days))}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </section>
                 <section
                   aria-labelledby="settings-about"

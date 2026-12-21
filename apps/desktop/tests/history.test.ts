@@ -784,6 +784,130 @@ test("history isolates accounts sharing a session endpoint across restarts", () 
   }
 })
 
+test("history cleanup keeps exact cutoff records and protects other accounts and unowned rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-boundary-"))
+  const path = join(dir, "history.sqlite")
+  const now = Date.parse("2026-02-01T00:00:00.000Z")
+  const cutoff = "2026-01-02T00:00:00.000Z"
+  const old = "2026-01-01T23:59:59.999Z"
+  const history = createHistory(path)
+  try {
+    history.recordBalance(1, old, "account-a")
+    history.recordBalance(2, cutoff, "account-a")
+    history.recordBalance(3, old, "account-b")
+    const unowned = new Database(path)
+    unowned.run(
+      "INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, NULL)",
+      [old, 4],
+    )
+    unowned.close()
+    history.recordSample(1, 0.5, old, "account-a")
+    history.recordSample(2, 0.6, cutoff, "account-a")
+    history.recordSample(3, 0.7, old, "account-b")
+    history.recordSessions(
+      [{ endpoint: "old", name: "old", hardware: "CPU" }],
+      false,
+      Date.parse(old),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "cutoff", name: "cutoff", hardware: "CPU" }],
+      false,
+      Date.parse(cutoff),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "other", name: "other", hardware: "CPU" }],
+      false,
+      Date.parse(old),
+      "account-b",
+    )
+    history.cleanupExpired("account-a", 30, now)
+
+    expect(history.query("account-a")).toMatchObject({
+      balances: [{ collected_at: cutoff, balance: 2 }],
+      samples: [{ collected_at: cutoff, balance: 2, rate: 0.6 }],
+      sessions: [{ endpoint: "cutoff" }],
+    })
+    expect(history.query("account-b")).toMatchObject({
+      balances: [{ collected_at: old, balance: 3 }],
+      samples: [{ collected_at: old, balance: 3, rate: 0.7 }],
+      sessions: [{ endpoint: "other" }],
+    })
+    expect(history.query("account-a").balances).not.toContainEqual({ balance: 1 })
+    const db = new Database(path, { readonly: true })
+    expect(
+      db.query("SELECT count(*) AS count FROM balance_history WHERE account_id IS NULL").get(),
+    ).toEqual({ count: 1 })
+    expect(
+      db
+        .query("SELECT count(*) AS count FROM session_observations WHERE account_id = 'account-a'")
+        .get(),
+    ).toEqual({ count: 1 })
+    db.close()
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("retention cleanup runs after restart and collection continues", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-restart-"))
+  const path = join(dir, "history.sqlite")
+  const now = Date.now()
+  const old = new Date(now - 31 * 86400000).toISOString()
+  const recent = new Date(now - 29 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.recordBalance(1, old, "account")
+  seed.recordBalance(2, recent, "account")
+  seed.close()
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "account", email: "account@example.com" }),
+      balance: async () => ({ balance: 3 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+    undefined,
+    false,
+    60_000,
+    30,
+  )
+  try {
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([2, 3])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("shortening retention immediately cleans the currently verified account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-change-"))
+  const path = join(dir, "history.sqlite")
+  const old = new Date(Date.now() - 31 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.recordBalance(1, old, "account")
+  seed.close()
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "account", email: "account@example.com" }),
+      balance: async () => ({ balance: 2 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  try {
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([1, 2])
+    expect(desktop.setHistoryRetentionDays(30)).toBe(30)
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([2])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("refresh records only verified accounts and isolates their history", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-verified-"))
   const path = join(dir, "history.sqlite")
@@ -928,6 +1052,38 @@ test("history RPC uses the verified account for matching endpoints", async () =>
       balances: [{ balance: 1 }],
       sessions: [{ hardware: "a" }],
     })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC applies retention only to the verified account", async () => {
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-rpc-"))
+  const path = join(dir, "history.sqlite")
+  const old = new Date(Date.now() - 31 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.recordBalance(1, old, "account-a")
+  seed.recordBalance(2, old, "account-b")
+  seed.close()
+  let id = "account-a"
+  const data = {
+    identity: async () => ({ id, email: `${id}@example.com` }),
+    balance: async () => ({ balance: 3 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  const desktop = createVerifiedDesktopRefresh(data, path, undefined, false, 60_000, 30)
+  try {
+    const requests = accountRequests(data, desktop)
+    expect(await requests.history()).toMatchObject({ balances: [] })
+    const db = new Database(path, { readonly: true })
+    expect(
+      db
+        .query("SELECT count(*) AS count FROM balance_history WHERE account_id = 'account-b'")
+        .get(),
+    ).toEqual({ count: 1 })
+    db.close()
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

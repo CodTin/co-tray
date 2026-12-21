@@ -1,4 +1,6 @@
+import type { DeviceSettings, DeviceSettingsPatch } from "./device-settings"
 import type { ErrorCode } from "./errors"
+import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
 
 export type Session = {
@@ -66,6 +68,13 @@ export type AccountIdentity = {
   id: string
   email: string
   picture?: string
+}
+
+export type LaunchAtLoginState = {
+  enabled: boolean
+  supported: boolean
+  error?: string
+  errorCode?: ErrorCode
 }
 
 export type SubscriptionTier =
@@ -160,18 +169,32 @@ export type DesktopRPC = {
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
+      appInfo: { params: undefined; response: { version: string; projectUrl: string } }
+      launchAtLogin: { params: undefined; response: LaunchAtLoginState }
+      setLaunchAtLogin: {
+        params: { enabled: boolean }
+        response: LaunchAtLoginState
+      }
+      refreshInterval: { params: undefined; response: RefreshInterval }
+      setRefreshInterval: {
+        params: { milliseconds: RefreshInterval }
+        response: RefreshInterval
+      }
+      deviceSettings: { params: undefined; response: DeviceSettings }
+      setDeviceSettings: { params: DeviceSettingsPatch; response: DeviceSettings }
     }
     messages: { ready: string }
   }
   webview: {
     requests: {}
     messages: {
-      accountReset: undefined
+      accountReset: { preservePage?: boolean }
       refreshed: {
         refreshing?: boolean
         balance?: BalanceStatus
         sessions?: SessionResult
       }
+      deviceSettings: DeviceSettings
     }
   }
 }

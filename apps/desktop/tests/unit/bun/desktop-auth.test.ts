@@ -585,6 +585,25 @@ test("cancelled sign-in ignores a late result and permits retry", async () => {
   expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
 })
 
+test("cancelled account switch resumes the old account without refreshing it as new", async () => {
+  const { auth, oauth, refresh } = setup()
+  let finish!: () => void
+  oauth.signIn.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+  )
+  const switching = auth.switchAccount()
+  const cancelling = auth.cancelSignIn()
+  finish()
+  await cancelling
+  expect(await switching).toMatchObject({ error: "Sign in cancelled." })
+  expect(refresh.resume).toHaveBeenCalledOnce()
+  expect(refresh.refresh).toHaveBeenCalledOnce()
+  expect(oauth.signOut).not.toHaveBeenCalled()
+})
+
 test("sign in cannot restart collection while sign out is deleting credentials", async () => {
   const { auth, oauth, refresh } = setup()
   let release!: () => void

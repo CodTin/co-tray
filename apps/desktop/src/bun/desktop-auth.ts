@@ -27,11 +27,13 @@ type Options = {
   refresh: Pick<
     ReturnType<typeof createDesktopRefresh>,
     "invalidate" | "refresh" | "pause" | "resume"
-  >
+  > & { pauseAndSettle?: () => Promise<void> }
   loadRefreshToken: () => Promise<string | undefined>
   saveClientSecret: (value: string) => Promise<void>
   deleteClientSecret: () => Promise<void>
   onSignedOut: () => void
+  onAccountChanged?: () => void
+  onAccountSwitch?: () => void
 }
 
 export async function loadStableRefreshToken(
@@ -76,6 +78,8 @@ export function createDesktopAuth(options: Options) {
     saveClientSecret,
     deleteClientSecret,
     onSignedOut,
+    onAccountChanged,
+    onAccountSwitch,
   } = options
   let signingIn = false
   let signingOut = false
@@ -144,7 +148,6 @@ export function createDesktopAuth(options: Options) {
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
           throw new Error("Invalid OAuth client ID")
         const current = ++authGeneration
-        refresh.invalidate()
         try {
           if (pending()) {
             credentialTransition = (async () => {
@@ -199,6 +202,7 @@ export function createDesktopAuth(options: Options) {
           await oauth.signIn()
           if (current !== authGeneration) return authError("signInCancelled")
           refresh.invalidate()
+          onAccountChanged?.()
           refresh.resume()
           void refresh.refresh()
           return {}
@@ -214,7 +218,23 @@ export function createDesktopAuth(options: Options) {
         finishLogin()
       }
     },
-    switchAccount: () => auth.signIn({ clientId }),
+    switchAccount: async () => {
+      onAccountSwitch?.()
+      if (refresh.pauseAndSettle) await refresh.pauseAndSettle()
+      else refresh.pause()
+      try {
+        const result = await auth.signIn({ clientId })
+        if ("error" in result || "errorCode" in result) {
+          refresh.resume()
+          void refresh.refresh()
+        }
+        return result
+      } catch (error) {
+        refresh.resume()
+        void refresh.refresh()
+        throw error
+      }
+    },
     cancelSignIn: async () => {
       authGeneration++
       await credentialTransition?.catch(() => {})
@@ -228,6 +248,7 @@ export function createDesktopAuth(options: Options) {
         authGeneration++
         refresh.pause()
         onSignedOut()
+        refresh.invalidate()
         await credentialTransition?.catch(() => {})
         let markerError: unknown
         try {

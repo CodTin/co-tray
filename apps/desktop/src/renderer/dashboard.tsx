@@ -1,7 +1,21 @@
 import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 
+import { APP_VERSION, PROJECT_URL } from "../app-info"
+import {
+  DEFAULT_DEVICE_SETTINGS,
+  type DeviceLanguage,
+  type DeviceSettings,
+  type DeviceTheme,
+  type TrayDisplayMode,
+} from "../device-settings"
 import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
+import {
+  DEFAULT_REFRESH_INTERVAL,
+  normalizeRefreshInterval,
+  refreshIntervals,
+  type RefreshInterval,
+} from "../refresh-interval"
 import {
   normalizeSessions,
   type AccountIdentity,
@@ -10,11 +24,12 @@ import {
   type DesktopRPC,
   type HistoryResponse,
   type HistorySample,
+  type LaunchAtLoginState,
   type Session,
   type SessionHistory,
   type SessionResult,
 } from "../rpc"
-import { translateDashboard, type Language, type TranslationKey } from "./dashboard-i18n"
+import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
   overviewNavigation,
@@ -42,6 +57,7 @@ import {
   subscriptionTierLabels,
   type SubscriptionTier,
 } from "./subscription-tier"
+import { useTheme } from "./theme"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -63,6 +79,7 @@ const icons: Record<Page, string> = {
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
+type AccountReset = DesktopRPC["webview"]["messages"]["accountReset"]
 type SessionState = {
   rows: Session[] | null
   updatedAt: number | null
@@ -234,16 +251,27 @@ export function Dashboard({
 }: {
   rpc: RPC
   pageContent?: Partial<Record<Page, DashboardPageContent>>
-  subscribe: (update: (value: Update) => void, reset: () => void) => () => void
+  subscribe: (
+    update: (value: Update) => void,
+    reset: (value?: AccountReset) => void,
+    settings?: (value: DeviceSettings) => void,
+  ) => () => void
 }) {
-  const [language, setLanguage] = useState<Language>(() => {
-    const saved = localStorage.getItem("dashboard-language")
-    return saved === "zh-CN" || saved === "en" ? saved : "system"
-  })
+  const [language, setLanguage] = useState<DeviceLanguage>(DEFAULT_DEVICE_SETTINGS.language)
+  const [theme, setTheme] = useState<DeviceTheme>(DEFAULT_DEVICE_SETTINGS.theme)
+  const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
+    DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
+  )
   const zh =
     language === "zh-CN" ||
     (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
   const t = (text: TranslationKey) => translateDashboard(text, zh)
+  function applyDeviceSettings(settings: DeviceSettings) {
+    setLanguage(settings.language)
+    setTheme(settings.theme)
+    setTrayDisplayMode(settings.trayDisplayMode)
+  }
+  useTheme(theme, zh ? "zh-CN" : "en")
   const displayError = (message?: string, code?: ErrorCode, status?: number) => {
     const legacyHttp =
       !code && message
@@ -296,12 +324,51 @@ export function Dashboard({
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
+  const [switchingAccount, setSwitchingAccount] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
   const [subscription, setSubscription] = useState<SubscriptionTier | null>(null)
   const [subscriptionLoaded, setSubscriptionLoaded] = useState(false)
+  const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(DEFAULT_REFRESH_INTERVAL)
+  const [appInfo, setAppInfo] = useState({ version: APP_VERSION, projectUrl: PROJECT_URL })
+  const [refreshIntervalError, setRefreshIntervalError] = useState(false)
+  const [deviceSettingsError, setDeviceSettingsError] = useState(false)
+  const [launchAtLogin, setLaunchAtLogin] = useState<LaunchAtLoginState>({
+    enabled: false,
+    supported: true,
+  })
+  const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
   const generation = useRef(0)
-  function resetAccount() {
+  const authOperation = useRef(0)
+  useEffect(() => {
+    let active = true
+    if (typeof rpc.request.refreshInterval === "function")
+      void rpc.request
+        .refreshInterval()
+        .then((value) => {
+          if (active) setRefreshInterval(normalizeRefreshInterval(value))
+        })
+        .catch(() => {})
+    if (typeof rpc.request.appInfo === "function")
+      void rpc.request
+        .appInfo()
+        .then((value) => {
+          if (active && value) setAppInfo(value)
+        })
+        .catch(() => {})
+    if (typeof rpc.request.launchAtLogin === "function")
+      void rpc.request
+        .launchAtLogin()
+        .then((value) => {
+          if (active) setLaunchAtLogin(value)
+        })
+        .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [rpc])
+  function resetAccount(preservePage = false) {
     generation.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
@@ -313,7 +380,7 @@ export function Dashboard({
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
-    setPage("Overview")
+    if (!preservePage) setPage("Overview")
     setNavigationIntent(null)
     setSignInError(null)
     setTrend(null)
@@ -362,10 +429,18 @@ export function Dashboard({
         }
         if (value.sessions) applySessions(value.sessions)
       },
-      () => {
-        resetAccount()
+      (value) => {
+        resetAccount(value?.preservePage === true)
+      },
+      (settings) => {
+        applyDeviceSettings(settings)
       },
     )
+    if (typeof rpc.request.deviceSettings === "function")
+      void rpc.request
+        .deviceSettings()
+        .then(applyDeviceSettings)
+        .catch(() => {})
     void rpc.request
       .oauthSignedIn()
       .then(async (signed) => {
@@ -421,7 +496,7 @@ export function Dashboard({
     return () => {
       active = false
     }
-  }, [signedIn, rpc])
+  }, [signedIn, accountGeneration, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -526,20 +601,132 @@ export function Dashboard({
     }
   }
 
+  async function changeRefreshInterval(value: string) {
+    const next = normalizeRefreshInterval(Number(value))
+    const previous = refreshInterval
+    setRefreshInterval(next)
+    setRefreshIntervalError(false)
+    if (typeof rpc.request.setRefreshInterval !== "function") return
+    try {
+      const saved = await rpc.request.setRefreshInterval({ milliseconds: next })
+      setRefreshInterval(normalizeRefreshInterval(saved))
+      setDeviceSettingsError(false)
+    } catch {
+      setRefreshInterval(previous)
+      setRefreshIntervalError(true)
+      setDeviceSettingsError(true)
+    }
+  }
+
+  async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
+    const previous = { language, theme, trayDisplayMode }
+    if (patch.language) {
+      setLanguage(patch.language)
+    }
+    if (patch.theme) setTheme(patch.theme)
+    if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
+    if (typeof rpc.request.setDeviceSettings !== "function") return
+    try {
+      applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
+      setDeviceSettingsError(false)
+    } catch {
+      setLanguage(previous.language)
+      setTheme(previous.theme)
+      setTrayDisplayMode(previous.trayDisplayMode)
+      setDeviceSettingsError(true)
+    }
+  }
+
+  async function changeLaunchAtLogin(enabled: boolean) {
+    if (typeof rpc.request.setLaunchAtLogin !== "function") return
+    const previous = launchAtLogin
+    setLaunchAtLoginBusy(true)
+    const optimistic = { ...previous, enabled }
+    delete optimistic.error
+    setLaunchAtLogin(optimistic)
+    try {
+      setLaunchAtLogin(await rpc.request.setLaunchAtLogin({ enabled }))
+    } catch {
+      let actual = previous
+      try {
+        actual = await rpc.request.launchAtLogin()
+      } catch {}
+      setLaunchAtLogin({ ...actual, error: "Unable to save settings." })
+    } finally {
+      setLaunchAtLoginBusy(false)
+    }
+  }
+
   async function signIn() {
+    const current = ++authOperation.current
     setSigningIn(true)
+    setSwitchingAccount(false)
     setSignInError(null)
     try {
       const result = await rpc.request.signIn(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
       if (result?.error || result?.errorCode) setSignInError(result)
       else {
         setSignedIn(true)
         await refresh()
       }
     } catch {
-      setSignInError({ errorCode: "signInFailed" })
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
     } finally {
+      if (current === authOperation.current) setSigningIn(false)
+    }
+  }
+
+  async function switchAccount() {
+    const current = ++authOperation.current
+    setSigningIn(true)
+    setSwitchingAccount(true)
+    setSignInError(null)
+    try {
+      const result = await rpc.request.switchAccount(undefined, { maxRequestTime: Infinity })
+      if (current !== authOperation.current) return
+      if (result?.error || result?.errorCode) {
+        setSignInError(result)
+        return
+      }
+      resetAccount(true)
+      setSignedIn(true)
+      await refresh()
+    } catch {
+      if (current === authOperation.current) setSignInError({ errorCode: "signInFailed" })
+    } finally {
+      if (current === authOperation.current) {
+        setSigningIn(false)
+        setSwitchingAccount(false)
+      }
+    }
+  }
+
+  async function cancelSignIn() {
+    authOperation.current++
+    try {
+      await rpc.request.cancelSignIn()
       setSigningIn(false)
+      setSwitchingAccount(false)
+    } catch {
+      setSigningIn(false)
+      setSwitchingAccount(false)
+      setSignInError({ errorCode: "signInFailed" })
+    }
+  }
+
+  async function signOut() {
+    if (signingOut) return
+    authOperation.current++
+    setSigningOut(true)
+    setSignInError(null)
+    try {
+      await rpc.request.signOut()
+      resetAccount()
+    } catch {
+      setSignInError({ errorCode: "signOutFailed" })
+    } finally {
+      setSigningOut(false)
     }
   }
 
@@ -630,6 +817,16 @@ export function Dashboard({
     </div>
   )
   const intentForPage = (item: Page) => (navigationIntent?.page === item ? navigationIntent : null)
+  const refreshIntervalText = (value: RefreshInterval) =>
+    t(
+      value === 30_000
+        ? "refresh30Seconds"
+        : value === 60_000
+          ? "refresh1Minute"
+          : value === 300_000
+            ? "refresh5Minutes"
+            : "refresh10Minutes",
+    )
   const providedContentForPage = (item: Page) => {
     const content = pageContent?.[item]
     return typeof content === "function" ? content(intentForPage(item)) : content
@@ -731,21 +928,205 @@ export function Dashboard({
               </button>
             </header>
             {item === "Settings" && (
-              <label>
-                {t("language")}{" "}
-                <select
-                  value={language}
-                  onChange={(event) => {
-                    const next = event.target.value as Language
-                    setLanguage(next)
-                    localStorage.setItem("dashboard-language", next)
-                  }}
+              <div className="grid gap-4" data-dashboard-settings>
+                <section
+                  aria-labelledby="settings-general"
+                  data-dashboard-settings-section="general"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
                 >
-                  <option value="system">{t("system")}</option>
-                  <option value="zh-CN">简体中文</option>
-                  <option value="en">English</option>
-                </select>
-              </label>
+                  <h2 id="settings-general" className="mb-3 text-lg font-semibold">
+                    {t("general")}
+                  </h2>
+                  <div className="grid max-w-md gap-3">
+                    <label>
+                      {t("refreshFrequency")}{" "}
+                      <select
+                        aria-label={t("refreshFrequency")}
+                        value={refreshInterval}
+                        onChange={(event) => void changeRefreshInterval(event.target.value)}
+                      >
+                        {refreshIntervals.map((value) => (
+                          <option key={value} value={value}>
+                            {refreshIntervalText(value)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {(refreshIntervalError || deviceSettingsError) && (
+                      <p role="alert">{t("unableToSaveSettings")}</p>
+                    )}
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label={t("launchAtLogin")}
+                        checked={launchAtLogin.enabled}
+                        disabled={!launchAtLogin.supported || launchAtLoginBusy}
+                        onChange={(event) => void changeLaunchAtLogin(event.target.checked)}
+                      />
+                      <span>{t("launchAtLogin")}</span>
+                    </label>
+                    <p className="text-sm">{t("launchAtLoginSettings")}</p>
+                    {(launchAtLogin.errorCode ||
+                      launchAtLogin.error ||
+                      !launchAtLogin.supported) && (
+                      <p role="alert">
+                        {displayError(
+                          launchAtLogin.error,
+                          launchAtLogin.errorCode ??
+                            (!launchAtLogin.supported ? "launchAtLoginUnsupported" : undefined),
+                        ) || t("unableToSaveSettings")}
+                      </p>
+                    )}
+                    <label>
+                      {t("language")}{" "}
+                      <select
+                        aria-label={t("language")}
+                        value={language}
+                        onChange={(event) =>
+                          void changeDeviceSetting({
+                            language: event.target.value as DeviceLanguage,
+                          })
+                        }
+                      >
+                        <option value="system">{t("system")}</option>
+                        <option value="zh-CN">简体中文</option>
+                        <option value="en">English</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+                <section
+                  aria-labelledby="settings-account"
+                  data-dashboard-settings-section="account"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-account" className="mb-3 text-lg font-semibold">
+                    {t("account")}
+                  </h2>
+                  {page === "Settings" && (
+                    <>
+                      {signedIn === false ? (
+                        <div className="space-y-2">
+                          <p>{t("signInToManageAccount")}</p>
+                          <button disabled={signingIn} onClick={() => void signIn()}>
+                            {t("signIn")}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                            <dt>{t("email")}</dt>
+                            <dd>{identity?.email ?? t("unknown")}</dd>
+                            <dt>{t("subscription")}</dt>
+                            <dd>{subscriptionText}</dd>
+                          </dl>
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void switchAccount()}
+                            >
+                              {t("switchAccount")}
+                            </button>
+                            <button
+                              disabled={signingIn || signingOut}
+                              onClick={() => void signOut()}
+                            >
+                              {signingOut ? t("signingOut") : t("signOut")}
+                            </button>
+                            {signingIn && switchingAccount && (
+                              <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                            )}
+                          </div>
+                          {signingIn && switchingAccount && (
+                            <output>{t("switchingAccount")}</output>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </section>
+                <section
+                  aria-labelledby="settings-appearance"
+                  data-dashboard-settings-section="appearance"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-appearance" className="mb-1 text-lg font-semibold">
+                    {t("appearance")}
+                  </h2>
+                  <div className="grid max-w-md gap-3">
+                    <label>
+                      {t("theme")}{" "}
+                      <select
+                        aria-label={t("theme")}
+                        value={theme}
+                        onChange={(event) =>
+                          void changeDeviceSetting({ theme: event.target.value as DeviceTheme })
+                        }
+                      >
+                        <option value="system">{t("themeSystem")}</option>
+                        <option value="light">{t("themeLight")}</option>
+                        <option value="dark">{t("themeDark")}</option>
+                      </select>
+                    </label>
+                    <label>
+                      {t("trayDisplay")}{" "}
+                      <select
+                        aria-label={t("trayDisplay")}
+                        value={trayDisplayMode}
+                        onChange={(event) =>
+                          void changeDeviceSetting({
+                            trayDisplayMode: event.target.value as TrayDisplayMode,
+                          })
+                        }
+                      >
+                        <option value="icon-only">{t("trayIconOnly")}</option>
+                        <option value="icon+balance">{t("trayIconBalance")}</option>
+                        <option value="icon+rate">{t("trayIconRate")}</option>
+                        <option value="icon+assignments">{t("trayIconAssignments")}</option>
+                        <option value="balance-only">{t("trayBalanceOnly")}</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+                <section
+                  aria-labelledby="settings-notifications"
+                  data-dashboard-settings-section="notifications"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-notifications" className="mb-1 text-lg font-semibold">
+                    {t("notifications")}
+                  </h2>
+                  <p>{t("notificationsSettings")}</p>
+                </section>
+                <section
+                  aria-labelledby="settings-data"
+                  data-dashboard-settings-section="data"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-data" className="mb-1 text-lg font-semibold">
+                    {t("data")}
+                  </h2>
+                  <p>{t("dataSettings")}</p>
+                </section>
+                <section
+                  aria-labelledby="settings-about"
+                  data-dashboard-settings-section="about"
+                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+                >
+                  <h2 id="settings-about" className="mb-2 text-lg font-semibold">
+                    {t("about")}
+                  </h2>
+                  <p>
+                    {t("appVersion")}: <span data-app-version>{appInfo.version}</span>
+                  </p>
+                  <p>
+                    {t("project")}:{" "}
+                    <a href={appInfo.projectUrl} target="_blank" rel="noreferrer">
+                      {appInfo.projectUrl}
+                    </a>
+                  </p>
+                </section>
+              </div>
             )}
             {item !== "Overview"
               ? (providedContentForPage(item) ??
@@ -869,7 +1250,7 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
-                ) : (
+                ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))
               : (providedContentForPage(item) ??

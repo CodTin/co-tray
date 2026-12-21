@@ -9,8 +9,12 @@ import { Tray } from "electrobun/main/tray"
 import { Updater } from "electrobun/main/updater"
 import { quit, setDockIconVisible, isDockIconVisible, openExternal } from "electrobun/main/utils"
 
-import { CodedError } from "../errors"
-import type { DesktopRPC } from "../rpc"
+import { APP_VERSION, PROJECT_URL } from "../app-info"
+import { normalizeDeviceSettings } from "../device-settings"
+import { CodedError, errorText } from "../errors"
+import { normalizeRefreshInterval } from "../refresh-interval"
+import type { BalanceStatus, DesktopRPC } from "../rpc"
+import { trayDisplayText } from "../tray-display"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
@@ -25,8 +29,10 @@ import {
   saveVerifiedIdentity,
   deleteVerifiedIdentity,
 } from "./keychain"
+import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
+import { loadDeviceSettings, saveDeviceSettings } from "./settings"
 
 declare global {
   var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
@@ -41,6 +47,11 @@ const configDir =
 const configFile = join(configDir, "oauth-client-id")
 const sidebarFile = join(configDir, "dashboard-sidebar.json")
 const dashboardFrameFile = join(configDir, "dashboard-frame.json")
+const settingsFile = join(configDir, "settings.json")
+let deviceSettings = loadDeviceSettings(settingsFile)
+const launchAtLogin = createLaunchAtLogin({
+  executablePath: packagedLauncherPath(process.execPath),
+})
 const bundledCredentials = {
   clientId: dev
     ? (process.env.CO_TRAY_GOOGLE_CLIENT_ID ?? "").trim()
@@ -56,8 +67,41 @@ try {
 let credentialsReady = false
 let panel: BrowserWindow | undefined
 let dashboard: BrowserWindow | undefined
+let tray: Tray | undefined
+let latestBalance: BalanceStatus | undefined
 let smokeClosedAt = 0
 let smokeBackgroundUpdate: (() => void) | undefined
+function updateTrayDisplay(balance?: BalanceStatus) {
+  if (balance) latestBalance = balance
+  if (tray) {
+    tray.setTitle(trayDisplayText(deviceSettings.trayDisplayMode, latestBalance))
+    tray.setImage(deviceSettings.trayDisplayMode === "balance-only" ? "" : "views://main/gpu.png")
+  }
+}
+function clearTrayMetrics() {
+  latestBalance = undefined
+  updateTrayDisplay()
+}
+function broadcastDeviceSettings() {
+  if (panel) rpc.send.deviceSettings(deviceSettings)
+  if (dashboard) dashboardRpc.send.deviceSettings(deviceSettings)
+}
+function persistDeviceSettings(patch: Partial<typeof deviceSettings>) {
+  const previous = deviceSettings
+  const next = normalizeDeviceSettings({ ...previous, ...patch })
+  try {
+    saveDeviceSettings(settingsFile, next)
+    refresh.setRefreshInterval(next.refreshInterval)
+    deviceSettings = next
+  } catch (error) {
+    deviceSettings = previous
+    refresh.setRefreshInterval(previous.refreshInterval)
+    throw error
+  }
+  updateTrayDisplay()
+  broadcastDeviceSettings()
+  return deviceSettings
+}
 const loadReadyRefreshToken = () =>
   credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
 const oauth = createOAuthService(
@@ -84,6 +128,7 @@ const refresh = createDesktopRefresh(
     : oauth,
   join(configDir, "history.sqlite"),
   (value) => {
+    updateTrayDisplay(value.balance)
     if (
       smokeClosedAt &&
       !dashboard &&
@@ -95,6 +140,7 @@ const refresh = createDesktopRefresh(
     if (dashboard) dashboardRpc.send.refreshed(value)
   },
   true,
+  deviceSettings.refreshInterval,
 )
 const auth = createDesktopAuth({
   clientId,
@@ -104,18 +150,23 @@ const auth = createDesktopAuth({
   oauth,
   refresh: {
     ...refresh,
-    invalidate: () => {
-      refresh.invalidate()
-      if (dashboard) dashboardRpc.send.accountReset()
-    },
+    invalidate: () => refresh.invalidate(),
   },
   loadRefreshToken: loadReadyRefreshToken,
   saveClientSecret,
   deleteClientSecret,
   onSignedOut: () => {
+    clearTrayMetrics()
     if (panel)
-      rpc.send.refreshed({ balance: { error: "Signed out." }, sessions: { error: "Signed out." } })
-    if (dashboard) dashboardRpc.send.accountReset()
+      rpc.send.refreshed({
+        balance: { error: "Signed out.", errorCode: "signedOut" },
+        sessions: { error: "Signed out.", errorCode: "signedOut" },
+      })
+    if (dashboard) dashboardRpc.send.accountReset({})
+  },
+  onAccountSwitch: clearTrayMetrics,
+  onAccountChanged: () => {
+    if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
   },
 })
 let initializing: Promise<void> | undefined
@@ -145,9 +196,9 @@ let signInGeneration = 0
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
-const tray = new Tray({ image: "views://main/gpu.png", template: true })
+tray = new Tray({ image: "views://main/gpu.png", template: true })
 setTimeout(function compactTrayAfterLayout() {
-  tray.setTitle("")
+  updateTrayDisplay()
 }, 0)
 const url =
   dev && process.env.CO_TRAY_HMR === "1" ? "http://127.0.0.1:5174" : "views://main/index.html"
@@ -158,7 +209,7 @@ function togglePanel() {
     return
   }
   void refresh.refresh()
-  const bounds = tray.getBounds()
+  const bounds = tray!.getBounds()
   if (!panel) {
     panel = new BrowserWindow({
       title: "CoTray",
@@ -245,6 +296,23 @@ const makeRPC = () =>
     handlers: {
       requests: {
         platform: () => process.platform,
+        appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
+        launchAtLogin: () => launchAtLogin.getState(),
+        setLaunchAtLogin: ({ enabled }) => {
+          try {
+            return launchAtLogin.setEnabled(enabled)
+          } catch (error) {
+            const code =
+              error instanceof LaunchAtLoginError ? error.code : ("launchAtLoginFailed" as const)
+            return { ...launchAtLogin.getState(), errorCode: code, error: errorText(code) }
+          }
+        },
+        refreshInterval: () => refresh.refreshInterval,
+        setRefreshInterval: ({ milliseconds }) =>
+          persistDeviceSettings({ refreshInterval: normalizeRefreshInterval(milliseconds) })
+            .refreshInterval,
+        deviceSettings: () => deviceSettings,
+        setDeviceSettings: (patch) => persistDeviceSettings(patch),
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),
@@ -367,6 +435,7 @@ const makeRPC = () =>
       },
       messages: {
         ready(platform) {
+          if (panel) rpc.send.deviceSettings(deviceSettings)
           if (!smoke) return
           if (platform !== process.platform || !panel?.isVisible()) return quit(1)
           console.log("CO_TRAY_READY=" + platform)
@@ -382,9 +451,9 @@ const makeRPC = () =>
   })
 const rpc = makeRPC()
 const dashboardRpc = makeRPC()
-tray.on("tray-clicked", togglePanel)
+tray!.on("tray-clicked", togglePanel)
 if (smoke) {
-  if (!tray.visible || isDockIconVisible() || panel) quit(1)
+  if (!tray!.visible || isDockIconVisible() || panel) quit(1)
   console.log("CO_TRAY_STARTED")
   togglePanel()
   setTimeout(() => quit(1), 85_000)

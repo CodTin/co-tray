@@ -1,13 +1,18 @@
+import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
+
 export function createRefresh<T, U>(
   balance: (manual: boolean) => Promise<T>,
   sessions: () => Promise<U>,
   onUpdate: (value: { balance?: T; sessions?: U }) => void = () => {},
   onReset: () => void = () => {},
   onProgress: (refreshing: boolean) => void = () => {},
+  initialInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
+  let settlement: Promise<void> = Promise.resolve()
   let generation = 0
   let timer: ReturnType<typeof setInterval> | undefined
+  let refreshInterval = initialInterval
   const refresh = (manual = false): Promise<{ balance: T; sessions: U }> => {
     if (!pending) {
       const current = generation
@@ -36,22 +41,41 @@ export function createRefresh<T, U>(
     }
     return pending
   }
+  function schedule() {
+    if (timer) clearInterval(timer)
+    timer = setInterval(() => {
+      void refresh()
+    }, refreshInterval)
+  }
   return {
     refresh,
     invalidate() {
+      const operation = pending
       generation++
       pending = undefined
       onReset()
+      settlement =
+        operation?.then(
+          () => undefined,
+          () => undefined,
+        ) ?? Promise.resolve()
+    },
+    settle() {
+      return settlement
     },
     start() {
-      if (!timer)
-        timer = setInterval(() => {
-          void refresh()
-        }, 60_000)
+      if (!timer) schedule()
     },
     stop() {
       if (timer) clearInterval(timer)
       timer = undefined
+    },
+    setRefreshInterval(interval: RefreshInterval) {
+      refreshInterval = interval
+      if (timer) schedule()
+    },
+    get refreshInterval() {
+      return refreshInterval
     },
   }
 }

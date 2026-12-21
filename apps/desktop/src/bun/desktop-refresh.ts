@@ -1,4 +1,5 @@
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
+import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
   normalizeSessions,
   type BalanceStatus,
@@ -25,6 +26,7 @@ export function createDesktopRefresh(
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
+  refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   const history = createHistory(path)
   let generation = 0
@@ -216,9 +218,32 @@ export function createDesktopRefresh(
       lastSessions = undefined
     },
     (refreshing) => onUpdate({ refreshing }),
+    refreshInterval,
   )
   return {
-    ...scheduler,
+    refresh: (manual = false) =>
+      closed
+        ? Promise.reject(new Error("Refresh closed"))
+        : paused
+          ? Promise.resolve({
+              balance: {
+                error: "Signed out.",
+                errorCode: "signedOut" as const,
+                authState: "signedOut" as const,
+              },
+              sessions: { error: "Signed out." },
+            })
+          : scheduler.refresh(manual),
+    invalidate: () => scheduler.invalidate(),
+    settle: () => scheduler.settle(),
+    start: () => {
+      if (!closed && !paused) scheduler.start()
+    },
+    stop: () => scheduler.stop(),
+    setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
+    get refreshInterval() {
+      return scheduler.refreshInterval
+    },
     async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
       const current = generation
@@ -260,26 +285,16 @@ export function createDesktopRefresh(
         }
       return result
     },
-    refresh: (manual = false) =>
-      closed
-        ? Promise.reject(new Error("Refresh closed"))
-        : paused
-          ? Promise.resolve({
-              balance: {
-                error: "Signed out.",
-                errorCode: "signedOut" as const,
-                authState: "signedOut" as const,
-              },
-              sessions: { error: "Signed out." },
-            })
-          : scheduler.refresh(manual),
-    start: () => {
-      if (!closed && !paused) scheduler.start()
-    },
     pause: () => {
       paused = true
       scheduler.stop()
       scheduler.invalidate()
+    },
+    pauseAndSettle: async () => {
+      paused = true
+      scheduler.stop()
+      scheduler.invalidate()
+      await scheduler.settle()
     },
     resume: () => {
       if (closed) return

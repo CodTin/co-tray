@@ -19,11 +19,15 @@ export const trayDisplayModes = [
 ] as const
 export type TrayDisplayMode = (typeof trayDisplayModes)[number]
 
+export const historyRetentionPeriods = [0, 30, 90, 180, 365] as const
+export type HistoryRetentionDays = (typeof historyRetentionPeriods)[number]
+
 export type DeviceSettings = {
   refreshInterval: RefreshInterval
   language: DeviceLanguage
   theme: DeviceTheme
   trayDisplayMode: TrayDisplayMode
+  historyRetentionDays: HistoryRetentionDays
 }
 
 export type DeviceSettingsPatch = Partial<DeviceSettings>
@@ -33,6 +37,7 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   language: "system",
   theme: "system",
   trayDisplayMode: "icon-only",
+  historyRetentionDays: 0,
 }
 
 export function normalizeDeviceLanguage(value: unknown): DeviceLanguage {
@@ -53,6 +58,13 @@ export function normalizeTrayDisplayMode(value: unknown): TrayDisplayMode {
     : DEFAULT_DEVICE_SETTINGS.trayDisplayMode
 }
 
+export function normalizeHistoryRetentionDays(value: unknown): HistoryRetentionDays {
+  return typeof value === "number" &&
+    historyRetentionPeriods.includes(value as HistoryRetentionDays)
+    ? (value as HistoryRetentionDays)
+    : DEFAULT_DEVICE_SETTINGS.historyRetentionDays
+}
+
 export function normalizeDeviceSettings(value: unknown): DeviceSettings {
   const settings = value !== null && typeof value === "object" ? value : {}
   const candidate = settings as Record<string, unknown>
@@ -61,5 +73,6 @@ export function normalizeDeviceSettings(value: unknown): DeviceSettings {
     language: normalizeDeviceLanguage(candidate.language),
     theme: normalizeDeviceTheme(candidate.theme),
     trayDisplayMode: normalizeTrayDisplayMode(candidate.trayDisplayMode),
+    historyRetentionDays: normalizeHistoryRetentionDays(candidate.historyRetentionDays),
   }
 }

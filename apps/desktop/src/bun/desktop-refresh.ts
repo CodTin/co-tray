@@ -1,3 +1,8 @@
+import {
+  DEFAULT_DEVICE_SETTINGS,
+  normalizeHistoryRetentionDays,
+  type HistoryRetentionDays,
+} from "../device-settings"
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
@@ -27,8 +32,10 @@ export function createDesktopRefresh(
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
+  historyRetentionDays: HistoryRetentionDays = DEFAULT_DEVICE_SETTINGS.historyRetentionDays,
 ) {
   const history = createHistory(path)
+  let retentionDays = normalizeHistoryRetentionDays(historyRetentionDays)
   let generation = 0
   let closed = false
   let paused = initiallyPaused
@@ -77,7 +84,8 @@ export function createDesktopRefresh(
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
-        if (current === generation && accountId)
+        if (current === generation && accountId) {
+          history.cleanupExpired(accountId, retentionDays)
           history.recordSample(
             undefined,
             undefined,
@@ -85,6 +93,7 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
+        }
         if (current !== generation)
           return {
             error: "Signed out.",
@@ -125,6 +134,7 @@ export function createDesktopRefresh(
           authState: "signedOut" as const,
         }
       const now = new Date().toISOString()
+      history.cleanupExpired(identity.account.id, retentionDays, Date.parse(now))
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
       const balance = finiteMetric("balance" in result ? result.balance : undefined)
@@ -184,6 +194,7 @@ export function createDesktopRefresh(
       const current = generation
       const identity = await verifiedIdentity(current)
       if (!identity.account) return { error: identity.error, errorCode: identity.errorCode }
+      history.cleanupExpired(identity.account.id, retentionDays)
       const result = await data.sessions()
       if (current !== generation)
         return {
@@ -241,8 +252,16 @@ export function createDesktopRefresh(
     },
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
+    setHistoryRetentionDays: (days: HistoryRetentionDays) => {
+      retentionDays = normalizeHistoryRetentionDays(days)
+      if (verifiedAccountId) history.cleanupExpired(verifiedAccountId, retentionDays)
+      return retentionDays
+    },
     get refreshInterval() {
       return scheduler.refreshInterval
+    },
+    get historyRetentionDays() {
+      return retentionDays
     },
     async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
@@ -255,6 +274,7 @@ export function createDesktopRefresh(
         if (!account) throw error
       }
       if (closed || current !== generation) throw new Error("History request cancelled")
+      history.cleanupExpired(account.id, retentionDays)
       return history.query(account.id, range)
     },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {

@@ -92,10 +92,12 @@ function persistDeviceSettings(patch: Partial<typeof deviceSettings>) {
   try {
     saveDeviceSettings(settingsFile, next)
     refresh.setRefreshInterval(next.refreshInterval)
+    refresh.setHistoryRetentionDays(next.historyRetentionDays)
     deviceSettings = next
   } catch (error) {
     deviceSettings = previous
     refresh.setRefreshInterval(previous.refreshInterval)
+    refresh.setHistoryRetentionDays(previous.historyRetentionDays)
     throw error
   }
   updateTrayDisplay()
@@ -141,6 +143,7 @@ const refresh = createDesktopRefresh(
   },
   true,
   deviceSettings.refreshInterval,
+  deviceSettings.historyRetentionDays,
 )
 const auth = createDesktopAuth({
   clientId,

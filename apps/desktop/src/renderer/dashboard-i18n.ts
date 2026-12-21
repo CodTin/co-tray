@@ -45,6 +45,17 @@ const translations = {
   dashboard: ["Dashboard", "仪表盘"],
   data: ["Data", "数据"],
   dataSettings: ["Local history is stored on this device.", "历史记录保存在此设备上。"],
+  historyRetention: ["History retention", "历史保留周期"],
+  historyRetentionForever: ["Forever", "永久保留"],
+  historyRetentionDays: ["{days} days", "{days} 天"],
+  historyRetentionSettings: [
+    "CU balance, CU rate, and session history are kept locally. Reminders always keep 30 days.",
+    "CU 余额、CU 费率和会话历史保存在本地。提醒始终保留 30 天。",
+  ],
+  historyRetentionWarning: [
+    "Changing this setting will permanently delete older CU and session history for the current account. Continue?",
+    "修改此设置将永久删除当前账号较早的 CU 和会话历史。是否继续？",
+  ],
   dateRange: ["Date range", "日期范围"],
   daily: ["Daily", "按日"],
   dragToZoom: ["Drag to zoom", "拖选放大"],

@@ -75,6 +75,34 @@ test("Account settings shows subscription failure without blocking sign out", as
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
 })
 
+test("Data settings confirms shortening retention and keeps the choice when cancelled", async () => {
+  const setDeviceSettings = vi.fn().mockImplementation(async (patch) => ({
+    ...DEFAULT_DEVICE_SETTINGS,
+    ...patch,
+  }))
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+  const rpc = dashboardRpc({
+    setDeviceSettings,
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, historyRetentionDays: 180 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  const retention = within(data).getByRole("combobox", { name: "History retention" })
+  expect((retention as HTMLSelectElement).value).toBe("180")
+
+  fireEvent.change(retention, { target: { value: "30" } })
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(setDeviceSettings).not.toHaveBeenCalledWith({ historyRetentionDays: 30 })
+  expect((retention as HTMLSelectElement).value).toBe("180")
+
+  confirm.mockReturnValue(true)
+  fireEvent.change(retention, { target: { value: "30" } })
+  await waitFor(() => expect(setDeviceSettings).toHaveBeenCalledWith({ historyRetentionDays: 30 }))
+  expect((retention as HTMLSelectElement).value).toBe("30")
+  confirm.mockRestore()
+})
+
 test("cancelling account switch keeps the original dashboard identity", async () => {
   let finishSwitch!: (value: object) => void
   const cancelSignIn = vi.fn().mockResolvedValue(undefined)
@@ -1514,6 +1542,7 @@ test("device settings render and synchronize language and theme immediately", as
     language: "zh-CN",
     theme: "dark",
     trayDisplayMode: "icon+rate",
+    historyRetentionDays: 0,
   }
   const setDeviceSettings = vi.fn().mockResolvedValue(settings)
   let pushSettings: ((value: typeof settings) => void) | undefined

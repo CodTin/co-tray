@@ -22,6 +22,7 @@ import {
   type BalanceStatus,
   type HardwareDistribution,
   type DesktopRPC,
+  type HistoryCleanupScope,
   type HistoryResponse,
   type HistorySample,
   type LaunchAtLoginState,
@@ -144,6 +145,19 @@ function balanceSampleIsValid(sample: HistorySample) {
     Number.isFinite(sample.balance) &&
     Number.isFinite(Date.parse(sample.collected_at))
   )
+}
+
+function formatDatabaseSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B"
+  const units = ["B", "KB", "MB", "GB"]
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const rounded = value >= 10 || unit === 0 ? Math.round(value) : Number(value.toFixed(1))
+  return `${rounded} ${units[unit]}`
 }
 
 function BalanceTrend({
@@ -339,6 +353,12 @@ export function Dashboard({
     supported: true,
   })
   const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
+  const [historyUsageBytes, setHistoryUsageBytes] = useState<number | null>(null)
+  const [historyUsageError, setHistoryUsageError] = useState(false)
+  const [cleanupScope, setCleanupScope] = useState<HistoryCleanupScope | null>(null)
+  const [cleanupAccount, setCleanupAccount] = useState<AccountIdentity | null>(null)
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  const [cleanupError, setCleanupError] = useState<ErrorCode | null>(null)
   const generation = useRef(0)
   const authOperation = useRef(0)
   useEffect(() => {
@@ -385,6 +405,10 @@ export function Dashboard({
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -497,6 +521,32 @@ export function Dashboard({
       active = false
     }
   }, [signedIn, accountGeneration, rpc])
+
+  useEffect(() => {
+    if (page !== "Settings" || typeof rpc.request.historyUsage !== "function") return
+    let active = true
+    void rpc.request.historyUsage().then(
+      (result) => {
+        if (!active) return
+        if ("bytes" in result) {
+          setHistoryUsageBytes(result.bytes)
+          setHistoryUsageError(false)
+        } else {
+          setHistoryUsageBytes(null)
+          setHistoryUsageError(true)
+        }
+      },
+      () => {
+        if (active) {
+          setHistoryUsageBytes(null)
+          setHistoryUsageError(true)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [page, accountGeneration, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -657,6 +707,67 @@ export function Dashboard({
     }
   }
 
+  function openCleanup(scope: HistoryCleanupScope) {
+    if (signedIn !== true || !identity || switchingAccount || cleanupBusy) return
+    setCleanupAccount(identity)
+    setCleanupScope(scope)
+    setCleanupError(null)
+  }
+
+  function closeCleanup() {
+    if (cleanupBusy) return
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupError(null)
+  }
+
+  async function confirmCleanup() {
+    const account = cleanupAccount
+    const scope = cleanupScope
+    const operation = authOperation.current
+    const accountGenerationAtStart = generation.current
+    if (!account || !scope || signedIn !== true || switchingAccount) {
+      closeCleanup()
+      return
+    }
+    setCleanupBusy(true)
+    setCleanupError(null)
+    try {
+      const result = await rpc.request.clearHistory({ accountId: account.id, scope })
+      if (
+        authOperation.current !== operation ||
+        generation.current !== accountGenerationAtStart ||
+        identity?.id !== account.id
+      ) {
+        setCleanupScope(null)
+        setCleanupAccount(null)
+        return
+      }
+      if (!result.ok) {
+        setCleanupError(result.errorCode)
+        return
+      }
+      setCleanupScope(null)
+      setCleanupAccount(null)
+      setHistoryRetry((value) => value + 1)
+      if (typeof rpc.request.historyUsage === "function")
+        void rpc.request.historyUsage().then(
+          (usage) => {
+            if ("bytes" in usage) {
+              setHistoryUsageBytes(usage.bytes)
+              setHistoryUsageError(false)
+            } else setHistoryUsageError(true)
+          },
+          () => setHistoryUsageError(true),
+        )
+    } catch {
+      if (authOperation.current === operation && generation.current === accountGenerationAtStart)
+        setCleanupError("historyCleanupFailed")
+    } finally {
+      setCleanupBusy(false)
+    }
+  }
+
   async function signIn() {
     const current = ++authOperation.current
     setSigningIn(true)
@@ -679,6 +790,8 @@ export function Dashboard({
 
   async function switchAccount() {
     const current = ++authOperation.current
+    setCleanupScope(null)
+    setCleanupAccount(null)
     setSigningIn(true)
     setSwitchingAccount(true)
     setSignInError(null)
@@ -718,6 +831,8 @@ export function Dashboard({
   async function signOut() {
     if (signingOut) return
     authOperation.current++
+    setCleanupScope(null)
+    setCleanupAccount(null)
     setSigningOut(true)
     setSignInError(null)
     try {
@@ -1107,6 +1222,68 @@ export function Dashboard({
                     {t("data")}
                   </h2>
                   <p>{t("dataSettings")}</p>
+                  <dl className="mt-3 grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                    <dt>{t("databaseSize")}</dt>
+                    <dd>
+                      {historyUsageBytes !== null
+                        ? formatDatabaseSize(historyUsageBytes)
+                        : historyUsageError
+                          ? t("unableToReadDatabaseSize")
+                          : t("loadingDatabaseSize")}
+                    </dd>
+                  </dl>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("balanceRate")}
+                    >
+                      {t("clearBalanceRateHistory")}
+                    </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("sessions")}
+                    >
+                      {t("clearSessionHistory")}
+                    </button>
+                  </div>
+                  {cleanupError && (
+                    <p role="alert" className="mt-2">
+                      {displayError(undefined, cleanupError)}
+                    </p>
+                  )}
+                  {cleanupScope !== null && (
+                    <dialog
+                      open
+                      aria-labelledby="clear-history-confirmation"
+                      onCancel={(event) => {
+                        event.preventDefault()
+                        closeCleanup()
+                      }}
+                      className="rounded-lg p-5 shadow-xl backdrop:bg-[#0008] dark:bg-[#1f2130]"
+                    >
+                      <h3 id="clear-history-confirmation" className="mb-3 text-lg font-semibold">
+                        {t("confirmClearHistory")}
+                      </h3>
+                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+                        <dt>{t("confirmClearHistoryAccount")}</dt>
+                        <dd>{cleanupAccount?.email ?? t("unknown")}</dd>
+                        <dt>{t("confirmClearHistoryScope")}</dt>
+                        <dd>
+                          {cleanupScope === "sessions"
+                            ? t("sessionHistory")
+                            : t("balanceRateHistory")}
+                        </dd>
+                      </dl>
+                      <div className="mt-4 flex justify-end gap-2">
+                        <button disabled={cleanupBusy} onClick={closeCleanup}>
+                          {t("cancel")}
+                        </button>
+                        <button disabled={cleanupBusy} onClick={() => void confirmCleanup()}>
+                          {t("confirm")}
+                        </button>
+                      </div>
+                    </dialog>
+                  )}
                 </section>
                 <section
                   aria-labelledby="settings-about"

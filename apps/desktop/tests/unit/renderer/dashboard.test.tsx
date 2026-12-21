@@ -137,6 +137,89 @@ test("sign-out failure uses the localized stable error code", async () => {
   expect((await screen.findAllByText("Unable to sign out. Try again.")).length).toBeGreaterThan(0)
 })
 
+test("Data settings confirms account and scope before clearing history", async () => {
+  const clearHistory = vi.fn().mockResolvedValue({ ok: true, removed: 2 })
+  const historyUsage = vi.fn().mockResolvedValue({ bytes: 2048 })
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
+    historyUsage,
+    clearHistory,
+    history,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  expect(await within(data).findByText("2 KB")).toBeTruthy()
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear balance and CU rate history" }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  expect(within(dialog).getByText("a@example.com")).toBeTruthy()
+  expect(within(dialog).getByText("Balance and CU rate history")).toBeTruthy()
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }))
+  await waitFor(() =>
+    expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope: "balanceRate" }),
+  )
+  expect(historyUsage).toHaveBeenCalledTimes(2)
+  expect(history).not.toHaveBeenCalled()
+})
+
+test("Data settings cancel does not clear and cleanup failure stays visible", async () => {
+  const clearHistory = vi.fn().mockResolvedValue({ ok: false, errorCode: "historyCleanupFailed" })
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
+    historyUsage: vi.fn().mockResolvedValue({ bytes: 1024 }),
+    clearHistory,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  fireEvent.click(
+    await within(await screen.findByRole("dialog", { name: "Confirm clear history" })).findByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  expect(await screen.findByText("Unable to clear history.")).toBeTruthy()
+})
+
+test("account switch closes an open cleanup confirmation", async () => {
+  let finishSwitch!: (value: object) => void
+  const clearHistory = vi.fn().mockResolvedValue({ ok: true, removed: 1 })
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
+    historyUsage: vi.fn().mockResolvedValue({ bytes: 1024 }),
+    clearHistory,
+    switchAccount: vi.fn(
+      () =>
+        new Promise<object>((resolve) => {
+          finishSwitch = resolve
+        }),
+    ),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  expect(await screen.findByRole("dialog", { name: "Confirm clear history" })).toBeTruthy()
+  const account = await screen.findByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  expect(screen.queryByRole("dialog", { name: "Confirm clear history" })).toBeNull()
+  expect(clearHistory).not.toHaveBeenCalled()
+  finishSwitch({ error: "Sign in cancelled.", errorCode: "signInCancelled" })
+  await waitFor(() =>
+    expect(within(account).getByRole("button", { name: "Switch account" })).toBeTruthy(),
+  )
+})
+
 test("successful account switch refreshes identity and subscription", async () => {
   const identity = vi
     .fn()

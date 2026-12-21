@@ -131,6 +131,14 @@ export type HistoryResponse = {
   errorCode?: ErrorCode
 }
 
+export type HistoryCleanupScope = "balanceRate" | "sessions"
+
+export type HistoryUsageResponse = { bytes: number } | { errorCode: ErrorCode }
+
+export type HistoryCleanupResponse =
+  | { ok: true; removed: number }
+  | { ok: false; errorCode: ErrorCode }
+
 export function normalizeSessions(value: unknown): Session[] | null {
   if (Array.isArray(value)) return value as Session[]
   if (value !== null && typeof value === "object" && Object.keys(value).length === 0) return []
@@ -147,6 +155,11 @@ export type DesktopRPC = {
       history: {
         params: { start?: string; end?: string } | undefined
         response: HistoryResponse
+      }
+      historyUsage: { params: undefined; response: HistoryUsageResponse }
+      clearHistory: {
+        params: { accountId: string; scope: HistoryCleanupScope }
+        response: HistoryCleanupResponse
       }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
       oauthSignedIn: { params: undefined; response: boolean }

@@ -4,6 +4,7 @@ import { dirname } from "node:path"
 
 import type { HistoryCleanupScope, Session, SessionStatus } from "../rpc"
 import { hardwareDistribution } from "../session-hardware"
+import { clearAlertEvents } from "./alerts"
 
 type Sessions = Session[]
 
@@ -320,7 +321,7 @@ export function createHistory(path: string) {
       let removed = 0
       const historyDb = db
       historyDb.transaction(() => {
-        if (scope === "balanceRate") {
+        if (scope === "balanceRate" || scope === "all") {
           removed += Number(
             (
               historyDb
@@ -337,7 +338,8 @@ export function createHistory(path: string) {
           )
           historyDb.run("DELETE FROM balance_history WHERE account_id = ?", [accountId])
           historyDb.run("DELETE FROM metric_samples WHERE account_id = ?", [accountId])
-        } else if (scope === "sessions") {
+        }
+        if (scope === "sessions" || scope === "all") {
           removed += Number(
             (
               historyDb
@@ -354,7 +356,11 @@ export function createHistory(path: string) {
           )
           historyDb.run("DELETE FROM session_history WHERE account_id = ?", [accountId])
           historyDb.run("DELETE FROM session_observations WHERE account_id = ?", [accountId])
-        } else {
+        }
+        if (scope === "alerts" || scope === "all") {
+          removed += clearAlertEvents(historyDb, accountId)
+        }
+        if (!["balanceRate", "sessions", "alerts", "all"].includes(scope)) {
           throw new Error("Unknown history cleanup scope")
         }
       })()

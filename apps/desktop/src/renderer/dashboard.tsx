@@ -761,8 +761,6 @@ export function Dashboard({
         generation.current !== accountGenerationAtStart ||
         identity?.id !== account.id
       ) {
-        setCleanupScope(null)
-        setCleanupAccount(null)
         return
       }
       if (!result.ok) {
@@ -771,22 +769,40 @@ export function Dashboard({
       }
       setCleanupScope(null)
       setCleanupAccount(null)
+      if (scope === "sessions" || scope === "all")
+        setSessionHistoryState({ rows: null, error: undefined })
+      if (scope === "balanceRate" || scope === "all") {
+        setTrend(null)
+        setTrendState("loading")
+      }
       setHistoryRetry((value) => value + 1)
       if (typeof rpc.request.historyUsage === "function")
         void rpc.request.historyUsage().then(
           (usage) => {
+            if (
+              authOperation.current !== operation ||
+              generation.current !== accountGenerationAtStart
+            )
+              return
             if ("bytes" in usage) {
               setHistoryUsageBytes(usage.bytes)
               setHistoryUsageError(false)
             } else setHistoryUsageError(true)
           },
-          () => setHistoryUsageError(true),
+          () => {
+            if (
+              authOperation.current === operation &&
+              generation.current === accountGenerationAtStart
+            )
+              setHistoryUsageError(true)
+          },
         )
     } catch {
       if (authOperation.current === operation && generation.current === accountGenerationAtStart)
         setCleanupError("historyCleanupFailed")
     } finally {
-      setCleanupBusy(false)
+      if (authOperation.current === operation && generation.current === accountGenerationAtStart)
+        setCleanupBusy(false)
     }
   }
 
@@ -814,6 +830,8 @@ export function Dashboard({
     const current = ++authOperation.current
     setCleanupScope(null)
     setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
     setSigningIn(true)
     setSwitchingAccount(true)
     setSignInError(null)
@@ -855,6 +873,8 @@ export function Dashboard({
     authOperation.current++
     setCleanupScope(null)
     setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
     setSigningOut(true)
     setSignInError(null)
     try {
@@ -1284,6 +1304,18 @@ export function Dashboard({
                     >
                       {t("clearSessionHistory")}
                     </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("alerts")}
+                    >
+                      {t("clearAlertHistory")}
+                    </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("all")}
+                    >
+                      {t("clearAllHistory")}
+                    </button>
                   </div>
                   {cleanupError && (
                     <p role="alert" className="mt-2">
@@ -1310,7 +1342,11 @@ export function Dashboard({
                         <dd>
                           {cleanupScope === "sessions"
                             ? t("sessionHistory")
-                            : t("balanceRateHistory")}
+                            : cleanupScope === "alerts"
+                              ? t("alertHistory")
+                              : cleanupScope === "all"
+                                ? t("allHistory")
+                                : t("balanceRateHistory")}
                         </dd>
                       </dl>
                       <div className="mt-4 flex justify-end gap-2">

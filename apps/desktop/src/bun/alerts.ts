@@ -14,6 +14,10 @@ export type AlertEvent = {
 }
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
+export function clearAlertEvents(db: Database, accountId: string) {
+  return db.run("DELETE FROM alert_events WHERE account_id = ?", [accountId]).changes
+}
+
 export function createAlerts(path: string, now = () => new Date()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   try {
@@ -124,7 +128,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       db.run("UPDATE alert_events SET read = 1 WHERE account_id = ?", [accountId])
     },
     clearEvents(accountId: string) {
-      db.run("DELETE FROM alert_events WHERE account_id = ?", [accountId])
+      clearAlertEvents(db, accountId)
     },
     active(accountId: string) {
       const current = rules(accountId)

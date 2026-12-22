@@ -4,10 +4,118 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { createAlerts } from "../src/bun/alerts"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
 import { CodedError } from "../src/errors"
+
+test("all history cleanup is atomic and preserves alert rules and other accounts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-all-cleanup-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  const alerts = createAlerts(path)
+  const db = new Database(path)
+  try {
+    const now = new Date().toISOString()
+    history.recordSample(1, 1, now, "a")
+    history.recordSample(2, 2, now, "b")
+    alerts.observeBalance("a", 1, now)
+    alerts.observeBalance("b", 1, now)
+    db.run(
+      "CREATE TRIGGER reject_alert_delete BEFORE DELETE ON alert_events BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    expect(() => history.clear("a", "all")).toThrow()
+    expect(history.query("a").samples).toHaveLength(1)
+    expect(alerts.events("a")).toHaveLength(2)
+    db.run("DROP TRIGGER reject_alert_delete")
+    history.clear("a", "all")
+    history.clear("a", "all")
+    expect(history.query("a").samples).toEqual([])
+    expect(alerts.events("a")).toEqual([])
+    expect(history.query("b").samples).toHaveLength(1)
+    expect(alerts.events("b")).toHaveLength(2)
+    alerts.observeBalance("a", 1, now)
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.rules("a").thresholds).toHaveLength(2)
+  } finally {
+    db.close()
+    alerts.close()
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("Data alert and all cleanup survive restart and collection continues", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-data-alerts-"))
+  const path = join(dir, "history.sqlite")
+  let account = "a"
+  const data = {
+    identity: async () => ({ id: account, email: `${account}@example.com` }),
+    balance: async () => ({ balance: 1, rate: 1 }),
+    sessions: async () => ({ sessions: [{ endpoint: account, name: account, hardware: "CPU" }] }),
+  }
+  let desktop = createVerifiedDesktopRefresh(data, path)
+  try {
+    await desktop.refresh()
+    account = "b"
+    desktop.invalidate()
+    await desktop.refresh()
+    account = "a"
+    desktop.invalidate()
+    await desktop.clearHistory("a", "alerts")
+    expect(await desktop.alertEvents()).toEqual([])
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    await desktop.clearHistory("a", "all")
+    desktop.close()
+    desktop = createVerifiedDesktopRefresh(data, path)
+    expect((await desktop.queryHistory()).samples).toEqual([])
+    expect(await desktop.alertEvents()).toEqual([])
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect(await desktop.alertEvents()).toEqual([])
+    account = "b"
+    desktop.invalidate()
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect((await desktop.alertEvents()).length).toBeGreaterThan(0)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("in-flight all-history cleanup cannot delete after account switch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-data-switch-"))
+  let block = false
+  let release!: (identity: { id: string; email: string }) => void
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: () =>
+        block
+          ? new Promise((resolve) => {
+              release = resolve
+            })
+          : Promise.resolve({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    block = true
+    const pending = desktop.clearHistory("a", "all")
+    desktop.invalidate()
+    release({ id: "a", email: "a@example.com" })
+    await expect(pending).rejects.toThrow()
+    block = false
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect((await desktop.alertEvents()).length).toBeGreaterThan(0)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("history retains the last known session name when CLI names are unavailable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-name-"))

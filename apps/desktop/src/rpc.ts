@@ -102,6 +102,15 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
+export type AlertEvent = {
+  id: number
+  type: string
+  value: number | null
+  threshold: number | null
+  occurredAt: string
+  read: boolean
+}
+
 export type AlertRules = { thresholds: { value: number; enabled: boolean }[]; zeroEnabled: boolean }
 
 export type SessionResult =
@@ -152,6 +161,9 @@ export type DesktopRPC = {
         response: HistoryResponse
       }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
+      alertEvents: { params: undefined; response: { events?: AlertEvent[]; errorCode?: ErrorCode } }
+      markAlertHistoryRead: { params: undefined; response: { errorCode?: ErrorCode } }
+      clearAlertHistory: { params: undefined; response: { errorCode?: ErrorCode } }
       alertRules: { params: undefined; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       setAlertRules: { params: AlertRules; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       oauthSignedIn: { params: undefined; response: boolean }

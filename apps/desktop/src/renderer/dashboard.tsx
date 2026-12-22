@@ -1253,7 +1253,7 @@ export function Dashboard({
                   />
                 ) : item === "Alerts" && signedIn ? (
                   page === "Alerts" ? (
-                    <AlertsPage rpc={rpc} zh={zh} />
+                    <AlertsPage rpc={rpc} zh={zh} refreshKey={historyRetry} />
                   ) : null
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>

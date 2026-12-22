@@ -9,13 +9,44 @@ export function accountRequests(
     Partial<
       Pick<
         ReturnType<typeof createDesktopRefresh>,
-        "queryRuntimeSpecs" | "alertRules" | "setAlertRules"
+        | "queryRuntimeSpecs"
+        | "alertRules"
+        | "setAlertRules"
+        | "alertEvents"
+        | "markAlertHistoryRead"
+        | "clearAlertHistory"
       >
     >,
 ) {
   return {
     oauthIdentity: async () => oauth.identity().catch(() => null),
     oauthSubscription: async () => oauth.subscription().catch(() => null),
+    alertEvents: async () => {
+      try {
+        if (!refresh.alertEvents) throw new Error()
+        return { events: await refresh.alertEvents() }
+      } catch {
+        return { errorCode: "alertsFailed" as const }
+      }
+    },
+    markAlertHistoryRead: async () => {
+      try {
+        if (!refresh.markAlertHistoryRead) throw new Error()
+        await refresh.markAlertHistoryRead()
+        return {}
+      } catch {
+        return { errorCode: "alertsFailed" as const }
+      }
+    },
+    clearAlertHistory: async () => {
+      try {
+        if (!refresh.clearAlertHistory) throw new Error()
+        await refresh.clearAlertHistory()
+        return {}
+      } catch {
+        return { errorCode: "alertsFailed" as const }
+      }
+    },
     alertRules: async () => {
       try {
         if (!refresh.alertRules) throw new Error()

@@ -387,6 +387,8 @@ export function createDesktopRefresh(
       }
       if (closed || paused || current !== generation || account.id !== accountId)
         throw new HistoryCleanupCancelled()
+      if ((scope === "alerts" || scope === "all") && !alerts)
+        throw new Error("Alert storage unavailable")
       const removed = history.clear(account.id, scope)
       if (closed || paused || current !== generation) throw new HistoryCleanupCancelled()
       return removed

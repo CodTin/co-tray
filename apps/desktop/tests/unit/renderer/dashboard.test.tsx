@@ -193,6 +193,36 @@ test("Data settings confirms account and scope before clearing history", async (
   expect(history).not.toHaveBeenCalled()
 })
 
+test.each([
+  ["Clear alert history", "Alert history", "alerts"],
+  ["Clear all history", "All history", "all"],
+])("Data confirms %s for the current account", async (button, scopeLabel, scope) => {
+  const clearHistory = vi.fn().mockResolvedValue({ ok: true, removed: 1 })
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
+    historyUsage: vi.fn().mockResolvedValue({ bytes: 1024 }),
+    clearHistory,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: button }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  expect(within(dialog).getByText("a@example.com")).toBeTruthy()
+  expect(within(dialog).getByText(scopeLabel)).toBeTruthy()
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(data).getByRole("button", { name: button }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "Confirm clear history" })).getByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  await waitFor(() => expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope }))
+})
+
 test("Data settings cancel does not clear and cleanup failure stays visible", async () => {
   const clearHistory = vi.fn().mockResolvedValue({ ok: false, errorCode: "historyCleanupFailed" })
   const rpc = dashboardRpc({
@@ -245,6 +275,47 @@ test("account switch closes an open cleanup confirmation", async () => {
   finishSwitch({ error: "Sign in cancelled.", errorCode: "signInCancelled" })
   await waitFor(() =>
     expect(within(account).getByRole("button", { name: "Switch account" })).toBeTruthy(),
+  )
+})
+
+test("a stale cleanup result cannot close a new confirmation after a cancelled switch", async () => {
+  let finishCleanup!: (value: object) => void
+  const clearHistory = vi.fn(
+    () =>
+      new Promise<object>((resolve) => {
+        finishCleanup = resolve
+      }),
+  )
+  const rpc = dashboardRpc({
+    oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
+    historyUsage: vi.fn().mockResolvedValue({ bytes: 1024 }),
+    clearHistory,
+    switchAccount: vi.fn().mockResolvedValue({ errorCode: "signInCancelled" }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear all history" }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "Confirm clear history" })).getByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  const account = screen.getByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  await waitFor(() =>
+    expect(
+      (within(account).getByRole("button", { name: "Switch account" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  )
+  fireEvent.click(within(data).getByRole("button", { name: "Clear alert history" }))
+  expect(await screen.findByText("Alert history")).toBeTruthy()
+  finishCleanup({ ok: true, removed: 1 })
+  await waitFor(() =>
+    expect(screen.getByRole("dialog", { name: "Confirm clear history" })).toBeTruthy(),
   )
 })
 

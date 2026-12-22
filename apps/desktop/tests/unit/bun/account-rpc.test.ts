@@ -72,6 +72,14 @@ test("history usage and cleanup RPC expose typed results", async () => {
     removed: 3,
   })
   expect(clearHistory).toHaveBeenCalledWith("user", "balanceRate")
+  expect(await requests.clearHistory({ accountId: "user", scope: "alerts" })).toEqual({
+    ok: true,
+    removed: 3,
+  })
+  expect(await requests.clearHistory({ accountId: "user", scope: "all" })).toEqual({
+    ok: true,
+    removed: 3,
+  })
 })
 
 test("history cleanup RPC turns storage failure into a stable error code", async () => {

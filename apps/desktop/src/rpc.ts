@@ -152,7 +152,7 @@ export type HistoryResponse = {
   errorCode?: ErrorCode
 }
 
-export type HistoryCleanupScope = "balanceRate" | "sessions"
+export type HistoryCleanupScope = "balanceRate" | "sessions" | "alerts" | "all"
 
 export type HistoryUsageResponse = { bytes: number } | { errorCode: ErrorCode }
 

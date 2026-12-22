@@ -460,3 +460,109 @@ test("clearing survives restart without resetting rules or rearming alerts", () 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("rule update is cancelled if account changes after identity verification", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rule-race-"))
+  let cancel = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: () =>
+        Promise.resolve({ id: "a", email: "a@example.com" }).then((identity) => {
+          if (cancel) queueMicrotask(() => queueMicrotask(() => desktop.invalidate()))
+          return identity
+        }),
+      balance: async () => ({ balance: 100 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const initial = await desktop.alertRules()
+    cancel = true
+    await expect(desktop.setAlertRules({ ...initial, zeroEnabled: false })).rejects.toThrow(
+      "Alert request cancelled",
+    )
+    cancel = false
+    expect(await desktop.alertRules()).toEqual(initial)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("removed thresholds rearm after recovery before they are readded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-removed-rule-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    const rule = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
+    const now = new Date().toISOString()
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, now)
+    alerts.setRules("a", { ...rule, thresholds: [] })
+    alerts.observeBalance("a", 51, now)
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, now)
+    expect(alerts.events("a").map((event) => event.value)).toEqual([49, 49])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("new alert delivery is account-scoped, deduplicated, and stops after unsubscribe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-delivery-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    const delivered: unknown[] = []
+    const unsubscribe = alerts.subscribe("a", (event) => delivered.push(event))
+    const now = new Date().toISOString()
+    alerts.observeBalance("a", 4, now)
+    alerts.observeBalance("a", 4, now)
+    alerts.observeBalance("b", 4, now)
+    expect(delivered).toEqual(alerts.events("a"))
+    expect(delivered).toHaveLength(2)
+    unsubscribe()
+    alerts.observeBalance("a", 100, now)
+    alerts.observeBalance("a", 4, now)
+    expect(delivered).toHaveLength(2)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("desktop event subscriptions stop delivering after an account switch", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-subscription-"))
+  let account = "a"
+  let balance = 4
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const events: unknown[] = []
+    const unsubscribe = await desktop.subscribeAlerts((event) => events.push(event))
+    await desktop.refresh()
+    expect(events).toHaveLength(2)
+    desktop.invalidate()
+    account = "b"
+    await desktop.refresh()
+    account = "a"
+    desktop.invalidate()
+    balance = 100
+    await desktop.refresh()
+    balance = 4
+    await desktop.refresh()
+    expect(events).toHaveLength(2)
+    unsubscribe()
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

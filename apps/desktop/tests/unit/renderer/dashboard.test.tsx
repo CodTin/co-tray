@@ -2081,3 +2081,40 @@ test.each([
     expect(screen.queryByText(chinese)).toBeNull()
   },
 )
+
+test("scheduled refresh updates the visible alert history", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  let events: object[] = []
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "en" }),
+    alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
+    alertEvents: async () => ({ events }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+  await screen.findByText("No alerts yet.")
+  events = [
+    {
+      id: 1,
+      type: "lowBalance",
+      value: 4,
+      threshold: 5,
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      read: false,
+    },
+  ]
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await screen.findByText("4 CU")
+})

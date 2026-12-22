@@ -33,6 +33,7 @@ import {
   type SessionHistory,
   type SessionResult,
 } from "../rpc"
+import { AlertsPage } from "./dashboard-alerts"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
@@ -311,6 +312,7 @@ export function Dashboard({
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
+  const [alertRefresh, setAlertRefresh] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const sidebarChanged = useRef(false)
@@ -449,7 +451,10 @@ export function Dashboard({
     const current = generation.current
     const unsubscribe = subscribe(
       (value) => {
-        if (value.refreshing !== undefined) setRefreshing(value.refreshing)
+        if (value.refreshing !== undefined) {
+          setRefreshing(value.refreshing)
+          if (!value.refreshing) setAlertRefresh((value) => value + 1)
+        }
         if (value.balance) {
           if (authState(value.balance) === "signedOut") {
             resetAccount()
@@ -1461,6 +1466,10 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
+                ) : item === "Alerts" && signedIn ? (
+                  page === "Alerts" ? (
+                    <AlertsPage rpc={rpc} zh={zh} refreshKey={historyRetry + alertRefresh} />
+                  ) : null
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))

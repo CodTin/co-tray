@@ -41,6 +41,7 @@ export const errorMessages = {
   historyUsageFailed: ["Unable to read database usage.", "无法读取数据库占用。"],
   historyCleanupFailed: ["Unable to clear history.", "无法清理历史记录。"],
   historyCleanupCancelled: ["History cleanup was cancelled.", "历史清理已取消。"],
+  alertsFailed: ["Unable to load or save alert rules.", "无法加载或保存提醒规则。"],
   runtimeSpecsNetwork: [
     "Unable to contact Colab for runtime specs. Check your network.",
     "无法从 Colab 获取运行规格，请检查网络。",

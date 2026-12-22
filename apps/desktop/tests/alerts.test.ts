@@ -4,6 +4,101 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { accountRequests } from "../src/bun/account-rpc"
+
+test("an in-flight failed refresh cannot count against a switched account", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-switch-"))
+  let account = "a"
+  let release!: (value: { error: string }) => void
+  let started!: () => void
+  const ready = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let block = true
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance: 100 }),
+      sessions: async () =>
+        block
+          ? new Promise<{ error: string }>((resolve) => {
+              release = resolve
+              started()
+            })
+          : { error: "offline" },
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    const old = desktop.refresh()
+    await ready
+    desktop.invalidate()
+    account = "b"
+    block = false
+    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    release({ error: "offline" })
+    await old
+    await desktop.refresh()
+    await desktop.refresh()
+    expect(await desktop.alertEvents()).toEqual([])
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).map((event) => event.type)).toEqual(["collectionFailure"])
+    account = "a"
+    desktop.invalidate()
+    expect(await desktop.alertEvents()).toEqual([])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("partial failures count once per refresh, recovery resets them, and accounts stay isolated", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-alert-"))
+  let account = "a"
+  let sessionsFail = true
+  let metricsFail = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => (metricsFail ? { error: "offline" } : { balance: 100, rate: 1 }),
+      sessions: async () => (sessionsFail ? { error: "offline" } : { sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await Promise.all([desktop.refresh(), desktop.refresh()])
+    metricsFail = true
+    await desktop.refresh()
+    expect(await desktop.alertEvents()).toEqual([])
+    metricsFail = false
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).map((event) => event.type)).toEqual(["collectionFailure"])
+    sessionsFail = false
+    await desktop.refresh()
+    sessionsFail = true
+    await desktop.refresh()
+    await desktop.refresh()
+    expect(await desktop.alertEvents()).toHaveLength(1)
+    account = "b"
+    desktop.invalidate()
+    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await desktop.refresh()
+    expect(await desktop.alertEvents()).toEqual([])
+    account = "a"
+    desktop.invalidate()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).map((event) => event.type)).toEqual([
+      "collectionFailure",
+      "collectionFailure",
+    ])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 import { createAlerts } from "../src/bun/alerts"
 import { CodedError } from "../src/errors"
 

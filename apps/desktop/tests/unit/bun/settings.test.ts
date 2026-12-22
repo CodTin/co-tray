@@ -4,11 +4,22 @@ import { join } from "node:path"
 
 import { afterEach, expect, test } from "vite-plus/test"
 
-import { loadDeviceSettings, saveDeviceSettings } from "../../../src/bun/settings"
+import {
+  loadDeviceSettings,
+  saveDeviceSettings,
+  setDeviceSettingsRequest,
+} from "../../../src/bun/settings"
 import { DEFAULT_DEVICE_SETTINGS } from "../../../src/device-settings"
 import { DEFAULT_REFRESH_INTERVAL } from "../../../src/refresh-interval"
 
 let directory: string | undefined
+
+test("settings RPC returns a stable error when retention cleanup fails", () => {
+  const request = setDeviceSettingsRequest(() => {
+    throw new Error("private database details")
+  })
+  expect(request({ historyRetentionDays: 30 })).toEqual({ errorCode: "settingsSaveFailed" })
+})
 
 afterEach(() => {
   if (directory) rmSync(directory, { recursive: true, force: true })

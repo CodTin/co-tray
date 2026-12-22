@@ -287,30 +287,27 @@ export function createHistory(path: string) {
       }
     },
     cleanupExpired(accountId: string, retentionDays: number, now = Date.now()) {
-      if (!accountId || retentionDays <= 0 || !db) return
+      if (!accountId || retentionDays <= 0) return
+      if (!db) throw new Error("History unavailable")
       const cutoff = new Date(now - retentionDays * DAY_MS).toISOString()
-      try {
-        db.transaction(() => {
-          db!.run("DELETE FROM balance_history WHERE account_id = ? AND collected_at < ?", [
-            accountId,
-            cutoff,
-          ])
-          db!.run("DELETE FROM metric_samples WHERE account_id = ? AND collected_at < ?", [
-            accountId,
-            cutoff,
-          ])
-          db!.run("DELETE FROM session_observations WHERE account_id = ? AND observed_at < ?", [
-            accountId,
-            cutoff,
-          ])
-          db!.run("DELETE FROM session_history WHERE account_id = ? AND last_observed_at < ?", [
-            accountId,
-            cutoff,
-          ])
-        })()
-      } catch {
-        console.error("Unable to clean expired history.")
-      }
+      db.transaction(() => {
+        db!.run("DELETE FROM balance_history WHERE account_id = ? AND collected_at < ?", [
+          accountId,
+          cutoff,
+        ])
+        db!.run("DELETE FROM metric_samples WHERE account_id = ? AND collected_at < ?", [
+          accountId,
+          cutoff,
+        ])
+        db!.run("DELETE FROM session_observations WHERE account_id = ? AND observed_at < ?", [
+          accountId,
+          cutoff,
+        ])
+        db!.run("DELETE FROM session_history WHERE account_id = ? AND last_observed_at < ?", [
+          accountId,
+          cutoff,
+        ])
+      })()
     },
     databaseSize() {
       return statSync(path).size

@@ -46,16 +46,16 @@ export function createRefresh<T, U>(
   function schedule() {
     if (timer) clearInterval(timer)
     timer = setInterval(() => {
-      void refresh()
+      void refresh().catch(() => console.error("Unable to complete scheduled refresh."))
     }, refreshInterval)
   }
   return {
     refresh,
-    invalidate() {
+    invalidate(reset = true) {
       const operation = pending
       generation++
       pending = undefined
-      onReset()
+      if (reset) onReset()
       settlement =
         operation?.then(
           () => undefined,

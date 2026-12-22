@@ -17,6 +17,50 @@ import type { DesktopRPC } from "../../../src/rpc"
 
 afterEach(cleanup)
 
+test("automatic refresh reloads the visible overview history once", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({ history })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1))
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+})
+
+test.each(["Usage", "Sessions"])("automatic refresh reloads %s history once", async (page) => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({ history })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByRole("button", { name: page }))
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(3))
+})
+
 type DashboardRPC = Parameters<typeof Dashboard>[0]["rpc"]
 
 function dashboardRpc(overrides: Record<string, unknown> = {}) {
@@ -101,6 +145,107 @@ test("Data settings confirms shortening retention and keeps the choice when canc
   await waitFor(() => expect(setDeviceSettings).toHaveBeenCalledWith({ historyRetentionDays: 30 }))
   expect((retention as HTMLSelectElement).value).toBe("30")
   confirm.mockRestore()
+})
+
+test("failed retention change keeps the previous value and shows a localized error", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, historyRetentionDays: 180 }),
+    setDeviceSettings: async () => ({ errorCode: "settingsSaveFailed" }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = await screen.findByRole("region", { name: "Data" })
+  const retention = within(data).getByRole("combobox", {
+    name: "History retention",
+  }) as HTMLSelectElement
+  await waitFor(() => expect(retention.value).toBe("180"))
+  fireEvent.change(retention, { target: { value: "30" } })
+  await waitFor(() => expect(retention.value).toBe("180"))
+  expect(within(data).getByRole("alert").textContent).toContain("Unable to save settings")
+  confirm.mockRestore()
+})
+
+test("clearing session history removes observation times from active rows", async () => {
+  const observed = "2020-01-01T00:00:00.000Z"
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    refreshPanel: async () => ({
+      balance: { balance: 1 },
+      sessions: {
+        sessions: [
+          {
+            endpoint: "one",
+            name: "one",
+            hardware: "CPU",
+            firstObservedAt: observed,
+            lastObservedAt: observed,
+          },
+        ],
+      },
+    }),
+    clearHistory: async () => ({ ok: true, removed: 1 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect(await screen.findAllByText(new Date(observed).toLocaleString())).toHaveLength(2)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
+      name: "Clear session history",
+    }),
+  )
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Confirm clear history" })).getByRole("button", {
+      name: "Confirm",
+    }),
+  )
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect(screen.queryByText(new Date(observed).toLocaleString())).toBeNull()
+  expect(screen.getAllByText("one")).toHaveLength(2)
+})
+
+test("cleanup ignores an older refresh response without signing out", async () => {
+  let finish!: (value: object) => void
+  const refreshPanel = vi
+    .fn()
+    .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { sessions: [] } })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+  const rpc = dashboardRpc({
+    refreshPanel,
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    clearHistory: async () => ({ ok: true, removed: 1 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
+      name: "Clear session history",
+    }),
+  )
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Confirm clear history" })).getByRole("button", {
+      name: "Confirm",
+    }),
+  )
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await act(async () =>
+    finish({
+      balance: { errorCode: "signedOut", authState: "signedOut" },
+      sessions: { error: "Signed out." },
+    }),
+  )
+  expect(screen.getAllByText("a@example.com").length).toBeGreaterThan(0)
 })
 
 test("cancelling account switch keeps the original dashboard identity", async () => {

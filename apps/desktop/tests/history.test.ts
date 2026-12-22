@@ -10,6 +10,110 @@ import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun
 import { createHistory } from "../src/bun/history"
 import { CodedError } from "../src/errors"
 
+test("cleanup discards a session collection already in flight", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-inflight-"))
+  let release!: (result: {
+    sessions: { endpoint: string; name: string; hardware: string }[]
+  }) => void
+  let started!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: () =>
+        new Promise((resolve) => {
+          release = resolve
+          started()
+        }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const pending = desktop.refresh()
+    await waiting
+    await desktop.clearHistory("a", "sessions")
+    release({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] })
+    await pending
+    expect((await desktop.queryHistory()).sessions).toEqual([])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each(["sessions", "all"] as const)(
+  "clearing %s removes observation times from cached active sessions",
+  async (scope) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-active-"))
+    let fail = false
+    const desktop = createVerifiedDesktopRefresh(
+      {
+        identity: async () => ({ id: "a", email: "a@example.com" }),
+        balance: async () => ({ balance: 1 }),
+        sessions: async () =>
+          fail
+            ? { error: "offline" }
+            : { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] },
+      },
+      join(dir, "history.sqlite"),
+    )
+    try {
+      const first = await desktop.refresh()
+      expect(first.sessions.sessions?.[0]?.firstObservedAt).toBeDefined()
+      await desktop.clearHistory("a", scope)
+      fail = true
+      const after = await desktop.refresh()
+      expect(after.sessions.sessions?.[0]?.firstObservedAt).toBeUndefined()
+      expect(after.sessions.sessions?.[0]?.lastObservedAt).toBeUndefined()
+    } finally {
+      desktop.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+test("failed retention cleanup rolls back and keeps the previous period", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-failure-"))
+  const path = join(dir, "history.sqlite")
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  const db = new Database(path)
+  try {
+    await desktop.refresh()
+    db.run(
+      "INSERT INTO balance_history (account_id, collected_at, balance) VALUES ('a', '2020-01-01T00:00:00.000Z', 5)",
+    )
+    db.run(
+      "UPDATE metric_samples SET collected_at = '2020-01-01T00:00:00.000Z' WHERE account_id = 'a'",
+    )
+    db.run(
+      "CREATE TRIGGER reject_retention BEFORE DELETE ON metric_samples BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    expect(() => desktop.setHistoryRetentionDays(30)).toThrow()
+    expect(desktop.historyRetentionDays).toBe(0)
+    expect(
+      (
+        db.query("SELECT COUNT(*) AS count FROM balance_history WHERE balance = 5").get() as {
+          count: number
+        }
+      ).count,
+    ).toBe(1)
+  } finally {
+    db.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("all history cleanup is atomic and preserves alert rules and other accounts", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-all-cleanup-"))
   const path = join(dir, "history.sqlite")

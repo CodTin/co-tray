@@ -32,7 +32,7 @@ import {
 import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
-import { loadDeviceSettings, saveDeviceSettings } from "./settings"
+import { loadDeviceSettings, saveDeviceSettings, setDeviceSettingsRequest } from "./settings"
 
 declare global {
   var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
@@ -90,14 +90,14 @@ function persistDeviceSettings(patch: Partial<typeof deviceSettings>) {
   const previous = deviceSettings
   const next = normalizeDeviceSettings({ ...previous, ...patch })
   try {
+    refresh.setHistoryRetentionDays(next.historyRetentionDays)
     saveDeviceSettings(settingsFile, next)
     refresh.setRefreshInterval(next.refreshInterval)
-    refresh.setHistoryRetentionDays(next.historyRetentionDays)
     deviceSettings = next
   } catch (error) {
     deviceSettings = previous
     refresh.setRefreshInterval(previous.refreshInterval)
-    refresh.setHistoryRetentionDays(previous.historyRetentionDays)
+    refresh.restoreHistoryRetentionDays(previous.historyRetentionDays)
     throw error
   }
   updateTrayDisplay()
@@ -315,7 +315,7 @@ const makeRPC = () =>
           persistDeviceSettings({ refreshInterval: normalizeRefreshInterval(milliseconds) })
             .refreshInterval,
         deviceSettings: () => deviceSettings,
-        setDeviceSettings: (patch) => persistDeviceSettings(patch),
+        setDeviceSettings: setDeviceSettingsRequest(persistDeviceSettings),
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),

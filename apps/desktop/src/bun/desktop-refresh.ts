@@ -47,6 +47,7 @@ export function createDesktopRefresh(
     console.error("Unable to initialize alert storage.")
   }
   let generation = 0
+  let collectionGeneration = 0
   const alertSubscriptions = new Set<() => void>()
   let closed = false
   let paused = initiallyPaused
@@ -100,11 +101,12 @@ export function createDesktopRefresh(
   const scheduler = createRefresh(
     async () => {
       const current = generation
+      const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
-        if (current === generation && accountId) {
+        if (current === generation && collection === collectionGeneration && accountId) {
           history.cleanupExpired(accountId, retentionDays)
           history.recordSample(
             undefined,
@@ -114,7 +116,7 @@ export function createDesktopRefresh(
             identity.error,
           )
         }
-        if (current !== generation)
+        if (current !== generation || collection !== collectionGeneration)
           return {
             error: "Signed out.",
             errorCode: "signedOut" as const,
@@ -160,7 +162,7 @@ export function createDesktopRefresh(
         return lastBalance
       }
       const result = await data.balance()
-      if (current !== generation)
+      if (current !== generation || collection !== collectionGeneration)
         return {
           error: "Signed out.",
           errorCode: "signedOut" as const,
@@ -246,6 +248,7 @@ export function createDesktopRefresh(
     },
     async () => {
       const current = generation
+      const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
       if (!identity.account)
         return {
@@ -255,9 +258,15 @@ export function createDesktopRefresh(
             ? { authState: identity.authState }
             : {}),
         }
+      if (current !== generation || collection !== collectionGeneration)
+        return {
+          error: "Signed out.",
+          errorCode: "signedOut" as const,
+          authState: "signedOut" as const,
+        }
       history.cleanupExpired(identity.account.id, retentionDays)
       const result = await data.sessions()
-      if (current !== generation)
+      if (current !== generation || collection !== collectionGeneration)
         return {
           error: "Signed out.",
           errorCode: "signedOut" as const,
@@ -348,9 +357,14 @@ export function createDesktopRefresh(
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
     setHistoryRetentionDays: (days: HistoryRetentionDays) => {
-      retentionDays = normalizeHistoryRetentionDays(days)
-      if (verifiedAccountId) history.cleanupExpired(verifiedAccountId, retentionDays)
+      const next = normalizeHistoryRetentionDays(days)
+      if (verifiedAccountId && next !== 0 && (retentionDays === 0 || next < retentionDays))
+        history.cleanupExpired(verifiedAccountId, next)
+      retentionDays = next
       return retentionDays
+    },
+    restoreHistoryRetentionDays: (days: HistoryRetentionDays) => {
+      retentionDays = normalizeHistoryRetentionDays(days)
     },
     get refreshInterval() {
       return scheduler.refreshInterval
@@ -391,6 +405,21 @@ export function createDesktopRefresh(
         throw new Error("Alert storage unavailable")
       const removed = history.clear(account.id, scope)
       if (closed || paused || current !== generation) throw new HistoryCleanupCancelled()
+      collectionGeneration++
+      scheduler.invalidate(false)
+      onUpdate({ refreshing: false })
+      lastSessions = lastSessions && {
+        ...lastSessions,
+        sessions: lastSessions.sessions.map((session) => {
+          if (scope !== "sessions" && scope !== "all") return session
+          const {
+            firstObservedAt: _firstObservedAt,
+            lastObservedAt: _lastObservedAt,
+            ...rest
+          } = session
+          return rest
+        }),
+      }
       return removed
     },
     async alertAccount() {

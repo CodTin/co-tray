@@ -223,13 +223,25 @@ if (location.search === "?dashboard") {
           <>
             {balance?.alerts?.map((alert) => (
               <output key={`${alert.type}:${alert.threshold}`} className="block">
-                {alert.type === "zeroBalance"
+                {alert.type === "authorizationInvalid"
                   ? zh
-                    ? "余额已耗尽"
-                    : "Balance exhausted"
-                  : zh
-                    ? `余额低于 ${alert.threshold} CU`
-                    : `Balance below ${alert.threshold} CU`}
+                    ? "授权失效，请重新登录"
+                    : "Authorization expired. Sign in again."
+                  : alert.type === "collectionFailure"
+                    ? zh
+                      ? "连续 3 次采集失败"
+                      : "Collection failed 3 times in a row"
+                    : alert.type === "highRate"
+                      ? zh
+                        ? `费率高于 ${alert.threshold} CU/小时`
+                        : `Rate above ${alert.threshold} CU/hour`
+                      : alert.type === "zeroBalance"
+                        ? zh
+                          ? "余额已耗尽"
+                          : "Balance exhausted"
+                        : zh
+                          ? `余额低于 ${alert.threshold} CU`
+                          : `Balance below ${alert.threshold} CU`}
               </output>
             ))}
             <div className="stats grid shrink-0 grid-cols-[48%_26%_26%] border-y border-[#1518291a] py-3 text-xs text-[#62646d] dark:border-[#ffffff1a] dark:text-[#b3b5bf] [&_small]:mt-0.75 [&_small]:block [&_strong]:mt-1 [&_strong]:block [&_strong]:text-2xl [&_strong]:font-semibold [&_strong]:tracking-[-0.8px] [&_strong]:wrap-anywhere [&_strong]:text-[#212329] dark:[&_strong]:text-[#f6f6f7] [&>div]:min-w-0 [&>div+div]:border-l [&>div+div]:border-[#1518291a] [&>div+div]:text-center dark:[&>div+div]:border-[#ffffff1a] [&>div:not(:first-child)_strong]:text-xl [&>div:not(:first-child)_strong]:font-[550] [@media(max-height:350px)]:grid-cols-1 [@media(max-height:350px)]:gap-1.5 [@media(max-height:350px)]:[&>div+div]:border-0 [@media(max-height:350px)]:[&>div+div]:text-left [@media(max-width:220px)]:grid-cols-1 [@media(max-width:220px)]:gap-1.5 [@media(max-width:220px)]:[&>div+div]:border-0 [@media(max-width:220px)]:[&>div+div]:text-left">

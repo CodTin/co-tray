@@ -41,6 +41,15 @@ export function createDesktopRefresh(
   let closed = false
   let paused = initiallyPaused
   let verifiedAccountId: string | undefined
+  const balanceOutcomes = new WeakMap<
+    object,
+    { accountId: string; outcome: "success" | "failure" | "authInvalid" }
+  >()
+  const sessionAccounts = new WeakMap<object, string>()
+  function sessionForAccount<T extends object>(result: T, accountId: string): T {
+    sessionAccounts.set(result, accountId)
+    return result
+  }
   let lastBalance: BalanceStatus | undefined
   let balanceAccountId: string | undefined
   function cachedBalance(accountId: string) {
@@ -85,7 +94,7 @@ export function createDesktopRefresh(
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
-        if (current === generation && accountId)
+        if (current === generation && accountId) {
           history.recordSample(
             undefined,
             undefined,
@@ -93,6 +102,7 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
+        }
         if (current !== generation)
           return {
             error: "Signed out.",
@@ -123,6 +133,19 @@ export function createDesktopRefresh(
           rateError: identity.error,
           assignmentsError: identity.error,
         }
+        balanceOutcomes.set(lastBalance, {
+          accountId,
+          outcome:
+            "authState" in identity && identity.authState === "required"
+              ? "authInvalid"
+              : "failure",
+        })
+        try {
+          if (alerts) lastBalance.alerts = alerts.active(accountId)
+          else delete lastBalance.alerts
+        } catch {
+          delete lastBalance.alerts
+        }
         return lastBalance
       }
       const result = await data.balance()
@@ -143,6 +166,7 @@ export function createDesktopRefresh(
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
       try {
         if (!error) alerts?.observeBalance(identity.account.id, balance, now)
+        if (!error) alerts?.observeRate(identity.account.id, rate, now)
       } catch {
         console.error("Unable to save balance alert.")
       }
@@ -197,12 +221,28 @@ export function createDesktopRefresh(
         else delete next.assignmentsErrorCode
       }
       lastBalance = next
+      balanceOutcomes.set(next, {
+        accountId: identity.account.id,
+        outcome:
+          result.authState === "required"
+            ? "authInvalid"
+            : error || (balance === undefined && rate === undefined && count === undefined)
+              ? "failure"
+              : "success",
+      })
       return lastBalance
     },
     async () => {
       const current = generation
       const identity = await verifiedIdentity(current)
-      if (!identity.account) return { error: identity.error, errorCode: identity.errorCode }
+      if (!identity.account)
+        return {
+          error: identity.error,
+          errorCode: identity.errorCode,
+          ...("authState" in identity && identity.authState
+            ? { authState: identity.authState }
+            : {}),
+        }
       const result = await data.sessions()
       if (current !== generation)
         return {
@@ -220,13 +260,16 @@ export function createDesktopRefresh(
           identity.account.id,
         )
         lastSessions = { sessions: recorded ?? sessions, updatedAt }
-        return lastSessions
+        return sessionForAccount(lastSessions, identity.account.id)
       }
-      return {
-        ...lastSessions,
-        error: ("error" in result ? result.error : undefined) ?? "Unable to read sessions.",
-        ...("errorCode" in result && result.errorCode ? { errorCode: result.errorCode } : {}),
-      }
+      return sessionForAccount(
+        {
+          ...lastSessions,
+          error: ("error" in result ? result.error : undefined) ?? "Unable to read sessions.",
+          ...("errorCode" in result && result.errorCode ? { errorCode: result.errorCode } : {}),
+        },
+        identity.account.id,
+      )
     },
     onUpdate,
     () => {
@@ -238,6 +281,35 @@ export function createDesktopRefresh(
     },
     (refreshing) => onUpdate({ refreshing }),
     refreshInterval,
+    ({ balance, sessions }) => {
+      const metrics = balanceOutcomes.get(balance)
+      const sessionAccount = sessionAccounts.get(sessions)
+      if (!metrics || (sessionAccount && sessionAccount !== metrics.accountId))
+        return { balance, sessions }
+      const sessionError = "error" in sessions && !!sessions.error
+      const sessionAuth =
+        ("authState" in sessions && sessions.authState === "required") ||
+        ("errorCode" in sessions &&
+          (sessions.errorCode === "signInRequired" || sessions.errorCode === "permissionDenied"))
+      const outcome =
+        metrics.outcome === "authInvalid" || sessionAuth
+          ? "authInvalid"
+          : metrics.outcome === "failure" || sessionError
+            ? "failure"
+            : "success"
+      try {
+        alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
+        if (alerts) {
+          const updated = { ...balance, alerts: alerts.active(metrics.accountId) }
+          lastBalance = updated
+          onUpdate({ balance: updated })
+          return { balance: updated, sessions }
+        }
+      } catch {
+        console.error("Unable to save collection alert.")
+      }
+      return { balance, sessions }
+    },
   )
   return {
     refresh: (manual = false) =>

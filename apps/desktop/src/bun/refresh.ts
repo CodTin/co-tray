@@ -7,6 +7,8 @@ export function createRefresh<T, U>(
   onReset: () => void = () => {},
   onProgress: (refreshing: boolean) => void = () => {},
   initialInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
+  onComplete: (value: { balance: T; sessions: U }) => { balance: T; sessions: U } = (value) =>
+    value,
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
   let settlement: Promise<void> = Promise.resolve()
@@ -28,7 +30,7 @@ export function createRefresh<T, U>(
       ])
         .then(([balance, sessions]) => {
           const value = { balance, sessions }
-          return value
+          return current === generation ? onComplete(value) : value
         })
         .finally(() => {
           if (pending === operation) {

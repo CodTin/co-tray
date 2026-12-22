@@ -83,7 +83,10 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_PRO_PLUS"
 
 export type BalanceStatus = {
-  alerts?: { type: "lowBalance" | "zeroBalance"; threshold: number }[]
+  alerts?: {
+    type: "lowBalance" | "zeroBalance" | "highRate" | "authorizationInvalid" | "collectionFailure"
+    threshold: number
+  }[]
   errorCode?: ErrorCode
   balanceErrorCode?: ErrorCode
   rateErrorCode?: ErrorCode
@@ -102,7 +105,14 @@ export type BalanceStatus = {
   assignmentsError?: string
 }
 
-export type AlertRules = { thresholds: { value: number; enabled: boolean }[]; zeroEnabled: boolean }
+export type AlertRules = {
+  thresholds: { value: number; enabled: boolean }[]
+  zeroEnabled: boolean
+  authEnabled?: boolean
+  rateEnabled?: boolean
+  rateLimit?: number | null
+  failureEnabled?: boolean
+}
 
 export type SessionResult =
   | {

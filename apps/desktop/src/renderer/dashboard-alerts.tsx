@@ -296,7 +296,19 @@ export function AlertsPage({
                             ? zh
                               ? "余额耗尽"
                               : "Balance exhausted"
-                            : event.type}
+                            : event.type === "highRate"
+                              ? zh
+                                ? "高费率"
+                                : "High rate"
+                              : event.type === "authorizationInvalid"
+                                ? zh
+                                  ? "授权失效"
+                                  : "Authorization invalid"
+                                : event.type === "collectionFailure"
+                                  ? zh
+                                    ? "采集失败"
+                                    : "Collection failure"
+                                  : event.type}
                       </td>
                       <td>
                         {event.value === null

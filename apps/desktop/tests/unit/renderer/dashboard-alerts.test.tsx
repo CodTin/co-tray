@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { AlertsPage } from "../../../src/renderer/dashboard-alerts"
@@ -137,4 +137,28 @@ test("late history from the previous account is discarded", async () => {
     ],
   })
   await waitFor(() => expect(screen.queryByText("4 CU")).toBeNull())
+})
+
+test.each([
+  [false, ["High rate", "Authorization invalid", "Collection failure"]],
+  [true, ["高费率", "授权失效", "采集失败"]],
+])("history localizes all alert types (zh=%s)", async (zh, labels) => {
+  const rpc = {
+    request: {
+      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({
+        events: ["highRate", "authorizationInvalid", "collectionFailure"].map((type, id) => ({
+          id,
+          type,
+          value: null,
+          threshold: null,
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          read: false,
+        })),
+      }),
+    },
+  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  render(<AlertsPage rpc={rpc} zh={zh} />)
+  const history = await screen.findByRole("table")
+  for (const label of labels) expect(within(history).getByText(label)).toBeTruthy()
 })

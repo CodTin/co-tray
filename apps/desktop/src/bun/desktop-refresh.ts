@@ -8,7 +8,7 @@ import {
   type RuntimeSpecsResult,
   type Session,
 } from "../rpc"
-import { createAlerts } from "./alerts"
+import { createAlerts, type AlertEvent } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -38,6 +38,7 @@ export function createDesktopRefresh(
     console.error("Unable to initialize alert storage.")
   }
   let generation = 0
+  const alertSubscriptions = new Set<() => void>()
   let closed = false
   let paused = initiallyPaused
   let verifiedAccountId: string | undefined
@@ -274,6 +275,8 @@ export function createDesktopRefresh(
     onUpdate,
     () => {
       generation++
+      for (const unsubscribe of alertSubscriptions) unsubscribe()
+      alertSubscriptions.clear()
       verifiedAccountId = undefined
       lastBalance = undefined
       balanceAccountId = undefined
@@ -363,12 +366,29 @@ export function createDesktopRefresh(
       return account.id
     },
     async alertRules() {
+      const current = generation
       const id = await this.alertAccount()
+      if (current !== generation || closed) throw new Error("Alert request cancelled")
       if (!alerts) throw new Error("Alert storage unavailable")
       return alerts.rules(id)
     },
-    async setAlertRules(rules: AlertRules) {
+    async subscribeAlerts(listener: (event: AlertEvent) => void) {
+      const current = generation
       const id = await this.alertAccount()
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
+      const unsubscribe = alerts.subscribe(id, (event) => {
+        if (current === generation && !closed && !paused) listener(event)
+      })
+      alertSubscriptions.add(unsubscribe)
+      return () => {
+        unsubscribe()
+        alertSubscriptions.delete(unsubscribe)
+      }
+    },
+    async setAlertRules(rules: AlertRules) {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed) throw new Error("Alert request cancelled")
       if (!alerts) throw new Error("Alert storage unavailable")
       alerts.setRules(id, rules)
       return rules

@@ -39,6 +39,27 @@ export function createAlerts(path: string, now = () => new Date()) {
     db.run("DELETE FROM alert_events WHERE occurred_at <= ?", [cutoff])
   }
   prune(now())
+  const listeners = new Map<string, Set<(event: AlertEvent) => void>>()
+  let pending: { accountId: string; event: AlertEvent }[] | undefined
+  function deliver(accountId: string, event: AlertEvent) {
+    for (const listener of listeners.get(accountId) ?? []) {
+      try {
+        listener(event)
+      } catch {
+        console.error("Unable to deliver alert event.")
+      }
+    }
+  }
+  function batch(action: () => void) {
+    const events: { accountId: string; event: AlertEvent }[] = []
+    pending = events
+    try {
+      db.transaction(action)()
+    } finally {
+      pending = undefined
+    }
+    for (const { accountId, event } of events) deliver(accountId, event)
+  }
   function rules(accountId: string): AlertRules {
     const row = db.query("SELECT rules FROM alert_rules WHERE account_id = ?").get(accountId) as {
       rules: string
@@ -61,16 +82,18 @@ export function createAlerts(path: string, now = () => new Date()) {
   }
   function transition(accountId: string, key: string, active: boolean, event: NewAlertEvent) {
     if (!accountId || !key) throw new Error("Account and rule are required")
-    return db.transaction(() => {
+    let created: AlertEvent | undefined
+    const changed = db.transaction(() => {
       prune(now())
       const previous = db
         .query("SELECT active FROM alert_states WHERE account_id = ? AND rule_key = ?")
         .get(accountId, key) as { active: number } | null
       if (active && !previous?.active) {
-        db.run(
+        const result = db.run(
           "INSERT INTO alert_events(account_id, type, value, threshold, occurred_at) VALUES (?, ?, ?, ?, ?)",
           [accountId, event.type, event.value, event.threshold, event.occurredAt],
         )
+        created = { ...event, id: Number(result.lastInsertRowid), read: false }
       }
       db.run(
         "INSERT INTO alert_states(account_id, rule_key, active) VALUES (?, ?, ?) ON CONFLICT(account_id, rule_key) DO UPDATE SET active = excluded.active",
@@ -78,10 +101,25 @@ export function createAlerts(path: string, now = () => new Date()) {
       )
       return active && !previous?.active
     })()
+    if (created) {
+      if (pending) pending.push({ accountId, event: created })
+      else deliver(accountId, created)
+    }
+    return changed
   }
   return {
     rules,
     transition,
+    subscribe(accountId: string, listener: (event: AlertEvent) => void) {
+      if (!accountId) throw new Error("Account is required")
+      const group = listeners.get(accountId) ?? new Set()
+      group.add(listener)
+      listeners.set(accountId, group)
+      return () => {
+        group.delete(listener)
+        if (!group.size) listeners.delete(accountId)
+      }
+    },
     markAllRead(accountId: string) {
       db.run("UPDATE alert_events SET read = 1 WHERE account_id = ?", [accountId])
     },
@@ -135,7 +173,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       occurredAt: string,
     ) {
       if (!accountId) return
-      db.transaction(() => {
+      batch(() => {
         const configured = rules(accountId)
         const previous = db
           .query("SELECT count FROM alert_failures WHERE account_id = ?")
@@ -164,7 +202,7 @@ export function createAlerts(path: string, now = () => new Date()) {
             threshold: null,
             occurredAt,
           })
-      })()
+      })
     },
     observeRate(accountId: string, rate: number | undefined, occurredAt: string) {
       if (!accountId || rate === undefined || !Number.isFinite(rate) || rate < 0) return
@@ -198,7 +236,22 @@ export function createAlerts(path: string, now = () => new Date()) {
           recovered: balance > 0,
         },
       ]
-      db.transaction(() => {
+      batch(() => {
+        const previous = db
+          .query(
+            "SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1 AND rule_key LIKE 'low:%'",
+          )
+          .all(accountId) as { rule_key: string }[]
+        for (const row of previous) {
+          const threshold = Number(row.rule_key.slice(4))
+          if (balance > threshold)
+            transition(accountId, row.rule_key, false, {
+              type: "lowBalance",
+              value: balance,
+              threshold,
+              occurredAt,
+            })
+        }
         for (const candidate of candidates) {
           if (candidate.triggered || candidate.recovered)
             transition(accountId, candidate.key, candidate.triggered, {
@@ -208,7 +261,7 @@ export function createAlerts(path: string, now = () => new Date()) {
               occurredAt,
             })
         }
-      })()
+      })
     },
     events(accountId: string, at = now()): AlertEvent[] {
       prune(at)
@@ -234,6 +287,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       }))
     },
     close() {
+      listeners.clear()
       db.close()
     },
   }

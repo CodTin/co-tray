@@ -10,14 +10,17 @@ export function AlertsPage({ rpc, zh }: { rpc: RPC; zh: boolean }) {
   const [error, setError] = useState(false)
   const [pending, setPending] = useState(false)
   const [threshold, setThreshold] = useState("")
+  const [rateLimit, setRateLimit] = useState("")
   useEffect(() => {
     let active = true
     void rpc.request
       .alertRules()
       .then((result) => {
         if (!active) return
-        if (result.rules) setRules(result.rules)
-        else setError(true)
+        if (result.rules) {
+          setRules(result.rules)
+          setRateLimit(result.rules.rateLimit == null ? "" : String(result.rules.rateLimit))
+        } else setError(true)
       })
       .catch(() => {
         if (active) setError(true)
@@ -122,6 +125,58 @@ export function AlertsPage({ rpc, zh }: { rpc: RPC; zh: boolean }) {
               />{" "}
               {zh ? "余额耗尽 (0 CU)" : "Balance exhausted (0 CU)"}
             </label>
+          </div>
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                checked={rules.authEnabled ?? true}
+                onChange={(event) => void save({ ...rules, authEnabled: event.target.checked })}
+              />{" "}
+              {zh ? "授权失效" : "Authorization invalid"}
+            </label>
+          </div>
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                checked={rules.failureEnabled ?? false}
+                onChange={(event) => void save({ ...rules, failureEnabled: event.target.checked })}
+              />{" "}
+              {zh ? "连续 3 次采集失败" : "3 consecutive collection failures"}
+            </label>
+          </div>
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                checked={rules.rateEnabled ?? false}
+                disabled={rules.rateLimit == null}
+                onChange={(event) => void save({ ...rules, rateEnabled: event.target.checked })}
+              />{" "}
+              {zh ? "高费率" : "High rate"}
+            </label>
+            <label>
+              {zh ? "费率上限 (CU/小时)" : "Rate limit (CU/hour)"}{" "}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={rateLimit}
+                onChange={(event) => setRateLimit(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={
+                rateLimit.trim() === "" ||
+                !Number.isFinite(Number(rateLimit)) ||
+                Number(rateLimit) < 0
+              }
+              onClick={() => void save({ ...rules, rateLimit: Number(rateLimit) })}
+            >
+              {zh ? "设置上限" : "Set limit"}
+            </button>
           </div>
         </fieldset>
       )}

@@ -31,19 +31,28 @@ export function createAlerts(path: string) {
   db.run(
     `CREATE TABLE IF NOT EXISTS alert_events (id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, type TEXT NOT NULL, value REAL, threshold REAL, occurred_at TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0)`,
   )
+  db.run(
+    `CREATE TABLE IF NOT EXISTS alert_failures (account_id TEXT PRIMARY KEY, count INTEGER NOT NULL)`,
+  )
   function rules(accountId: string): AlertRules {
     const row = db.query("SELECT rules FROM alert_rules WHERE account_id = ?").get(accountId) as {
       rules: string
     } | null
-    return row
-      ? (JSON.parse(row.rules) as AlertRules)
-      : {
-          thresholds: [
-            { value: 20, enabled: true },
-            { value: 5, enabled: true },
-          ],
-          zeroEnabled: true,
-        }
+    return {
+      authEnabled: true,
+      rateEnabled: false,
+      rateLimit: null,
+      failureEnabled: false,
+      ...(row
+        ? (JSON.parse(row.rules) as AlertRules)
+        : {
+            thresholds: [
+              { value: 20, enabled: true },
+              { value: 5, enabled: true },
+            ],
+            zeroEnabled: true,
+          }),
+    }
   }
   function transition(accountId: string, key: string, active: boolean, event: NewAlertEvent) {
     if (!accountId || !key) throw new Error("Account and rule are required")
@@ -79,11 +88,17 @@ export function createAlerts(path: string) {
         .query("SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1")
         .all(accountId) as { rule_key: string }[]
       const keys = new Set(rows.map((row) => row.rule_key))
-      const result: { type: "lowBalance" | "zeroBalance"; threshold: number }[] = current.thresholds
+      const result: NonNullable<import("../rpc").BalanceStatus["alerts"]> = current.thresholds
         .filter((rule) => rule.enabled && keys.has(`low:${rule.value}`))
         .map((rule) => ({ type: "lowBalance", threshold: rule.value }))
       if (current.zeroEnabled && keys.has("zero"))
         result.push({ type: "zeroBalance", threshold: 0 })
+      if (current.rateEnabled && current.rateLimit != null && keys.has("rate"))
+        result.push({ type: "highRate", threshold: current.rateLimit })
+      if (current.authEnabled && keys.has("auth"))
+        result.push({ type: "authorizationInvalid", threshold: 0 })
+      if (current.failureEnabled && keys.has("failure"))
+        result.push({ type: "collectionFailure", threshold: 3 })
       return result
     },
     setRules(accountId: string, value: AlertRules) {
@@ -91,6 +106,11 @@ export function createAlerts(path: string) {
         !accountId ||
         !Array.isArray(value.thresholds) ||
         typeof value.zeroEnabled !== "boolean" ||
+        (value.authEnabled !== undefined && typeof value.authEnabled !== "boolean") ||
+        (value.rateEnabled !== undefined && typeof value.rateEnabled !== "boolean") ||
+        (value.failureEnabled !== undefined && typeof value.failureEnabled !== "boolean") ||
+        (value.rateLimit != null && (!Number.isFinite(value.rateLimit) || value.rateLimit < 0)) ||
+        (value.rateEnabled === true && value.rateLimit == null) ||
         value.thresholds.some(
           (rule) =>
             !Number.isFinite(rule.value) || rule.value <= 0 || typeof rule.enabled !== "boolean",
@@ -102,6 +122,56 @@ export function createAlerts(path: string) {
         "INSERT INTO alert_rules(account_id, rules) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET rules = excluded.rules",
         [accountId, JSON.stringify(value)],
       )
+    },
+    observeCollection(
+      accountId: string,
+      outcome: "success" | "failure" | "authInvalid",
+      occurredAt: string,
+    ) {
+      if (!accountId) return
+      db.transaction(() => {
+        const configured = rules(accountId)
+        const previous = db
+          .query("SELECT count FROM alert_failures WHERE account_id = ?")
+          .get(accountId) as { count: number } | null
+        const count = outcome === "success" ? 0 : Math.min((previous?.count ?? 0) + 1, 3)
+        db.run(
+          "INSERT INTO alert_failures(account_id, count) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET count = excluded.count",
+          [accountId, count],
+        )
+        if (outcome === "success" || configured.failureEnabled)
+          transition(
+            accountId,
+            "failure",
+            outcome !== "success" && count >= 3 && !!configured.failureEnabled,
+            {
+              type: "collectionFailure",
+              value: count,
+              threshold: 3,
+              occurredAt,
+            },
+          )
+        if (outcome === "success" || (outcome === "authInvalid" && configured.authEnabled))
+          transition(accountId, "auth", outcome === "authInvalid" && !!configured.authEnabled, {
+            type: "authorizationInvalid",
+            value: null,
+            threshold: null,
+            occurredAt,
+          })
+      })()
+    },
+    observeRate(accountId: string, rate: number | undefined, occurredAt: string) {
+      if (!accountId || rate === undefined || !Number.isFinite(rate) || rate < 0) return
+      const configured = rules(accountId)
+      const limit = configured.rateLimit
+      if (limit == null) return
+      if (rate <= limit || configured.rateEnabled)
+        transition(accountId, "rate", !!configured.rateEnabled && rate > limit, {
+          type: "highRate",
+          value: rate,
+          threshold: limit,
+          occurredAt,
+        })
     },
     observeBalance(accountId: string, balance: number | undefined, occurredAt: string) {
       if (!accountId || balance === undefined || !Number.isFinite(balance)) return

@@ -3,7 +3,149 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { accountRequests } from "../src/bun/account-rpc"
 import { createAlerts } from "../src/bun/alerts"
+import { CodedError } from "../src/errors"
+
+test("rule RPC validates rate limits and scopes settings to the signed-in account", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-rpc-"))
+  let account = "a"
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: "a@example.com" }),
+      balance: async () => ({}),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  const rpc = accountRequests(
+    {
+      identity: async () => ({ id: account, email: "a@example.com" }),
+      subscription: async () => null,
+    },
+    desktop,
+  )
+  try {
+    const initial = (await rpc.alertRules()).rules!
+    expect(await rpc.setAlertRules({ ...initial, rateEnabled: true, rateLimit: -1 })).toEqual({
+      errorCode: "alertsFailed",
+    })
+    expect(
+      (await rpc.setAlertRules({ ...initial, rateEnabled: true, rateLimit: 3 })).rules?.rateLimit,
+    ).toBe(3)
+    account = "b"
+    desktop.invalidate()
+    expect((await rpc.alertRules()).rules).toMatchObject({ rateEnabled: false, rateLimit: null })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh distinguishes network failure from confirmed authorization loss and ignores stale rates", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-refresh-"))
+  let outcome = "success"
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => {
+        if (outcome === "auth") throw new CodedError("signInRequired", "Sign in required")
+        if (outcome === "network") throw new CodedError("oauthNetwork", "Offline")
+        return { id: "a", email: "a@example.com" }
+      },
+      trustedIdentity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 100, rate: 6 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules({
+      ...(await desktop.alertRules()),
+      failureEnabled: true,
+      rateEnabled: true,
+      rateLimit: 5,
+    })
+    await desktop.refresh()
+    outcome = "network"
+    await desktop.refresh()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).map((event) => event.type)).toEqual(["highRate"])
+    await desktop.refresh()
+    outcome = "auth"
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).map((event) => event.type)).toEqual([
+      "highRate",
+      "collectionFailure",
+      "authorizationInvalid",
+    ])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("authorization and consecutive failures are independent and reset on success", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-failures-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path)
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), failureEnabled: true })
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.close()
+    alerts = createAlerts(path)
+    alerts.observeCollection("b", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "authInvalid", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "success", "2026-01-01T00:00:00.000Z")
+    for (let i = 0; i < 3; i++) alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    expect(alerts.events("a").map((event) => event.type)).toEqual([
+      "collectionFailure",
+      "authorizationInvalid",
+      "collectionFailure",
+    ])
+    expect(alerts.events("b")).toEqual([])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("rate alerts use fresh valid measurements and rearm at the limit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), rateEnabled: true, rateLimit: 5 })
+    for (const rate of [undefined, NaN, 5, 6, 7, undefined, 5, 6])
+      alerts.observeRate("a", rate, "2026-01-01T00:00:00.000Z")
+    expect(alerts.events("a").map((event) => [event.type, event.value])).toEqual([
+      ["highRate", 6],
+      ["highRate", 6],
+    ])
+    expect(alerts.events("b")).toEqual([])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("new accounts enable authorization alerts and disable rate and failure alerts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-defaults-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    expect(alerts.rules("a")).toMatchObject({
+      authEnabled: true,
+      rateEnabled: false,
+      rateLimit: null,
+      failureEnabled: false,
+    })
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("a threshold re-arms only after the balance recovers above it", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-"))

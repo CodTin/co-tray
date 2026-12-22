@@ -85,7 +85,7 @@ export function createDesktopRefresh(
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
-        if (current === generation && accountId)
+        if (current === generation && accountId) {
           history.recordSample(
             undefined,
             undefined,
@@ -93,6 +93,18 @@ export function createDesktopRefresh(
             accountId,
             identity.error,
           )
+          try {
+            alerts?.observeCollection(
+              accountId,
+              "authState" in identity && identity.authState === "required"
+                ? "authInvalid"
+                : "failure",
+              new Date().toISOString(),
+            )
+          } catch {
+            console.error("Unable to save collection alert.")
+          }
+        }
         if (current !== generation)
           return {
             error: "Signed out.",
@@ -123,6 +135,12 @@ export function createDesktopRefresh(
           rateError: identity.error,
           assignmentsError: identity.error,
         }
+        try {
+          if (alerts) lastBalance.alerts = alerts.active(accountId)
+          else delete lastBalance.alerts
+        } catch {
+          delete lastBalance.alerts
+        }
         return lastBalance
       }
       const result = await data.balance()
@@ -143,6 +161,16 @@ export function createDesktopRefresh(
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
       try {
         if (!error) alerts?.observeBalance(identity.account.id, balance, now)
+        if (!error) alerts?.observeRate(identity.account.id, rate, now)
+        alerts?.observeCollection(
+          identity.account.id,
+          result.authState === "required"
+            ? "authInvalid"
+            : error || (balance === undefined && rate === undefined && count === undefined)
+              ? "failure"
+              : "success",
+          now,
+        )
       } catch {
         console.error("Unable to save balance alert.")
       }

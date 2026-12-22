@@ -51,3 +51,22 @@ test("runtime specs RPC stays account scoped", async () => {
     ],
   })
 })
+
+test("alert rule failures return a stable RPC error code", async () => {
+  const requests = accountRequests(
+    { identity: async () => ({ id: "a", email: "a@example.com" }), subscription: async () => null },
+    {
+      queryHistory: async () => ({ balances: [], samples: [], sessions: [] }),
+      alertRules: async () => {
+        throw new Error("database unavailable")
+      },
+      setAlertRules: async () => {
+        throw new Error("invalid")
+      },
+    },
+  )
+  expect(await requests.alertRules()).toEqual({ errorCode: "alertsFailed" })
+  expect(await requests.setAlertRules({ thresholds: [], zeroEnabled: true })).toEqual({
+    errorCode: "alertsFailed",
+  })
+})

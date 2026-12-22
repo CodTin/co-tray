@@ -29,6 +29,7 @@ import {
   type SessionHistory,
   type SessionResult,
 } from "../rpc"
+import { AlertsPage } from "./dashboard-alerts"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import {
   navigationIntentKey,
@@ -1250,6 +1251,10 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
+                ) : item === "Alerts" && signedIn ? (
+                  page === "Alerts" ? (
+                    <AlertsPage rpc={rpc} zh={zh} />
+                  ) : null
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))

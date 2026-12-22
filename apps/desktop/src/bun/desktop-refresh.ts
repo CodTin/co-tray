@@ -3,10 +3,12 @@ import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-inter
 import {
   normalizeSessions,
   type BalanceStatus,
+  type AlertRules,
   type DesktopRPC,
   type RuntimeSpecsResult,
   type Session,
 } from "../rpc"
+import { createAlerts } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -29,6 +31,12 @@ export function createDesktopRefresh(
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   const history = createHistory(path)
+  let alerts: ReturnType<typeof createAlerts> | undefined
+  try {
+    alerts = createAlerts(path)
+  } catch {
+    console.error("Unable to initialize alert storage.")
+  }
   let generation = 0
   let closed = false
   let paused = initiallyPaused
@@ -133,8 +141,19 @@ export function createDesktopRefresh(
         "assignmentsCount" in result ? result.assignmentsCount : undefined,
       )
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
+      try {
+        if (!error) alerts?.observeBalance(identity.account.id, balance, now)
+      } catch {
+        console.error("Unable to save balance alert.")
+      }
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
+      try {
+        if (alerts) next.alerts = alerts.active(identity.account.id)
+        else delete next.alerts
+      } catch {
+        delete next.alerts
+      }
       delete next.error
       delete next.errorCode
       delete next.httpStatus
@@ -257,6 +276,36 @@ export function createDesktopRefresh(
       if (closed || current !== generation) throw new Error("History request cancelled")
       return history.query(account.id, range)
     },
+    async alertAccount() {
+      if (paused || closed) throw new Error("Sign in required")
+      const current = generation
+      let account: { id: string; email: string } | undefined
+      try {
+        account = await data.identity()
+      } catch (error) {
+        account = await data.trustedIdentity?.()
+        if (!account) throw error
+      }
+      if (closed || current !== generation || !account.id)
+        throw new Error("Alert request cancelled")
+      return account.id
+    },
+    async alertRules() {
+      const id = await this.alertAccount()
+      if (!alerts) throw new Error("Alert storage unavailable")
+      return alerts.rules(id)
+    },
+    async setAlertRules(rules: AlertRules) {
+      const id = await this.alertAccount()
+      if (!alerts) throw new Error("Alert storage unavailable")
+      alerts.setRules(id, rules)
+      return rules
+    },
+    async alertEvents() {
+      const id = await this.alertAccount()
+      if (!alerts) throw new Error("Alert storage unavailable")
+      return alerts.events(id)
+    },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")
       const current = generation
@@ -307,6 +356,7 @@ export function createDesktopRefresh(
       scheduler.stop()
       scheduler.invalidate()
       history.close()
+      alerts?.close()
     },
   }
 }

@@ -369,7 +369,10 @@ export function Dashboard({
   const [cleanupBusy, setCleanupBusy] = useState(false)
   const [cleanupError, setCleanupError] = useState<ErrorCode | null>(null)
   const generation = useRef(0)
+  const historyGeneration = useRef(0)
   const authOperation = useRef(0)
+  const refreshInProgress = useRef(false)
+  const refreshCompletions = useRef(0)
   useEffect(() => {
     let active = true
     if (typeof rpc.request.refreshInterval === "function")
@@ -399,6 +402,7 @@ export function Dashboard({
   }, [rpc])
   function resetAccount(preservePage = false) {
     generation.current++
+    historyGeneration.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
     setSessionHistoryState({ rows: null, error: undefined })
@@ -409,6 +413,7 @@ export function Dashboard({
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
+    refreshInProgress.current = false
     if (!preservePage) setPage("Overview")
     setNavigationIntent(null)
     setSignInError(null)
@@ -449,11 +454,18 @@ export function Dashboard({
   useEffect(() => {
     let active = true
     const current = generation.current
+    const historyCurrent = historyGeneration.current
     const unsubscribe = subscribe(
       (value) => {
         if (value.refreshing !== undefined) {
           setRefreshing(value.refreshing)
-          if (!value.refreshing) setAlertRefresh((value) => value + 1)
+          if (value.refreshing) refreshInProgress.current = true
+          else if (refreshInProgress.current) {
+            refreshInProgress.current = false
+            refreshCompletions.current++
+            setAlertRefresh((value) => value + 1)
+            setHistoryRetry((value) => value + 1)
+          }
         }
         if (value.balance) {
           if (authState(value.balance) === "signedOut") {
@@ -484,7 +496,11 @@ export function Dashboard({
         setSignedIn(signed)
         if (!signed) return
         const result = await rpc.request.refreshPanel({ manual: false })
-        if (active && current === generation.current) {
+        if (
+          active &&
+          current === generation.current &&
+          historyCurrent === historyGeneration.current
+        ) {
           if (authState(result.balance) === "signedOut") resetAccount()
           else {
             setBalance((previous) => preserveCached(previous, result.balance))
@@ -493,7 +509,11 @@ export function Dashboard({
         }
       })
       .catch(() => {
-        if (active && current === generation.current)
+        if (
+          active &&
+          current === generation.current &&
+          historyCurrent === historyGeneration.current
+        )
           setBalance({ error: "Unable to refresh. Try again.", errorCode: "refreshFailed" })
       })
     return () => {
@@ -601,6 +621,7 @@ export function Dashboard({
   }, [
     page,
     signedIn,
+    accountGeneration,
     historyRetry,
     rpc,
     pageContent,
@@ -632,34 +653,38 @@ export function Dashboard({
       active = false
       clearTimeout(timer)
     }
-  }, [page, signedIn, historyRetry, rpc, pageContent])
+  }, [page, signedIn, accountGeneration, historyRetry, rpc, pageContent])
 
   async function refresh() {
     const current = generation.current
+    const historyCurrent = historyGeneration.current
+    const completions = refreshCompletions.current
     setRefreshing(true)
     try {
       const result = await rpc.request.refreshPanel({ manual: true })
-      if (current === generation.current && authState(result.balance) === "signedOut") {
+      if (current !== generation.current || historyCurrent !== historyGeneration.current) return
+      if (authState(result.balance) === "signedOut") {
         resetAccount()
         return
       }
       if (current === generation.current) {
         setBalance((previous) => preserveCached(previous, result.balance))
         applySessions(result.sessions)
-        setHistoryRetry((value) => value + 1)
+        if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
       }
     } catch {
-      if (current === generation.current)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
         setBalance((previous) =>
           preserveCached(previous, {
             error: "Unable to refresh. Try again.",
             errorCode: "refreshFailed",
           }),
         )
-      if (current === generation.current)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
         setSessionState((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
     } finally {
-      if (current === generation.current) setRefreshing(false)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
+        setRefreshing(false)
     }
   }
 
@@ -691,8 +716,11 @@ export function Dashboard({
       setHistoryRetentionDays(normalizeHistoryRetentionDays(patch.historyRetentionDays))
     if (typeof rpc.request.setDeviceSettings !== "function") return
     try {
-      applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
+      const result = await rpc.request.setDeviceSettings(patch)
+      if ("errorCode" in result) throw new Error(result.errorCode)
+      applyDeviceSettings(result)
       setDeviceSettingsError(false)
+      if (patch.historyRetentionDays !== undefined) setHistoryRetry((value) => value + 1)
     } catch {
       setLanguage(previous.language)
       setTheme(previous.theme)
@@ -769,8 +797,23 @@ export function Dashboard({
       }
       setCleanupScope(null)
       setCleanupAccount(null)
-      if (scope === "sessions" || scope === "all")
+      historyGeneration.current++
+      refreshInProgress.current = false
+      setRefreshing(false)
+      if (scope === "sessions" || scope === "all") {
         setSessionHistoryState({ rows: null, error: undefined })
+        setSessionState((previous) => ({
+          ...previous,
+          rows:
+            previous.rows?.map(
+              ({
+                firstObservedAt: _firstObservedAt,
+                lastObservedAt: _lastObservedAt,
+                ...session
+              }) => session,
+            ) ?? null,
+        }))
+      }
       if (scope === "balanceRate" || scope === "all") {
         setTrend(null)
         setTrendState("loading")
@@ -1265,6 +1308,7 @@ export function Dashboard({
                   </h2>
                   <p>{t("dataSettings")}</p>
                   <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
+                  {deviceSettingsError && <p role="alert">{t("unableToSaveSettings")}</p>}
                   <label className="mt-3 block max-w-md">
                     {t("historyRetention")}{" "}
                     <select

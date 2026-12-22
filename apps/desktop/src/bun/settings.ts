@@ -10,6 +10,16 @@ import {
 
 export type { DeviceSettings, DeviceSettingsPatch } from "../device-settings"
 
+export function setDeviceSettingsRequest(save: (patch: DeviceSettingsPatch) => DeviceSettings) {
+  return (patch: DeviceSettingsPatch): DeviceSettings | { errorCode: "settingsSaveFailed" } => {
+    try {
+      return save(patch)
+    } catch {
+      return { errorCode: "settingsSaveFailed" }
+    }
+  }
+}
+
 export function loadDeviceSettings(path: string): DeviceSettings {
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"))

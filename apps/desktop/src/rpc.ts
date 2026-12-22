@@ -220,7 +220,10 @@ export type DesktopRPC = {
         response: RefreshInterval
       }
       deviceSettings: { params: undefined; response: DeviceSettings }
-      setDeviceSettings: { params: DeviceSettingsPatch; response: DeviceSettings }
+      setDeviceSettings: {
+        params: DeviceSettingsPatch
+        response: DeviceSettings | { errorCode: "settingsSaveFailed" }
+      }
     }
     messages: { ready: string }
   }

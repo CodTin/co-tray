@@ -83,6 +83,7 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_PRO_PLUS"
 
 export type BalanceStatus = {
+  alerts?: { type: "lowBalance" | "zeroBalance"; threshold: number }[]
   errorCode?: ErrorCode
   balanceErrorCode?: ErrorCode
   rateErrorCode?: ErrorCode
@@ -100,6 +101,8 @@ export type BalanceStatus = {
   assignmentsUpdatedAt?: string
   assignmentsError?: string
 }
+
+export type AlertRules = { thresholds: { value: number; enabled: boolean }[]; zeroEnabled: boolean }
 
 export type SessionResult =
   | {
@@ -149,6 +152,8 @@ export type DesktopRPC = {
         response: HistoryResponse
       }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
+      alertRules: { params: undefined; response: { rules?: AlertRules; errorCode?: ErrorCode } }
+      setAlertRules: { params: AlertRules; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }

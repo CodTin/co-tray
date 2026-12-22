@@ -1,4 +1,4 @@
-import type { HistoryResponse, RuntimeSpecsResult } from "../rpc"
+import type { AlertRules, HistoryResponse, RuntimeSpecsResult } from "../rpc"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { HistoryRange } from "./history"
 import type { createOAuthService } from "./oauth-service"
@@ -6,11 +6,32 @@ import type { createOAuthService } from "./oauth-service"
 export function accountRequests(
   oauth: Pick<ReturnType<typeof createOAuthService>, "identity" | "subscription">,
   refresh: Pick<ReturnType<typeof createDesktopRefresh>, "queryHistory"> &
-    Partial<Pick<ReturnType<typeof createDesktopRefresh>, "queryRuntimeSpecs">>,
+    Partial<
+      Pick<
+        ReturnType<typeof createDesktopRefresh>,
+        "queryRuntimeSpecs" | "alertRules" | "setAlertRules"
+      >
+    >,
 ) {
   return {
     oauthIdentity: async () => oauth.identity().catch(() => null),
     oauthSubscription: async () => oauth.subscription().catch(() => null),
+    alertRules: async () => {
+      try {
+        if (!refresh.alertRules) throw new Error()
+        return { rules: await refresh.alertRules() }
+      } catch {
+        return { errorCode: "alertsFailed" as const }
+      }
+    },
+    setAlertRules: async (rules: AlertRules) => {
+      try {
+        if (!refresh.setAlertRules) throw new Error()
+        return { rules: await refresh.setAlertRules(rules) }
+      } catch {
+        return { errorCode: "alertsFailed" as const }
+      }
+    },
     history: async (range?: HistoryRange): Promise<HistoryResponse> => {
       try {
         return await refresh.queryHistory(range)

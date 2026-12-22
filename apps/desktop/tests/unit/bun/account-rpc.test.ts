@@ -70,3 +70,21 @@ test("alert rule failures return a stable RPC error code", async () => {
     errorCode: "alertsFailed",
   })
 })
+
+test("alert history operations return stable error codes on failure", async () => {
+  const fail = async () => {
+    throw new Error("database unavailable")
+  }
+  const requests = accountRequests(
+    { identity: async () => ({ id: "a", email: "a@example.com" }), subscription: async () => null },
+    {
+      queryHistory: async () => ({ balances: [], samples: [], sessions: [] }),
+      alertEvents: fail,
+      markAlertHistoryRead: fail,
+      clearAlertHistory: fail,
+    },
+  )
+  expect(await requests.alertEvents()).toEqual({ errorCode: "alertsFailed" })
+  expect(await requests.markAlertHistoryRead()).toEqual({ errorCode: "alertsFailed" })
+  expect(await requests.clearAlertHistory()).toEqual({ errorCode: "alertsFailed" })
+})

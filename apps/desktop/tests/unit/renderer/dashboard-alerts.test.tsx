@@ -17,6 +17,7 @@ test("rules can add a threshold and independently disable exhaustion", async () 
   const rpc = {
     request: {
       alertRules: async () => ({ rules: initial }),
+      alertEvents: async () => ({ events: [] }),
       setAlertRules: save,
       refreshPanel: async () => ({}),
     },
@@ -33,4 +34,107 @@ test("rules can add a threshold and independently disable exhaustion", async () 
       zeroEnabled: false,
     }),
   )
+})
+
+test("history clear requires confirmation and cancel preserves events", async () => {
+  const clear = vi.fn(async () => ({}))
+  const rpc = {
+    request: {
+      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({
+        events: [
+          {
+            id: 1,
+            type: "lowBalance",
+            value: 4,
+            threshold: 5,
+            occurredAt: "2026-01-01T00:00:00.000Z",
+            read: false,
+          },
+        ],
+      }),
+      clearAlertHistory: clear,
+    },
+  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  render(<AlertsPage rpc={rpc} zh={false} />)
+  await screen.findByText("4 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }))
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(clear).not.toHaveBeenCalled()
+  expect(screen.getByText("4 CU")).toBeTruthy()
+})
+
+test("mark all read and confirmed clear update history", async () => {
+  const mark = vi.fn(async () => ({}))
+  const clear = vi.fn(async () => ({}))
+  const rpc = {
+    request: {
+      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({
+        events: [
+          {
+            id: 1,
+            type: "zeroBalance",
+            value: 0,
+            threshold: 0,
+            occurredAt: "2026-01-01T00:00:00.000Z",
+            read: false,
+          },
+        ],
+      }),
+      markAlertHistoryRead: mark,
+      clearAlertHistory: clear,
+    },
+  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  render(<AlertsPage rpc={rpc} zh={false} />)
+  await screen.findByText("Unread")
+  fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+  await screen.findByText("Read")
+  expect(mark).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }))
+  fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }))
+  await screen.findByText("No alerts yet.")
+  expect(clear).toHaveBeenCalledTimes(1)
+})
+
+test("late history from the previous account is discarded", async () => {
+  let resolveOld!: (result: {
+    events: {
+      id: number
+      type: string
+      value: number
+      threshold: number
+      occurredAt: string
+      read: boolean
+    }[]
+  }) => void
+  const rules = async () => ({ rules: { thresholds: [], zeroEnabled: true } })
+  const oldRpc = {
+    request: {
+      alertRules: rules,
+      alertEvents: () =>
+        new Promise((resolve) => {
+          resolveOld = resolve
+        }),
+    },
+  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  const newRpc = {
+    request: { alertRules: rules, alertEvents: async () => ({ events: [] }) },
+  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  const view = render(<AlertsPage key="a" rpc={oldRpc} zh={false} />)
+  view.rerender(<AlertsPage key="b" rpc={newRpc} zh={false} />)
+  await screen.findByText("No alerts yet.")
+  resolveOld({
+    events: [
+      {
+        id: 1,
+        type: "lowBalance",
+        value: 4,
+        threshold: 5,
+        occurredAt: "2026-01-01T00:00:00.000Z",
+        read: false,
+      },
+    ],
+  })
+  await waitFor(() => expect(screen.queryByText("4 CU")).toBeNull())
 })

@@ -1,16 +1,76 @@
 import type { Electroview } from "electrobun/view"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
-import type { AlertRules, DesktopRPC } from "../rpc"
+import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 
-export function AlertsPage({ rpc, zh }: { rpc: RPC; zh: boolean }) {
+export function AlertsPage({
+  rpc,
+  zh,
+  refreshKey = 0,
+}: {
+  rpc: RPC
+  zh: boolean
+  refreshKey?: number
+}) {
   const [rules, setRules] = useState<AlertRules | null>(null)
   const [error, setError] = useState(false)
   const [pending, setPending] = useState(false)
   const [threshold, setThreshold] = useState("")
   const [rateLimit, setRateLimit] = useState("")
+  const [events, setEvents] = useState<AlertEvent[] | null>(null)
+  const [historyError, setHistoryError] = useState(false)
+  const [historyPending, setHistoryPending] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const historyVersion = useRef(0)
+  useEffect(() => {
+    if (confirmClear && dialogRef.current) {
+      if (typeof dialogRef.current.showModal === "function") dialogRef.current.showModal()
+      else dialogRef.current.setAttribute("open", "")
+    }
+  }, [confirmClear])
+  useEffect(() => {
+    let active = true
+    const version = ++historyVersion.current
+    void rpc.request
+      .alertEvents()
+      .then((result) => {
+        if (!active || version !== historyVersion.current) return
+        if (result.events) setEvents(result.events)
+        else setHistoryError(true)
+      })
+      .catch(() => {
+        if (active && version === historyVersion.current) setHistoryError(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [rpc, refreshKey])
+  async function updateHistory(action: "read" | "clear") {
+    historyVersion.current++
+    setHistoryPending(true)
+    setHistoryError(false)
+    try {
+      const result =
+        action === "read"
+          ? await rpc.request.markAlertHistoryRead()
+          : await rpc.request.clearAlertHistory()
+      if (result.errorCode) {
+        setHistoryError(true)
+        return
+      }
+      setEvents((previous) =>
+        action === "clear" ? [] : (previous?.map((event) => ({ ...event, read: true })) ?? null),
+      )
+      setConfirmClear(false)
+    } catch {
+      setHistoryError(true)
+    } finally {
+      setHistoryPending(false)
+    }
+  }
   useEffect(() => {
     let active = true
     void rpc.request
@@ -181,7 +241,97 @@ export function AlertsPage({ rpc, zh }: { rpc: RPC; zh: boolean }) {
         </fieldset>
       )}
       <h2>{zh ? "历史" : "History"}</h2>
-      <p>{zh ? "即将推出。" : "Coming soon."}</p>
+      {historyError && (
+        <p role="alert">
+          {zh ? "无法加载或更新提醒历史。" : "Unable to load or update alert history."}
+        </p>
+      )}
+      {events === null ? (
+        <p>{zh ? "加载中…" : "Loading…"}</p>
+      ) : (
+        <>
+          <button
+            type="button"
+            disabled={historyPending || !events.some((event) => !event.read)}
+            onClick={() => void updateHistory("read")}
+          >
+            {zh ? "全部标记已读" : "Mark all read"}
+          </button>{" "}
+          <button
+            type="button"
+            disabled={historyPending || events.length === 0}
+            onClick={() => setConfirmClear(true)}
+          >
+            {zh ? "清空历史" : "Clear history"}
+          </button>
+          {events.length === 0 ? (
+            <p>{zh ? "暂无提醒。" : "No alerts yet."}</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>{zh ? "时间" : "Time"}</th>
+                  <th>{zh ? "类型" : "Type"}</th>
+                  <th>{zh ? "数值" : "Value"}</th>
+                  <th>{zh ? "状态" : "Status"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events
+                  .slice()
+                  .reverse()
+                  .map((event) => (
+                    <tr key={event.id}>
+                      <td>
+                        <time dateTime={event.occurredAt}>
+                          {new Date(event.occurredAt).toLocaleString(zh ? "zh-CN" : "en-US")}
+                        </time>
+                      </td>
+                      <td>
+                        {event.type === "lowBalance"
+                          ? zh
+                            ? "低余额"
+                            : "Low balance"
+                          : event.type === "zeroBalance"
+                            ? zh
+                              ? "余额耗尽"
+                              : "Balance exhausted"
+                            : event.type}
+                      </td>
+                      <td>
+                        {event.value === null
+                          ? "—"
+                          : event.type === "lowBalance" || event.type === "zeroBalance"
+                            ? `${event.value} CU`
+                            : String(event.value)}
+                      </td>
+                      <td>{event.read ? (zh ? "已读" : "Read") : zh ? "未读" : "Unread"}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+      {confirmClear && (
+        <dialog
+          ref={dialogRef}
+          aria-label={zh ? "确认清空提醒历史" : "Confirm clear alert history"}
+          onCancel={() => setConfirmClear(false)}
+        >
+          <p>{zh ? "清空当前账号的所有提醒历史？" : "Clear all alert history for this account?"}</p>
+          <button type="button" disabled={historyPending} onClick={() => setConfirmClear(false)}>
+            {zh ? "取消" : "Cancel"}
+          </button>{" "}
+          <button
+            type="button"
+            disabled={historyPending}
+            onClick={() => void updateHistory("clear")}
+          >
+            {zh ? "确认清空" : "Confirm clear"}
+          </button>
+        </dialog>
+      )}
     </section>
   )
 }

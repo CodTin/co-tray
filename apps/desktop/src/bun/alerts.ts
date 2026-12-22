@@ -14,7 +14,7 @@ export type AlertEvent = {
 }
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
-export function createAlerts(path: string) {
+export function createAlerts(path: string, now = () => new Date()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   try {
     closeSync(openSync(path, "wx", 0o600))
@@ -34,6 +34,11 @@ export function createAlerts(path: string) {
   db.run(
     `CREATE TABLE IF NOT EXISTS alert_failures (account_id TEXT PRIMARY KEY, count INTEGER NOT NULL)`,
   )
+  function prune(at: Date) {
+    const cutoff = new Date(at.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
+    db.run("DELETE FROM alert_events WHERE occurred_at <= ?", [cutoff])
+  }
+  prune(now())
   function rules(accountId: string): AlertRules {
     const row = db.query("SELECT rules FROM alert_rules WHERE account_id = ?").get(accountId) as {
       rules: string
@@ -57,6 +62,7 @@ export function createAlerts(path: string) {
   function transition(accountId: string, key: string, active: boolean, event: NewAlertEvent) {
     if (!accountId || !key) throw new Error("Account and rule are required")
     return db.transaction(() => {
+      prune(now())
       const previous = db
         .query("SELECT active FROM alert_states WHERE account_id = ? AND rule_key = ?")
         .get(accountId, key) as { active: number } | null
@@ -204,10 +210,11 @@ export function createAlerts(path: string) {
         }
       })()
     },
-    events(accountId: string): AlertEvent[] {
+    events(accountId: string, at = now()): AlertEvent[] {
+      prune(at)
       const rows = db
         .query(
-          "SELECT id, type, value, threshold, occurred_at, read FROM alert_events WHERE account_id = ? ORDER BY id",
+          "SELECT id, type, value, threshold, occurred_at, read FROM alert_events WHERE account_id = ? ORDER BY occurred_at, id",
         )
         .all(accountId) as {
         id: number

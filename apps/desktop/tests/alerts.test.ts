@@ -184,13 +184,13 @@ test("refresh distinguishes network failure from confirmed authorization loss an
 test("authorization and consecutive failures are independent and reset on success", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-failures-"))
   const path = join(dir, "history.sqlite")
-  let alerts = createAlerts(path)
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
   try {
     alerts.setRules("a", { ...alerts.rules("a"), failureEnabled: true })
     alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
     alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
     alerts.close()
-    alerts = createAlerts(path)
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
     alerts.observeCollection("b", "failure", "2026-01-01T00:00:00.000Z")
     alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
     alerts.observeCollection("a", "authInvalid", "2026-01-01T00:00:00.000Z")
@@ -210,7 +210,10 @@ test("authorization and consecutive failures are independent and reset on succes
 
 test("rate alerts use fresh valid measurements and rearm at the limit", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-"))
-  const alerts = createAlerts(join(dir, "history.sqlite"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
   try {
     alerts.setRules("a", { ...alerts.rules("a"), rateEnabled: true, rateLimit: 5 })
     for (const rate of [undefined, NaN, 5, 6, 7, undefined, 5, 6])
@@ -244,7 +247,10 @@ test("new accounts enable authorization alerts and disable rate and failure aler
 
 test("a threshold re-arms only after the balance recovers above it", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-"))
-  const alerts = createAlerts(join(dir, "history.sqlite"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
   try {
     alerts.setRules("a", { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false })
     for (const value of [51, 49, 48, 51, 49])
@@ -259,12 +265,12 @@ test("a threshold re-arms only after the balance recovers above it", () => {
 test("rules and deduplication survive restart and stay isolated by account", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-"))
   const path = join(dir, "history.sqlite")
-  let alerts = createAlerts(path)
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
   try {
     alerts.setRules("a", { thresholds: [{ value: 50, enabled: true }], zeroEnabled: true })
     alerts.observeBalance("a", 0, "2026-01-01T00:00:00.000Z")
     alerts.close()
-    alerts = createAlerts(path)
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
     alerts.observeBalance("a", undefined, "2026-01-01T00:01:00.000Z")
     alerts.observeBalance("a", 0, "2026-01-01T00:02:00.000Z")
     alerts.observeBalance("b", 0, "2026-01-01T00:03:00.000Z")
@@ -311,7 +317,10 @@ test("refresh records only fresh balance values for the verified account", async
 
 test("shared alert events can be marked and cleared without resetting deduplication", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-events-"))
-  const alerts = createAlerts(join(dir, "history.sqlite"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
   try {
     alerts.transition("a", "other", true, {
       type: "collectionFailure",
@@ -350,7 +359,10 @@ test("shared alert events can be marked and cleared without resetting deduplicat
 
 test("disabled rules observe recovery without emitting an alert", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-disabled-"))
-  const alerts = createAlerts(join(dir, "history.sqlite"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
   try {
     const rule = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
     alerts.setRules("a", rule)
@@ -360,6 +372,89 @@ test("disabled rules observe recovery without emitting an alert", () => {
     alerts.setRules("a", rule)
     alerts.observeBalance("a", 49, "2026-01-01T00:02:00.000Z")
     expect(alerts.events("a")).toHaveLength(2)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history expires at 30 days and persists scoped read state", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-retention-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+  try {
+    for (const [key, occurredAt] of [
+      ["old", "2026-01-01T00:00:00.000Z"],
+      ["edge", "2026-01-01T00:00:00.001Z"],
+    ])
+      alerts.transition("a", key, true, { type: key, value: 3, threshold: null, occurredAt })
+    alerts.markAllRead("a")
+    alerts.close()
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+    expect(
+      alerts
+        .events("a", new Date("2026-01-31T00:00:00.000Z"))
+        .map(({ type, read }) => [type, read]),
+    ).toEqual([["edge", true]])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an in-flight clear is cancelled when the account changes", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-race-"))
+  let account = "a"
+  let resolveIdentity: ((identity: { id: string; email: string }) => void) | undefined
+  let block = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: () =>
+        block
+          ? new Promise((resolve) => {
+              resolveIdentity = resolve
+            })
+          : Promise.resolve({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance: 0 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    block = true
+    const clear = desktop.clearAlertHistory()
+    desktop.invalidate()
+    account = "b"
+    resolveIdentity?.({ id: "a", email: "a@example.com" })
+    await expect(clear).rejects.toThrow("Alert request cancelled")
+    block = false
+    account = "a"
+    expect(await desktop.alertEvents()).toHaveLength(3)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("clearing survives restart without resetting rules or rearming alerts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-clear-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path)
+  try {
+    const rules = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
+    alerts.setRules("a", rules)
+    alerts.observeBalance("a", 49, new Date().toISOString())
+    alerts.observeBalance("b", 1, new Date().toISOString())
+    alerts.clearEvents("a")
+    alerts.clearEvents("a")
+    alerts.close()
+    alerts = createAlerts(path)
+    alerts.observeBalance("a", 49, new Date().toISOString())
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.rules("a")).toMatchObject(rules)
+    expect(alerts.events("b")).toHaveLength(2)
   } finally {
     alerts.close()
     rmSync(dir, { recursive: true, force: true })

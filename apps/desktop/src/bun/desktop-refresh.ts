@@ -374,9 +374,22 @@ export function createDesktopRefresh(
       return rules
     },
     async alertEvents() {
+      const current = generation
       const id = await this.alertAccount()
-      if (!alerts) throw new Error("Alert storage unavailable")
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
       return alerts.events(id)
+    },
+    async markAlertHistoryRead() {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
+      alerts.markAllRead(id)
+    },
+    async clearAlertHistory() {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
+      alerts.clearEvents(id)
     },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")

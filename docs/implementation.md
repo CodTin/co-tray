@@ -10,7 +10,9 @@ Electrobun 主进程持有菜单栏图标、刷新任务和 SQLite 连接，面�
 
 macOS 构建用 `xcrun clang` 编译通知模块。Bun 在应用进程内加载模块，通过 [UNUserNotificationCenter](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications) 查询本应用的权限。其他平台跳过编译和加载。设备只保存开关，不缓存系统授权结果。打开设置、窗口恢复焦点或设置页持续可见时重新查询。仅在用户主动开启且系统尚无决定时申请显示提醒的权限。
 
-桌面冒烟测试使用临时设置目录，只验证默认关闭和读取权限。开发包与正式包共用应用标识，测试授权弹窗和撤权时应使用独立标识的测试包。
+通知请求由 `Contents/MacOS/bun` 发出。若进程的签名标识仍为 `bun`，macOS 可能拒绝请求，查询却返回“尚未决定”。当前开发包和正式包均未配置 Developer ID 签名。构建时，`postBuild` 先验证包内 Bun 的原始签名，再按应用标识对这份副本做临时签名，保留原有权限和强化运行时。升级后首次访问钥匙串时，macOS 可能要求重新确认。
+
+桌面冒烟测试会核对开发包的进程签名标识与 `CFBundleIdentifier`，使用临时设置目录验证默认关闭和读取权限。正式构建会解开安装包内的归档，复核实际运行的 Bun。若启用 Developer ID 签名，须在签署外层应用前用该证书保留进程的应用标识。开发包与正式包共用应用标识，测试授权弹窗和撤权时应使用独立标识的测试包。
 
 ## 采集与状态
 

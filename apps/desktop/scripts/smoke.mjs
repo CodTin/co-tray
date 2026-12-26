@@ -4,6 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { verifyNotificationWorker } from "./verify-notification-worker.ts"
+
+if (process.platform === "darwin") {
+  verifyNotificationWorker(join("build", `dev-macos-${process.arch}`, "CoTray-dev.app", "Contents"))
+}
+
 const dir = mkdtempSync(join(tmpdir(), "co-tray-smoke-"))
 writeFileSync(join(dir, "colab"), '#!/bin/sh\nprintf "Current balance: 0 compute units\\n"\n', {
   mode: 0o755,

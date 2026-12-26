@@ -44,7 +44,6 @@ export function createDesktopRefresh(
   }
   let generation = 0
   let collectionGeneration = 0
-  const alertSubscriptions = new Set<() => void>()
   let closed = false
   let paused: "signedOut" | "switching" | undefined = initiallyPaused ? "signedOut" : undefined
   let verifiedAccountId: string | undefined
@@ -73,6 +72,14 @@ export function createDesktopRefresh(
     return result
   }
   let lastBalance: BalanceStatus | undefined
+  function updatePanelAlerts(accountId: string, snapshot: BalanceStatus) {
+    delete snapshot.alerts
+    try {
+      if (alerts) snapshot.alerts = alerts.active(accountId, snapshot.balance)
+    } catch {
+      console.error("Unable to load active alerts.")
+    }
+  }
   let balanceAccountId: string | undefined
   function cachedBalance(accountId: string) {
     if (balanceAccountId !== accountId) {
@@ -212,12 +219,7 @@ export function createDesktopRefresh(
               ? "authInvalid"
               : "failure",
         })
-        try {
-          if (alerts) lastBalance.alerts = alerts.active(accountId, lastBalance.balance)
-          else delete lastBalance.alerts
-        } catch {
-          delete lastBalance.alerts
-        }
+        updatePanelAlerts(accountId, lastBalance)
         return lastBalance
       }
       bindDelivery(identity.account.id)
@@ -241,12 +243,6 @@ export function createDesktopRefresh(
       }
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
-      try {
-        if (alerts) next.alerts = alerts.active(identity.account.id, balance ?? previous.balance)
-        else delete next.alerts
-      } catch {
-        delete next.alerts
-      }
       delete next.error
       delete next.errorCode
       delete next.httpStatus
@@ -289,6 +285,7 @@ export function createDesktopRefresh(
         else if (!error) next.assignmentsErrorCode = "assignmentsUnavailable"
         else delete next.assignmentsErrorCode
       }
+      updatePanelAlerts(identity.account.id, next)
       lastBalance = next
       balanceOutcomes.set(next, {
         accountId: identity.account.id,
@@ -341,8 +338,6 @@ export function createDesktopRefresh(
     onUpdate,
     () => {
       generation++
-      for (const unsubscribe of alertSubscriptions) unsubscribe()
-      alertSubscriptions.clear()
       bindDelivery(undefined)
       verifiedAccountId = undefined
       lastBalance = undefined
@@ -371,10 +366,10 @@ export function createDesktopRefresh(
       if (sessionAuth) updated.authState = "required"
       try {
         alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
-        if (alerts) updated.alerts = alerts.active(metrics.accountId, updated.balance)
       } catch {
         console.error("Unable to save collection alert.")
       }
+      updatePanelAlerts(metrics.accountId, updated)
       lastBalance = updated
       const snapshot = { balance: updated, sessions }
       onUpdate(snapshot)
@@ -461,19 +456,6 @@ export function createDesktopRefresh(
       if (current !== generation || closed) throw new Error("Alert request cancelled")
       if (!alerts) throw new Error("Alert storage unavailable")
       return { accountId: id, rules: alerts.rules(id) }
-    },
-    async subscribeAlerts(listener: (event: AlertEvent) => void) {
-      const current = generation
-      const id = await this.alertAccount()
-      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
-      const unsubscribe = alerts.subscribe(id, (event) => {
-        if (!closed && !paused && alertSubscriptions.has(unsubscribe)) listener(event)
-      })
-      alertSubscriptions.add(unsubscribe)
-      return () => {
-        unsubscribe()
-        alertSubscriptions.delete(unsubscribe)
-      }
     },
     setAlertRules(accountId: string, rules: AlertRules) {
       return withVerifiedAccount(

@@ -26,8 +26,14 @@ function colabFixture(identity = async () => ({ id: "a", email: "a@example.com" 
     subscription: async () => null,
   }
   const updates: DesktopRPC["webview"]["messages"]["refreshed"][] = []
-  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"), (update) =>
-    updates.push(update),
+  const delivered: AlertEvent[] = []
+  const desktop = createDesktopRefresh(
+    data,
+    join(dir, "history.sqlite"),
+    (update) => updates.push(update),
+    false,
+    undefined,
+    (event) => delivered.push(event),
   )
   const response: { currentBalance: number; consumptionRateHourly?: number } = {
     currentBalance: 100,
@@ -47,6 +53,7 @@ function colabFixture(identity = async () => ({ id: "a", email: "a@example.com" 
     response,
     sessions,
     updates,
+    delivered,
     close: () => {
       globalThis.fetch = original
       desktop.close()
@@ -348,10 +355,8 @@ test("overlapping opt-ins prompt once and denial leaves panel alerts and history
 })
 
 test("a sessions 401 requests sign-in until a complete recovery reaches subscribed panels", async () => {
-  const { desktop, sessions, updates, close } = colabFixture()
+  const { desktop, sessions, updates, delivered, close } = colabFixture()
   try {
-    const delivered: AlertEvent[] = []
-    await desktop.subscribeAlerts((event) => delivered.push(event))
     sessions.status = 401
     expect(await desktop.refresh()).toMatchObject({
       balance: { balance: 100, authState: "required", alerts: [{ type: "authorizationInvalid" }] },
@@ -371,10 +376,8 @@ test("a sessions 401 requests sign-in until a complete recovery reaches subscrib
 })
 
 test("changing the rate limit waits for new measurements and delivers once per limit", async () => {
-  const { desktop, rpc, response, close } = colabFixture()
+  const { desktop, rpc, response, delivered, close } = colabFixture()
   try {
-    const delivered: AlertEvent[] = []
-    await desktop.subscribeAlerts((event) => delivered.push(event))
     const configure = (rateLimit: number, rateEnabled = true) =>
       rpc.setAlertRules({
         accountId: "a",
@@ -492,7 +495,7 @@ test("a cancelled switch cannot revive an alert edit awaiting account verificati
 test.each(["cancel", "signOut"])(
   "a switch interrupted by %s while a panel refresh settles respects the surviving account",
   async (action) => {
-    const { dir, desktop, response, updates, close } = colabFixture()
+    const { dir, desktop, response, updates, delivered, close } = colabFixture()
     const clientId = "fixture.apps.googleusercontent.com"
     const store = { load: async () => "test-token", save: async () => {}, delete: async () => {} }
     const oauth = createOAuthService(clientId, store, async () => {})
@@ -509,8 +512,6 @@ test.each(["cancel", "signOut"])(
       onSignedOut: () => {},
     })
     try {
-      const delivered: AlertEvent[] = []
-      await desktop.subscribeAlerts((event) => delivered.push(event))
       await desktop.refresh()
       const interrupted = desktop.refresh(true)
       const switching = auth.switchAccount()
@@ -924,10 +925,8 @@ test("reaching the threshold hides the panel warning without rearming delivery",
 })
 
 test("a threshold re-arms only after the balance recovers above it", async () => {
-  const { desktop, rpc, response, close } = colabFixture()
+  const { desktop, rpc, response, delivered, close } = colabFixture()
   try {
-    const delivered: AlertEvent[] = []
-    await desktop.subscribeAlerts((event) => delivered.push(event))
     await rpc.setAlertRules({
       accountId: "a",
       rules: { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false },
@@ -1282,11 +1281,11 @@ test("new alert delivery is account-scoped, deduplicated, and stops after unsubs
   }
 })
 
-test("desktop event subscriptions stop delivering after an account switch", async () => {
-  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+test("returning to an account never revives its old pending deliveries", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-subscription-"))
   let account = "a"
   let balance = 4
+  const current: (() => boolean)[] = []
   const desktop = createDesktopRefresh(
     {
       identity: async () => ({ id: account, email: `${account}@example.com` }),
@@ -1294,23 +1293,25 @@ test("desktop event subscriptions stop delivering after an account switch", asyn
       sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
+    undefined,
+    false,
+    undefined,
+    (_, isCurrent) => current.push(isCurrent),
   )
   try {
-    const events: unknown[] = []
-    const unsubscribe = await desktop.subscribeAlerts((event) => events.push(event))
     await desktop.refresh()
-    expect(events).toHaveLength(2)
+    expect(current.map((check) => check())).toEqual([true, true])
     desktop.invalidate()
     account = "b"
     await desktop.refresh()
+    expect(current.map((check) => check())).toEqual([false, false, true, true])
     account = "a"
     desktop.invalidate()
     balance = 100
     await desktop.refresh()
     balance = 4
     await desktop.refresh()
-    expect(events).toHaveLength(2)
-    unsubscribe()
+    expect(current.map((check) => check())).toEqual([false, false, false, false, true, true])
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

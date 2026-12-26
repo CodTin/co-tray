@@ -2,7 +2,12 @@ import { Database } from "bun:sqlite"
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname } from "node:path"
 
-import type { AlertEvent, AlertRules, BalanceStatus } from "../rpc"
+import {
+  COLLECTION_FAILURE_THRESHOLD,
+  type AlertEvent,
+  type AlertRules,
+  type BalanceStatus,
+} from "../rpc"
 
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
@@ -177,7 +182,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       if (current.authEnabled && keys.has("auth"))
         result.push({ type: "authorizationInvalid", threshold: null })
       if (current.failureEnabled && keys.has("failure"))
-        result.push({ type: "collectionFailure", threshold: 3 })
+        result.push({ type: "collectionFailure", threshold: COLLECTION_FAILURE_THRESHOLD })
       return result
     },
     setRules(accountId: string, value: AlertRules) {
@@ -213,7 +218,10 @@ export function createAlerts(path: string, now = () => new Date()) {
         const previous = db
           .query("SELECT count FROM alert_failures WHERE account_id = ?")
           .get(accountId) as { count: number } | null
-        const count = outcome === "success" ? 0 : Math.min((previous?.count ?? 0) + 1, 3)
+        const count =
+          outcome === "success"
+            ? 0
+            : Math.min((previous?.count ?? 0) + 1, COLLECTION_FAILURE_THRESHOLD)
         db.run(
           "INSERT INTO alert_failures(account_id, count) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET count = excluded.count",
           [accountId, count],
@@ -222,11 +230,13 @@ export function createAlerts(path: string, now = () => new Date()) {
           transition(
             accountId,
             "failure",
-            outcome !== "success" && count >= 3 && !!configured.failureEnabled,
+            outcome !== "success" &&
+              count >= COLLECTION_FAILURE_THRESHOLD &&
+              !!configured.failureEnabled,
             {
               type: "collectionFailure",
               value: count,
-              threshold: 3,
+              threshold: COLLECTION_FAILURE_THRESHOLD,
               occurredAt,
             },
           )
@@ -258,47 +268,36 @@ export function createAlerts(path: string, now = () => new Date()) {
     observeBalance(accountId: string, balance: number | undefined, occurredAt: string) {
       if (!accountId || balance === undefined || !Number.isFinite(balance)) return
       const configured = rules(accountId)
-      const candidates = [
-        ...configured.thresholds.map((rule) => ({
-          key: `low:${rule.value}`,
-          type: "lowBalance" as const,
-          threshold: rule.value,
-          triggered: rule.enabled && balance < rule.value,
-          recovered: balance > rule.value,
-        })),
-        {
-          key: "zero",
-          type: "zeroBalance" as const,
-          threshold: 0,
-          triggered: configured.zeroEnabled && balance <= 0,
-          recovered: balance > 0,
-        },
-      ]
       batch(() => {
         const previous = db
           .query(
-            "SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1 AND rule_key LIKE 'low:%'",
+            "SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1 AND (rule_key = 'zero' OR rule_key LIKE 'low:%')",
           )
           .all(accountId) as { rule_key: string }[]
         for (const row of previous) {
-          const threshold = Number(row.rule_key.slice(4))
+          const threshold = row.rule_key === "zero" ? 0 : Number(row.rule_key.slice(4))
           if (balance > threshold)
-            transition(accountId, row.rule_key, false, {
+            db.run("DELETE FROM alert_states WHERE account_id = ? AND rule_key = ?", [
+              accountId,
+              row.rule_key,
+            ])
+        }
+        for (const rule of configured.thresholds) {
+          if (rule.enabled && balance < rule.value)
+            transition(accountId, `low:${rule.value}`, true, {
               type: "lowBalance",
               value: balance,
-              threshold,
+              threshold: rule.value,
               occurredAt,
             })
         }
-        for (const candidate of candidates) {
-          if (candidate.triggered || candidate.recovered)
-            transition(accountId, candidate.key, candidate.triggered, {
-              type: candidate.type,
-              value: balance,
-              threshold: candidate.threshold,
-              occurredAt,
-            })
-        }
+        if (configured.zeroEnabled && balance <= 0)
+          transition(accountId, "zero", true, {
+            type: "zeroBalance",
+            value: balance,
+            threshold: 0,
+            occurredAt,
+          })
       })
     },
     events(accountId: string, at = now()): AlertEvent[] {

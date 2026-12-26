@@ -94,6 +94,8 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_PRO"
   | "SUBSCRIPTION_TIER_PRO_PLUS"
 
+export const COLLECTION_FAILURE_THRESHOLD = 3
+
 export type AlertKind =
   | "lowBalance"
   | "zeroBalance"

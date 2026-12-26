@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from "react"
 
 import { alertLabels, alertValue } from "../alert-labels"
 import { errorText, type ErrorCode } from "../errors"
-import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
+import {
+  COLLECTION_FAILURE_THRESHOLD,
+  type AlertEvent,
+  type AlertRules,
+  type DesktopRPC,
+} from "../rpc"
 
 type RPC = {
   request: Pick<
@@ -252,7 +257,9 @@ export function AlertsPage({
                 checked={rules.failureEnabled ?? false}
                 onChange={(event) => void save({ ...rules, failureEnabled: event.target.checked })}
               />{" "}
-              {zh ? "连续 3 次采集失败" : "3 consecutive collection failures"}
+              {zh
+                ? `连续 ${COLLECTION_FAILURE_THRESHOLD} 次采集失败`
+                : `${COLLECTION_FAILURE_THRESHOLD} consecutive collection failures`}
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-3">

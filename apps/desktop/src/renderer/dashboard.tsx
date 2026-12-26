@@ -302,7 +302,6 @@ export function Dashboard({
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
-  const [alertRefresh, setAlertRefresh] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const sidebarChanged = useRef(false)
@@ -466,7 +465,6 @@ export function Dashboard({
           else if (refreshInProgress.current) {
             refreshInProgress.current = false
             refreshCompletions.current++
-            setAlertRefresh((value) => value + 1)
             setHistoryRetry((value) => value + 1)
           }
         }
@@ -1617,7 +1615,7 @@ export function Dashboard({
                     <AlertsPage
                       rpc={rpc}
                       zh={zh}
-                      refreshKey={historyRetry + alertRefresh}
+                      refreshKey={historyRetry}
                       clearHistory={clearHistory}
                     />
                   )

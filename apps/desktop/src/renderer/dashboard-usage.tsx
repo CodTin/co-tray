@@ -49,15 +49,17 @@ export function UsagePage({
     () => historyQueryRange(dateRange, startDate, endDate),
     [dateRange, startDate, endDate],
   )
-  const [previousIntent, setPreviousIntent] = useState<DashboardNavigationIntent | null>(null)
-  if (navigationIntent !== previousIntent) {
-    setPreviousIntent(navigationIntent)
-    if (navigationIntent?.page === "Usage" && queryRange === null) setDateRange("7")
+  const chart = active && navigationIntent?.page === "Usage" ? navigationIntent.intent : null
+  const [previousChart, setPreviousChart] = useState<typeof chart>(null)
+  if (chart !== previousChart) {
+    setPreviousChart(chart)
+    if (chart) {
+      if (queryRange === null) setDateRange("7")
+      setLoaded(null)
+    }
   }
   const customRangeInvalid =
-    dateRange === "custom" &&
-    Boolean(startDate && endDate) &&
-    historyQueryRange("custom", startDate, endDate) === null
+    dateRange === "custom" && Boolean(startDate && endDate) && queryRange === null
   const customRangePending = dateRange === "custom" && (!startDate || !endDate)
   const rangeKey =
     queryRange === undefined
@@ -100,11 +102,10 @@ export function UsagePage({
           ? "ready"
           : "empty"
 
-  const pendingChart = useRef<string | null>(null)
+  const pendingChart = useRef<typeof chart>(null)
   useEffect(() => {
-    pendingChart.current =
-      active && navigationIntent?.page === "Usage" ? navigationIntent.intent : null
-  }, [active, navigationIntent])
+    pendingChart.current = chart
+  }, [chart])
 
   useEffect(() => {
     if (!pendingChart.current || state === "loading") return
@@ -113,7 +114,7 @@ export function UsagePage({
     if (!target) return
     target.scrollIntoView?.({ block: "start" })
     target.focus({ preventScroll: true })
-  }, [active, navigationIntent, state])
+  }, [chart, state])
 
   const controls = (
     <div

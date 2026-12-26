@@ -216,7 +216,7 @@ function MetricChart({
       id={`usage-${metric}-history`}
       data-dashboard-chart={metric}
       tabIndex={-1}
-      className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+      className="rounded-lg bg-[#ffffff80] p-4 focus:outline-2 focus:-outline-offset-2 focus:outline-[#0066cc] dark:bg-[#ffffff0d] dark:focus:outline-[#74b5ff]"
     >
       <figcaption className="font-semibold">{label}</figcaption>
       {points.length ? (

@@ -1574,6 +1574,14 @@ function usageNavigationRpc() {
   })
 }
 
+async function followUsageShortcut(metric: string) {
+  openPage("Overview")
+  fireEvent.click(document.querySelector(`button[data-dashboard-navigation="usage:${metric}"]`)!)
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("data-dashboard-chart")).toBe(metric),
+  )
+}
+
 test("Overview metric navigation lands on its matching Usage chart", async () => {
   const rpc = usageNavigationRpc()
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
@@ -1593,13 +1601,27 @@ test.each([
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
   fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-02" } })
   if (end) fireEvent.change(screen.getByLabelText("End date"), { target: { value: end } })
-  openPage("Overview")
-  fireEvent.click(document.querySelector(`[data-dashboard-navigation="usage:${metric}"]`)!)
+  await followUsageShortcut(metric)
   expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
-  await waitFor(() =>
-    expect(document.activeElement?.getAttribute("data-dashboard-chart")).toBe(metric),
-  )
 })
+
+test.each(["balance", "rate"])(
+  "Overview reaches %s when a previous Usage query was empty or failed",
+  async (metric) => {
+    const rpc = usageNavigationRpc()
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    await screen.findByText("1.00 CU")
+    const history = vi.mocked(rpc.request.history)
+    history.mockResolvedValueOnce({ balances: [], samples: [], sessions: [] })
+    openPage("Usage")
+    await screen.findByText("No history for this date range yet.")
+    await followUsageShortcut(metric)
+    history.mockRejectedValueOnce(new Error("offline"))
+    fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "30" } })
+    await screen.findByText("Unable to load history.")
+    await followUsageShortcut(metric)
+  },
+)
 
 test("Overview keeps a valid Usage filter and focuses the chart only once per visit", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
@@ -1618,11 +1640,7 @@ test("Overview keeps a valid Usage filter and focuses the chart only once per vi
   fireEvent.change(range, { target: { value: "30" } })
   await screen.findByRole("img", { name: "CU rate history" })
   for (const metric of ["rate", "balance", "balance"]) {
-    openPage("Overview")
-    fireEvent.click(document.querySelector(`[data-dashboard-navigation="usage:${metric}"]`)!)
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("data-dashboard-chart")).toBe(metric),
-    )
+    await followUsageShortcut(metric)
     expect(range.value).toBe("30")
     range.focus()
     act(() => {

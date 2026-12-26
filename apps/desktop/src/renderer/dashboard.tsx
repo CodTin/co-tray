@@ -954,7 +954,7 @@ export function Dashboard({
     } catch {
       setSigningIn(false)
       setSwitchingAccount(false)
-      setSignInError({ errorCode: "signInFailed" })
+      setSignInError({ errorCode: "cancelSignInFailed" })
     }
   }
 

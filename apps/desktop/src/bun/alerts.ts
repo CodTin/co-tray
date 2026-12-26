@@ -6,6 +6,11 @@ import type { AlertEvent, AlertRules, BalanceStatus } from "../rpc"
 
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
+const RATE_KEY_PREFIX = "rate:"
+function rateKey(limit: number) {
+  return `${RATE_KEY_PREFIX}${limit}`
+}
+
 export function clearAlertEvents(db: Database, accountId: string) {
   if (!accountId) throw new Error("Account is required")
   return db.run("DELETE FROM alert_events WHERE account_id = ?", [accountId]).changes
@@ -37,22 +42,20 @@ export function createAlerts(path: string, now = () => new Date()) {
   db.transaction(() => {
     const legacy = db
       .query<{ account_id: string; rate_limit: number | null }, []>(
-        `SELECT s.account_id, COALESCE(
-          (SELECT threshold FROM alert_events
-            WHERE account_id = s.account_id AND type = 'highRate' ORDER BY id DESC LIMIT 1),
-          CASE WHEN json_valid(r.rules) THEN json_extract(r.rules, '$.rateLimit') END
-        ) AS rate_limit
-        FROM alert_states s LEFT JOIN alert_rules r USING(account_id)
+        `SELECT s.account_id, (SELECT threshold FROM alert_events
+          WHERE account_id = s.account_id AND type = 'highRate' ORDER BY id DESC LIMIT 1) AS rate_limit
+        FROM alert_states s
         WHERE s.rule_key = 'rate' AND s.active = 1`,
       )
       .all()
     for (const { account_id, rate_limit } of legacy) {
-      if (rate_limit != null && Number.isFinite(rate_limit))
+      if (rate_limit != null && Number.isFinite(rate_limit) && rate_limit >= 0)
         db.run(
-          "UPDATE OR REPLACE alert_states SET rule_key = ? WHERE account_id = ? AND rule_key = 'rate'",
-          [`rate:${rate_limit}`, account_id],
+          "UPDATE OR IGNORE alert_states SET rule_key = ? WHERE account_id = ? AND rule_key = 'rate'",
+          [rateKey(rate_limit), account_id],
         )
     }
+    db.run("DELETE FROM alert_states WHERE rule_key = 'rate'")
   })()
   function prune(accountId: string, at = now()) {
     if (!accountId) throw new Error("Account is required")
@@ -160,7 +163,7 @@ export function createAlerts(path: string, now = () => new Date()) {
         .map((rule) => ({ type: "lowBalance", threshold: rule.value }))
       if (current.zeroEnabled && keys.has("zero"))
         result.push({ type: "zeroBalance", threshold: 0 })
-      if (current.rateEnabled && current.rateLimit != null && keys.has(`rate:${current.rateLimit}`))
+      if (current.rateEnabled && current.rateLimit != null && keys.has(rateKey(current.rateLimit)))
         result.push({ type: "highRate", threshold: current.rateLimit })
       if (current.authEnabled && keys.has("auth"))
         result.push({ type: "authorizationInvalid", threshold: null })
@@ -232,11 +235,11 @@ export function createAlerts(path: string, now = () => new Date()) {
       const configured = rules(accountId)
       const limit = configured.rateLimit
       db.run(
-        "DELETE FROM alert_states WHERE account_id = ? AND rule_key LIKE 'rate:%' AND CAST(substr(rule_key, 6) AS REAL) >= ?",
-        [accountId, rate],
+        "DELETE FROM alert_states WHERE account_id = ? AND rule_key LIKE ? AND CAST(substr(rule_key, ?) AS REAL) >= ?",
+        [accountId, `${RATE_KEY_PREFIX}%`, RATE_KEY_PREFIX.length + 1, rate],
       )
       if (limit != null && configured.rateEnabled && rate > limit)
-        transition(accountId, `rate:${limit}`, true, {
+        transition(accountId, rateKey(limit), true, {
           type: "highRate",
           value: rate,
           threshold: limit,

@@ -4,7 +4,17 @@ import { useEffect, useRef, useState } from "react"
 import { errorText, type ErrorCode } from "../errors"
 import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
 
-type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+type RPC = {
+  request: Pick<
+    ReturnType<typeof Electroview.defineRPC<DesktopRPC>>["request"],
+    | "alertEvents"
+    | "alertRules"
+    | "markAlertHistoryRead"
+    | "clearHistory"
+    | "setAlertRules"
+    | "refreshPanel"
+  >
+}
 
 export function AlertsPage({
   rpc,
@@ -15,15 +25,16 @@ export function AlertsPage({
   zh: boolean
   refreshKey?: number
 }) {
-  const [rules, setRules] = useState<AlertRules | null>(null)
-  const [error, setError] = useState(false)
+  const [settings, setSettings] = useState<{ accountId: string; rules: AlertRules }>()
+  const rules = settings?.rules
+  const [error, setError] = useState<ErrorCode>()
   const [pending, setPending] = useState(false)
   const [threshold, setThreshold] = useState("")
   const [rateLimit, setRateLimit] = useState("")
   const [history, setHistory] = useState<{ accountId: string; events: AlertEvent[] }>()
   const eventAccount = history?.accountId
   const events = history?.events
-  const [historyError, setHistoryError] = useState(false)
+  const [historyError, setHistoryError] = useState<ErrorCode>()
   const [historyPending, setHistoryPending] = useState(false)
   const [confirmClear, setConfirmClear] = useState<string>()
   const [clearError, setClearError] = useState<ErrorCode>()
@@ -45,11 +56,11 @@ export function AlertsPage({
         if (result.events) {
           setConfirmClear((id) => (id === result.accountId ? id : undefined))
           setHistory(result)
-          setHistoryError(false)
-        } else setHistoryError(true)
+          setHistoryError(undefined)
+        } else setHistoryError("alertHistoryFailed")
       })
       .catch(() => {
-        if (active && version === historyVersion.current) setHistoryError(true)
+        if (active && version === historyVersion.current) setHistoryError("alertHistoryFailed")
       })
     return () => {
       active = false
@@ -59,16 +70,19 @@ export function AlertsPage({
     if (!eventAccount || (action === "clear" && confirmClear !== eventAccount)) return
     historyVersion.current++
     setHistoryPending(true)
-    setHistoryError(false)
+    setHistoryError(undefined)
     setClearError(undefined)
     try {
       const result =
         action === "read"
-          ? await rpc.request.markAlertHistoryRead()
+          ? await rpc.request.markAlertHistoryRead({ accountId: eventAccount })
           : await rpc.request.clearHistory({ accountId: eventAccount, scope: "alerts" })
       if ("errorCode" in result && result.errorCode) {
         if (action === "clear") setClearError(result.errorCode)
-        else setHistoryError(true)
+        else
+          setHistoryError(
+            result.errorCode === "alertsCancelled" ? result.errorCode : "alertHistoryFailed",
+          )
         return
       }
       historyVersion.current++
@@ -81,7 +95,7 @@ export function AlertsPage({
       setConfirmClear(undefined)
     } catch {
       if (action === "clear") setClearError("historyCleanupFailed")
-      else setHistoryError(true)
+      else setHistoryError("alertHistoryFailed")
     } finally {
       setHistoryPending(false)
     }
@@ -93,28 +107,32 @@ export function AlertsPage({
       .then((result) => {
         if (!active) return
         if (result.rules) {
-          setRules(result.rules)
+          setSettings(result)
           setRateLimit(result.rules.rateLimit == null ? "" : String(result.rules.rateLimit))
-        } else setError(true)
+        } else setError(result.errorCode)
       })
       .catch(() => {
-        if (active) setError(true)
+        if (active) setError("alertsFailed")
       })
     return () => {
       active = false
     }
   }, [rpc])
   async function save(next: AlertRules) {
+    if (!settings) return
+    const accountId = settings.accountId
     setPending(true)
-    setError(false)
+    setError(undefined)
     try {
-      const result = await rpc.request.setAlertRules(next)
+      const result = await rpc.request.setAlertRules({ accountId, rules: next })
       if (result.rules) {
-        setRules(result.rules)
+        setSettings((current) =>
+          current?.accountId === accountId ? { accountId, rules: result.rules } : current,
+        )
         void rpc.request.refreshPanel({ manual: false }).catch(() => {})
-      } else setError(true)
+      } else setError(result.errorCode)
     } catch {
-      setError(true)
+      setError("alertsFailed")
     } finally {
       setPending(false)
     }
@@ -122,11 +140,7 @@ export function AlertsPage({
   return (
     <section aria-label={zh ? "提醒规则" : "Alert rules"}>
       <h2>{zh ? "规则" : "Rules"}</h2>
-      {error && (
-        <p role="alert">
-          {zh ? "无法加载或保存提醒规则。" : "Unable to load or save alert rules."}
-        </p>
-      )}
+      {error && <p role="alert">{errorText(error, zh)}</p>}
       {!rules ? (
         <p>{zh ? "加载中…" : "Loading…"}</p>
       ) : (
@@ -256,11 +270,7 @@ export function AlertsPage({
         </fieldset>
       )}
       <h2>{zh ? "历史" : "History"}</h2>
-      {historyError && (
-        <p role="alert">
-          {zh ? "无法加载或更新提醒历史。" : "Unable to load or update alert history."}
-        </p>
-      )}
+      {historyError && <p role="alert">{errorText(historyError, zh)}</p>}
       {!events ? (
         <p>{zh ? "加载中…" : "Loading…"}</p>
       ) : (

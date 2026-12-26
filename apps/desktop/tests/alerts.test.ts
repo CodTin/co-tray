@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,13 +31,19 @@ test("an in-flight failed refresh cannot count against a switched account", asyn
     join(dir, "history.sqlite"),
   )
   try {
-    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
     const old = desktop.refresh()
     await ready
     desktop.invalidate()
     account = "b"
     block = false
-    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
     release({ error: "offline" })
     await old
     await desktop.refresh()
@@ -65,12 +72,16 @@ test("partial failures count once per refresh, recovery resets them, and account
     {
       identity: async () => ({ id: account, email: `${account}@example.com` }),
       balance: async () => (metricsFail ? { error: "offline" } : { balance: 100, rate: 1 }),
-      sessions: async () => (sessionsFail ? { error: "offline" } : { sessions: [] }),
+      sessions: async () =>
+        sessionsFail ? { error: "offline" } : { sessions: [], complete: true },
     },
     join(dir, "history.sqlite"),
   )
   try {
-    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
     await Promise.all([desktop.refresh(), desktop.refresh()])
     metricsFail = true
     await desktop.refresh()
@@ -88,7 +99,10 @@ test("partial failures count once per refresh, recovery resets them, and account
     expect((await desktop.alertEvents()).events).toHaveLength(1)
     account = "b"
     desktop.invalidate()
-    await desktop.setAlertRules({ ...(await desktop.alertRules()), failureEnabled: true })
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
     await desktop.refresh()
     expect((await desktop.alertEvents()).events).toEqual([])
     account = "a"
@@ -106,6 +120,62 @@ test("partial failures count once per refresh, recovery resets them, and account
 import { createAlerts } from "../src/bun/alerts"
 import { CodedError } from "../src/errors"
 
+test.each(["before", "during"])("alert writes reject a switch %s verification", async (when) => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-write-"))
+  let account = "a"
+  let offline = false
+  const current = () => ({ id: account, email: `${account}@example.com` })
+  const data = {
+    identity: async () => {
+      if (offline) throw new CodedError("oauthNetwork", "Offline")
+      return current()
+    },
+    trustedIdentity: async () => current(),
+    subscription: async () => null,
+    balance: async () => ({ balance: 0 }),
+    sessions: async () => ({ sessions: [], complete: true }),
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"))
+  const rpc = accountRequests(data, desktop)
+  function switchTo(id: string) {
+    account = id
+    desktop.invalidate()
+  }
+  try {
+    switchTo("b")
+    await desktop.refresh()
+    switchTo("a")
+    await desktop.refresh()
+    const settings = await rpc.alertRules()
+    const history = await rpc.alertEvents()
+    if (!settings.rules || !history.events) throw new Error("Missing alerts")
+    const rules = { ...settings.rules, zeroEnabled: false }
+    if (when === "before") switchTo("b")
+    const mark = rpc.markAlertHistoryRead({ accountId: history.accountId })
+    const save = rpc.setAlertRules({ accountId: settings.accountId, rules })
+    if (when === "during") switchTo("b")
+    expect(history.accountId).toBe("a")
+    expect(settings.accountId).toBe("a")
+    expect(await mark).toEqual({ errorCode: "alertsCancelled" })
+    expect(await save).toEqual({ errorCode: "alertsCancelled" })
+    await desktop.refresh()
+    for (const id of ["b", "a"]) {
+      switchTo(id)
+      expect(await rpc.alertRules()).toEqual({ accountId: id, rules: settings.rules })
+      expect((await rpc.alertEvents()).events?.filter((event) => !event.read)).toHaveLength(3)
+    }
+    offline = true
+    expect(await rpc.markAlertHistoryRead({ accountId: "a" })).toEqual({})
+    expect(await rpc.setAlertRules({ accountId: "a", rules })).toEqual({ rules })
+    expect((await rpc.alertEvents()).events?.every((event) => event.read)).toBe(true)
+    expect((await rpc.alertRules()).rules?.zeroEnabled).toBe(false)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("rule RPC validates rate limits and scopes settings to the signed-in account", async () => {
   const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
   const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-rpc-"))
@@ -114,7 +184,7 @@ test("rule RPC validates rate limits and scopes settings to the signed-in accoun
     {
       identity: async () => ({ id: account, email: "a@example.com" }),
       balance: async () => ({}),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )
@@ -126,12 +196,23 @@ test("rule RPC validates rate limits and scopes settings to the signed-in accoun
     desktop,
   )
   try {
-    const initial = (await rpc.alertRules()).rules!
-    expect(await rpc.setAlertRules({ ...initial, rateEnabled: true, rateLimit: -1 })).toEqual({
+    const initial = (await rpc.alertRules()).rules
+    if (!initial) throw new Error("Missing rules")
+    expect(
+      await rpc.setAlertRules({
+        accountId: account,
+        rules: { ...initial, rateEnabled: true, rateLimit: -1 },
+      }),
+    ).toEqual({
       errorCode: "alertsFailed",
     })
     expect(
-      (await rpc.setAlertRules({ ...initial, rateEnabled: true, rateLimit: 3 })).rules?.rateLimit,
+      (
+        await rpc.setAlertRules({
+          accountId: account,
+          rules: { ...initial, rateEnabled: true, rateLimit: 3 },
+        })
+      ).rules?.rateLimit,
     ).toBe(3)
     account = "b"
     desktop.invalidate()
@@ -155,13 +236,13 @@ test("refresh distinguishes network failure from confirmed authorization loss an
       },
       trustedIdentity: async () => ({ id: "a", email: "a@example.com" }),
       balance: async () => ({ balance: 100, rate: 6 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )
   try {
-    await desktop.setAlertRules({
-      ...(await desktop.alertRules()),
+    await desktop.setAlertRules("a", {
+      ...(await desktop.alertRules()).rules,
       failureEnabled: true,
       rateEnabled: true,
       rateLimit: 5,
@@ -297,12 +378,15 @@ test("refresh records only fresh balance values for the verified account", async
     {
       identity: async () => ({ id: account, email: `${account}@example.com` }),
       balance: async () => (value === undefined ? { error: "offline" } : { balance: value }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )
   try {
-    await desktop.setAlertRules({ thresholds: [{ value: 50, enabled: true }], zeroEnabled: true })
+    await desktop.setAlertRules(account, {
+      thresholds: [{ value: 50, enabled: true }],
+      zeroEnabled: true,
+    })
     await desktop.refresh()
     value = undefined
     await desktop.refresh()
@@ -390,7 +474,7 @@ test("history expires at 30 days and persists scoped read state", () => {
     for (const [key, occurredAt] of [
       ["old", "2026-01-01T00:00:00.000Z"],
       ["edge", "2026-01-01T00:00:00.001Z"],
-    ])
+    ] as const)
       alerts.transition("a", key, true, { type: key, value: 3, threshold: null, occurredAt })
     alerts.markAllRead("a")
     alerts.close()
@@ -440,7 +524,7 @@ test("offline alert cleanup requires the account bound to the current credential
     trustedIdentity: async () => account,
     subscription: async () => null,
     balance: async () => ({ balance: 0 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: async () => ({ sessions: [], complete: true }),
   }
   const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"))
   const rpc = accountRequests(data, desktop)
@@ -448,6 +532,7 @@ test("offline alert cleanup requires the account bound to the current credential
     await desktop.refresh()
     offline = true
     const history = await rpc.alertEvents()
+    if (!history.events) throw new Error("Missing events")
     expect(history.accountId).toBe("a")
     expect(history.events).toHaveLength(3)
     for (const request of [
@@ -485,7 +570,7 @@ test("an in-flight clear is cancelled when the account changes", async () => {
             })
           : Promise.resolve({ id: account, email: `${account}@example.com` }),
       balance: async () => ({ balance: 0 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )
@@ -496,7 +581,7 @@ test("an in-flight clear is cancelled when the account changes", async () => {
     desktop.invalidate()
     account = "b"
     resolveIdentity?.({ id: "a", email: "a@example.com" })
-    await expect(clear).rejects.toThrow("History cleanup was cancelled")
+    await rejects(clear, /Account operation cancelled/)
     block = false
     account = "a"
     expect((await desktop.alertEvents()).events).toHaveLength(3)
@@ -541,15 +626,16 @@ test("rule update is cancelled if account changes after identity verification", 
           return identity
         }),
       balance: async () => ({ balance: 100 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )
   try {
     const initial = await desktop.alertRules()
     cancel = true
-    await expect(desktop.setAlertRules({ ...initial, zeroEnabled: false })).rejects.toThrow(
-      "Alert request cancelled",
+    await rejects(
+      desktop.setAlertRules(initial.accountId, { ...initial.rules, zeroEnabled: false }),
+      /Account operation cancelled/,
     )
     cancel = false
     expect(await desktop.alertRules()).toEqual(initial)
@@ -609,7 +695,7 @@ test("desktop event subscriptions stop delivering after an account switch", asyn
     {
       identity: async () => ({ id: account, email: `${account}@example.com` }),
       balance: async () => ({ balance }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: async () => ({ sessions: [], complete: true }),
     },
     join(dir, "history.sqlite"),
   )

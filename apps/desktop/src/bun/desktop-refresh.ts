@@ -10,10 +10,10 @@ import {
   type RuntimeSpecsResult,
   type Session,
 } from "../rpc"
+import { AccountOperationCancelled } from "./account-errors"
 import { createAlerts, type AlertEvent } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
-import { HistoryCleanupCancelled } from "./history-errors"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { createRefresh } from "./refresh"
 
@@ -108,21 +108,22 @@ export function createDesktopRefresh(
       return account
     }
   }
-  async function withHistoryAccount<T>(
+  async function withVerifiedAccount<T>(
     accountId: string,
     action: () => T,
-    scope?: HistoryCleanupScope,
+    identity: () => Promise<{ id: string }> = () => data.identity(),
   ) {
-    if (paused || closed || !accountId) throw new HistoryCleanupCancelled()
+    if (paused || closed || typeof accountId !== "string" || !accountId)
+      throw new AccountOperationCancelled()
     const current = generation
-    let account: { id: string; email: string }
+    let account: { id: string }
     try {
-      account = scope === "alerts" ? await localIdentity() : await data.identity()
+      account = await identity()
     } catch {
-      throw new HistoryCleanupCancelled()
+      throw new AccountOperationCancelled()
     }
     if (closed || paused || current !== generation || account.id !== accountId)
-      throw new HistoryCleanupCancelled()
+      throw new AccountOperationCancelled()
     return action()
   }
   function collectionCancelled(current: number, collection: number) {
@@ -375,10 +376,10 @@ export function createDesktopRefresh(
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
     historyRetention(accountId: string) {
-      return withHistoryAccount(accountId, () => history.retentionDays(accountId))
+      return withVerifiedAccount(accountId, () => history.retentionDays(accountId))
     },
     setHistoryRetention(accountId: string, days: HistoryRetentionDays) {
-      return withHistoryAccount(accountId, () => history.setRetentionDays(accountId, days))
+      return withVerifiedAccount(accountId, () => history.setRetentionDays(accountId, days))
     },
     get refreshInterval() {
       return scheduler.refreshInterval
@@ -396,7 +397,7 @@ export function createDesktopRefresh(
       return history.databaseSize()
     },
     clearHistory(accountId: string, scope: HistoryCleanupScope) {
-      return withHistoryAccount(
+      return withVerifiedAccount(
         accountId,
         () => {
           if ((scope === "alerts" || scope === "all") && !alerts)
@@ -423,7 +424,7 @@ export function createDesktopRefresh(
           }
           return removed
         },
-        scope,
+        scope === "alerts" ? localIdentity : undefined,
       )
     },
     async alertAccount() {
@@ -439,7 +440,7 @@ export function createDesktopRefresh(
       const id = await this.alertAccount()
       if (current !== generation || closed) throw new Error("Alert request cancelled")
       if (!alerts) throw new Error("Alert storage unavailable")
-      return alerts.rules(id)
+      return { accountId: id, rules: alerts.rules(id) }
     },
     async subscribeAlerts(listener: (event: AlertEvent) => void) {
       const current = generation
@@ -454,13 +455,16 @@ export function createDesktopRefresh(
         alertSubscriptions.delete(unsubscribe)
       }
     },
-    async setAlertRules(rules: AlertRules) {
-      const current = generation
-      const id = await this.alertAccount()
-      if (current !== generation || closed) throw new Error("Alert request cancelled")
-      if (!alerts) throw new Error("Alert storage unavailable")
-      alerts.setRules(id, rules)
-      return rules
+    setAlertRules(accountId: string, rules: AlertRules) {
+      return withVerifiedAccount(
+        accountId,
+        () => {
+          if (!alerts) throw new Error("Alert storage unavailable")
+          alerts.setRules(accountId, rules)
+          return rules
+        },
+        localIdentity,
+      )
     },
     async alertEvents() {
       const current = generation
@@ -468,11 +472,15 @@ export function createDesktopRefresh(
       if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
       return { accountId: id, events: alerts.events(id) }
     },
-    async markAlertHistoryRead() {
-      const current = generation
-      const id = await this.alertAccount()
-      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
-      alerts.markAllRead(id)
+    markAlertHistoryRead(accountId: string) {
+      return withVerifiedAccount(
+        accountId,
+        () => {
+          if (!alerts) throw new Error("Alert storage unavailable")
+          alerts.markAllRead(accountId)
+        },
+        localIdentity,
+      )
     },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")

@@ -1,9 +1,20 @@
 import type { HistoryRetentionDays } from "../device-settings"
-import type { AlertRules, HistoryCleanupScope, HistoryResponse, RuntimeSpecsResult } from "../rpc"
+import type { DesktopRPC, HistoryCleanupScope, HistoryResponse, RuntimeSpecsResult } from "../rpc"
+import { AccountOperationCancelled } from "./account-errors"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { HistoryRange } from "./history"
-import { HistoryCleanupCancelled } from "./history-errors"
 import type { createOAuthService } from "./oauth-service"
+
+type Requests = DesktopRPC["bun"]["requests"]
+
+function alertWriteError(error: unknown) {
+  return {
+    errorCode:
+      error instanceof AccountOperationCancelled
+        ? ("alertsCancelled" as const)
+        : ("alertsFailed" as const),
+  }
+}
 
 export function accountRequests(
   oauth: Pick<ReturnType<typeof createOAuthService>, "identity" | "subscription">,
@@ -26,7 +37,7 @@ export function accountRequests(
   return {
     oauthIdentity: async () => oauth.identity().catch(() => null),
     oauthSubscription: async () => oauth.subscription().catch(() => null),
-    alertEvents: async () => {
+    alertEvents: async (): Promise<Requests["alertEvents"]["response"]> => {
       try {
         if (!refresh.alertEvents) throw new Error()
         return await refresh.alertEvents()
@@ -34,29 +45,31 @@ export function accountRequests(
         return { errorCode: "alertsFailed" as const }
       }
     },
-    markAlertHistoryRead: async () => {
+    markAlertHistoryRead: async (request: { accountId: string }) => {
       try {
         if (!refresh.markAlertHistoryRead) throw new Error()
-        await refresh.markAlertHistoryRead()
+        await refresh.markAlertHistoryRead(request?.accountId)
         return {}
-      } catch {
-        return { errorCode: "alertsFailed" as const }
+      } catch (error) {
+        return alertWriteError(error)
       }
     },
-    alertRules: async () => {
+    alertRules: async (): Promise<Requests["alertRules"]["response"]> => {
       try {
         if (!refresh.alertRules) throw new Error()
-        return { rules: await refresh.alertRules() }
+        return await refresh.alertRules()
       } catch {
         return { errorCode: "alertsFailed" as const }
       }
     },
-    setAlertRules: async (rules: AlertRules) => {
+    setAlertRules: async (
+      request: Requests["setAlertRules"]["params"],
+    ): Promise<Requests["setAlertRules"]["response"]> => {
       try {
         if (!refresh.setAlertRules) throw new Error()
-        return { rules: await refresh.setAlertRules(rules) }
-      } catch {
-        return { errorCode: "alertsFailed" as const }
+        return { rules: await refresh.setAlertRules(request?.accountId, request?.rules) }
+      } catch (error) {
+        return alertWriteError(error)
       }
     },
     history: async (range?: HistoryRange): Promise<HistoryResponse> => {
@@ -95,7 +108,7 @@ export function accountRequests(
       } catch (error) {
         return {
           errorCode:
-            error instanceof HistoryCleanupCancelled
+            error instanceof AccountOperationCancelled
               ? ("historyCleanupCancelled" as const)
               : ("settingsSaveFailed" as const),
         }
@@ -115,7 +128,7 @@ export function accountRequests(
         return {
           ok: false as const,
           errorCode:
-            error instanceof HistoryCleanupCancelled
+            error instanceof AccountOperationCancelled
               ? ("historyCleanupCancelled" as const)
               : ("historyCleanupFailed" as const),
         }

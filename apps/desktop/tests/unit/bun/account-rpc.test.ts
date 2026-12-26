@@ -116,7 +116,9 @@ test("alert rule failures return a stable RPC error code", async () => {
     },
   )
   expect(await requests.alertRules()).toEqual({ errorCode: "alertsFailed" })
-  expect(await requests.setAlertRules({ thresholds: [], zeroEnabled: true })).toEqual({
+  expect(
+    await requests.setAlertRules({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+  ).toEqual({
     errorCode: "alertsFailed",
   })
 })
@@ -135,7 +137,9 @@ test("alert history operations return stable error codes on failure", async () =
     },
   )
   expect(await requests.alertEvents()).toEqual({ errorCode: "alertsFailed" })
-  expect(await requests.markAlertHistoryRead()).toEqual({ errorCode: "alertsFailed" })
+  expect(await requests.markAlertHistoryRead({ accountId: "a" })).toEqual({
+    errorCode: "alertsFailed",
+  })
   expect(await requests.clearHistory({ accountId: "a", scope: "alerts" })).toEqual({
     ok: false,
     errorCode: "historyCleanupFailed",

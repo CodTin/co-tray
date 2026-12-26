@@ -196,9 +196,15 @@ export type DesktopRPC = {
           | { accountId: string; events: AlertEvent[] }
           | { errorCode: ErrorCode; events?: never }
       }
-      markAlertHistoryRead: { params: undefined; response: { errorCode?: ErrorCode } }
-      alertRules: { params: undefined; response: { rules?: AlertRules; errorCode?: ErrorCode } }
-      setAlertRules: { params: AlertRules; response: { rules?: AlertRules; errorCode?: ErrorCode } }
+      markAlertHistoryRead: { params: { accountId: string }; response: { errorCode?: ErrorCode } }
+      alertRules: {
+        params: undefined
+        response: { accountId: string; rules: AlertRules } | { errorCode: ErrorCode; rules?: never }
+      }
+      setAlertRules: {
+        params: { accountId: string; rules: AlertRules }
+        response: { rules: AlertRules } | { errorCode: ErrorCode; rules?: never }
+      }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }

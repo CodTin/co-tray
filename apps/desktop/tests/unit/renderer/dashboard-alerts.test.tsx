@@ -3,6 +3,23 @@ import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { AlertsPage } from "../../../src/renderer/dashboard-alerts"
 
+type RPC = Parameters<typeof AlertsPage>[0]["rpc"]
+type Requests = RPC["request"]
+
+function alertsRpc(overrides: Partial<Requests>): RPC {
+  return {
+    request: {
+      alertRules: async () => ({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({ accountId: "a", events: [] }),
+      refreshPanel: async () => ({ balance: {}, sessions: { sessions: [], complete: true } }),
+      setAlertRules: async ({ rules }) => ({ rules }),
+      markAlertHistoryRead: async () => ({}),
+      clearHistory: async () => ({ ok: true, removed: 0 }),
+      ...overrides,
+    },
+  }
+}
+
 afterEach(cleanup)
 
 test("rules can add a threshold and independently disable exhaustion", async () => {
@@ -13,15 +30,11 @@ test("rules can add a threshold and independently disable exhaustion", async () 
     ],
     zeroEnabled: true,
   }
-  const save = vi.fn(async (rules) => ({ rules }))
-  const rpc = {
-    request: {
-      alertRules: async () => ({ rules: initial }),
-      alertEvents: async () => ({ accountId: "a", events: [] }),
-      setAlertRules: save,
-      refreshPanel: async () => ({}),
-    },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  const save = vi.fn<Requests["setAlertRules"]>(async ({ rules }) => ({ rules }))
+  const rpc = alertsRpc({
+    alertRules: async () => ({ accountId: "a", rules: initial }),
+    setAlertRules: save,
+  })
   render(<AlertsPage rpc={rpc} zh={false} />)
   await screen.findByLabelText("New threshold (CU)")
   fireEvent.change(screen.getByLabelText("New threshold (CU)"), { target: { value: "50" } })
@@ -30,36 +43,36 @@ test("rules can add a threshold and independently disable exhaustion", async () 
   fireEvent.click(screen.getByLabelText("Balance exhausted (0 CU)"))
   await waitFor(() =>
     expect(save).toHaveBeenLastCalledWith({
-      thresholds: [...initial.thresholds, { value: 50, enabled: true }],
-      zeroEnabled: false,
+      accountId: "a",
+      rules: {
+        thresholds: [...initial.thresholds, { value: 50, enabled: true }],
+        zeroEnabled: false,
+      },
     }),
   )
 })
 
-function alertHistoryRpc(clearHistory: () => Promise<unknown>, currentAccount = () => "a") {
-  return {
-    request: {
-      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
-      alertEvents: async () => ({
-        accountId: currentAccount(),
-        events: [
-          {
-            id: 1,
-            type: "lowBalance",
-            value: currentAccount() === "a" ? 4 : 3,
-            threshold: 5,
-            occurredAt: "2026-01-01T00:00:00.000Z",
-            read: false,
-          },
-        ],
-      }),
-      clearHistory,
-    },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+function alertHistoryRpc(clearHistory: Requests["clearHistory"], currentAccount = () => "a") {
+  return alertsRpc({
+    alertEvents: async () => ({
+      accountId: currentAccount(),
+      events: [
+        {
+          id: 1,
+          type: "lowBalance",
+          value: currentAccount() === "a" ? 4 : 3,
+          threshold: 5,
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          read: false,
+        },
+      ],
+    }),
+    clearHistory,
+  })
 }
 
 test("history clear requires confirmation and cancel preserves events", async () => {
-  const clear = vi.fn(async () => ({ ok: true, removed: 1 }))
+  const clear = vi.fn<Requests["clearHistory"]>(async () => ({ ok: true, removed: 1 }))
   const rpc = alertHistoryRpc(clear)
   render(<AlertsPage rpc={rpc} zh={false} />)
   await screen.findByText("4 CU")
@@ -71,7 +84,7 @@ test("history clear requires confirmation and cancel preserves events", async ()
 
 test("a change of alert account dismisses the old confirmation permanently", async () => {
   let accountId = "a"
-  const clear = vi.fn()
+  const clear = vi.fn<Requests["clearHistory"]>()
   const rpc = alertHistoryRpc(clear, () => accountId)
   const view = render(<AlertsPage rpc={rpc} zh={false} />)
   fireEvent.click(await screen.findByRole("button", { name: "Clear history" }))
@@ -89,7 +102,7 @@ test("a change of alert account dismisses the old confirmation permanently", asy
 
 test("a failed clear keeps the alert and offers a retry inside the confirmation", async () => {
   const clear = vi
-    .fn()
+    .fn<Requests["clearHistory"]>()
     .mockResolvedValueOnce({ ok: false, errorCode: "historyCleanupFailed" })
     .mockResolvedValueOnce({ ok: true, removed: 1 })
   const rpc = alertHistoryRpc(clear)
@@ -107,32 +120,29 @@ test("a failed clear keeps the alert and offers a retry inside the confirmation"
 
 test("mark all read and confirmed clear update history", async () => {
   const mark = vi.fn(async () => ({}))
-  const clear = vi.fn(async () => ({ ok: true, removed: 1 }))
-  const rpc = {
-    request: {
-      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
-      alertEvents: async () => ({
-        accountId: "a",
-        events: [
-          {
-            id: 1,
-            type: "zeroBalance",
-            value: 0,
-            threshold: 0,
-            occurredAt: "2026-01-01T00:00:00.000Z",
-            read: false,
-          },
-        ],
-      }),
-      markAlertHistoryRead: mark,
-      clearHistory: clear,
-    },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  const clear = vi.fn<Requests["clearHistory"]>(async () => ({ ok: true, removed: 1 }))
+  const rpc = alertsRpc({
+    alertEvents: async () => ({
+      accountId: "a",
+      events: [
+        {
+          id: 1,
+          type: "zeroBalance",
+          value: 0,
+          threshold: 0,
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          read: false,
+        },
+      ],
+    }),
+    markAlertHistoryRead: mark,
+    clearHistory: clear,
+  })
   render(<AlertsPage rpc={rpc} zh={false} />)
   await screen.findByText("Unread")
   fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
   await screen.findByText("Read")
-  expect(mark).toHaveBeenCalledTimes(1)
+  expect(mark).toHaveBeenCalledWith({ accountId: "a" })
   fireEvent.click(screen.getByRole("button", { name: "Clear history" }))
   fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }))
   await screen.findByText("No alerts yet.")
@@ -140,30 +150,14 @@ test("mark all read and confirmed clear update history", async () => {
 })
 
 test("late history from the previous account is discarded", async () => {
-  let resolveOld!: (result: {
-    accountId: string
-    events: {
-      id: number
-      type: string
-      value: number
-      threshold: number
-      occurredAt: string
-      read: boolean
-    }[]
-  }) => void
-  const rules = async () => ({ rules: { thresholds: [], zeroEnabled: true } })
-  const oldRpc = {
-    request: {
-      alertRules: rules,
-      alertEvents: () =>
-        new Promise((resolve) => {
-          resolveOld = resolve
-        }),
-    },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
-  const newRpc = {
-    request: { alertRules: rules, alertEvents: async () => ({ accountId: "b", events: [] }) },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  let resolveOld!: (result: Awaited<ReturnType<Requests["alertEvents"]>>) => void
+  const oldRpc = alertsRpc({
+    alertEvents: () =>
+      new Promise((resolve) => {
+        resolveOld = resolve
+      }),
+  })
+  const newRpc = alertsRpc({ alertEvents: async () => ({ accountId: "b", events: [] }) })
   const view = render(<AlertsPage key="a" rpc={oldRpc} zh={false} />)
   view.rerender(<AlertsPage key="b" rpc={newRpc} zh={false} />)
   await screen.findByText("No alerts yet.")
@@ -187,23 +181,35 @@ test.each([
   [false, ["High rate", "Authorization invalid", "Collection failure"]],
   [true, ["高费率", "授权失效", "采集失败"]],
 ])("history localizes all alert types (zh=%s)", async (zh, labels) => {
-  const rpc = {
-    request: {
-      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
-      alertEvents: async () => ({
-        accountId: "a",
-        events: ["highRate", "authorizationInvalid", "collectionFailure"].map((type, id) => ({
-          id,
-          type,
-          value: null,
-          threshold: null,
-          occurredAt: "2026-01-01T00:00:00.000Z",
-          read: false,
-        })),
-      }),
-    },
-  } as unknown as Parameters<typeof AlertsPage>[0]["rpc"]
+  const rpc = alertsRpc({
+    alertEvents: async () => ({
+      accountId: "a",
+      events: ["highRate", "authorizationInvalid", "collectionFailure"].map((type, id) => ({
+        id,
+        type,
+        value: null,
+        threshold: null,
+        occurredAt: "2026-01-01T00:00:00.000Z",
+        read: false,
+      })),
+    }),
+  })
   render(<AlertsPage rpc={rpc} zh={zh} />)
   const history = await screen.findByRole("table")
   for (const label of labels) expect(within(history).getByText(label)).toBeTruthy()
+})
+
+test("rejected writes keep displayed rules and unread events with a localized retry message", async () => {
+  const rpc = alertHistoryRpc(vi.fn<Requests["clearHistory"]>())
+  rpc.request.markAlertHistoryRead = async () => ({ errorCode: "alertsCancelled" })
+  rpc.request.setAlertRules = async () => ({ errorCode: "alertsCancelled" })
+  render(<AlertsPage rpc={rpc} zh />)
+  const message = "无法核实当前账号，请重新打开提醒页面后重试。"
+  fireEvent.click(await screen.findByRole("button", { name: "全部标记已读" }))
+  expect((await screen.findByRole("alert")).textContent).toBe(message)
+  expect(screen.getByText("未读")).toBeTruthy()
+  const checkbox = screen.getByRole<HTMLInputElement>("checkbox", { name: "余额耗尽 (0 CU)" })
+  fireEvent.click(checkbox)
+  await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(2))
+  expect(checkbox.checked).toBe(true)
 })

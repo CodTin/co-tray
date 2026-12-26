@@ -26,8 +26,8 @@ type Options = {
   oauth: ReturnType<typeof createOAuthService>
   refresh: Pick<
     ReturnType<typeof createDesktopRefresh>,
-    "invalidate" | "refresh" | "pause" | "resume"
-  > & { pauseAndSettle?: () => Promise<void> }
+    "invalidate" | "refresh" | "pause" | "pauseAndSettle" | "resume"
+  >
   loadRefreshToken: () => Promise<string | undefined>
   saveClientSecret: (value: string) => Promise<void>
   deleteClientSecret: () => Promise<void>
@@ -149,8 +149,17 @@ export function createDesktopAuth(options: Options) {
         if (!/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/.test(value))
           throw new Error("Invalid OAuth client ID")
         const current = ++authGeneration
+        const attempt = ++switchGeneration
+        const settling = refresh.pauseAndSettle()
+        let resume = Boolean(settling)
         try {
+          if (settling) {
+            onAccountSwitch?.()
+            await settling
+            if (current !== authGeneration) return authError("signInCancelled")
+          }
           if (pending()) {
+            resume = false
             credentialTransition = (async () => {
               await oauth.signOut()
               await deleteClientSecret()
@@ -167,6 +176,7 @@ export function createDesktopAuth(options: Options) {
             if (current !== authGeneration) return authError("signInCancelled")
           }
           if (value !== clientId) {
+            resume = false
             credentialTransition = (async () => {
               markPending()
               await oauth.changeClientId(value)
@@ -185,6 +195,7 @@ export function createDesktopAuth(options: Options) {
             if (current !== authGeneration) return authError("signInCancelled")
           }
           if (clientSecret && clientSecret !== bundledSecret) {
+            resume = false
             credentialTransition = (async () => {
               markPending()
               await oauth.signOut()
@@ -204,8 +215,7 @@ export function createDesktopAuth(options: Options) {
           if (current !== authGeneration) return authError("signInCancelled")
           refresh.invalidate()
           onAccountChanged?.()
-          refresh.resume()
-          void refresh.refresh()
+          resume = true
           return {}
         } catch (error) {
           if (pending()) return authError("credentialsUpdate")
@@ -213,37 +223,21 @@ export function createDesktopAuth(options: Options) {
           const code = credentialErrorCode(error)
           if (code) return authError(code)
           return authError("signInFailed")
+        } finally {
+          if (resume && attempt === switchGeneration) {
+            refresh.resume()
+            void refresh.refresh()
+          }
         }
       } finally {
         signingIn = false
         finishLogin()
       }
     },
-    switchAccount: async () => {
-      if (signingIn) return authError("signInInProgress")
-      if (signingOut) return authError("signOutInProgress")
-      const current = authGeneration
-      const attempt = ++switchGeneration
-      onAccountSwitch?.()
-      if (refresh.pauseAndSettle) await refresh.pauseAndSettle()
-      else refresh.pause()
-      let switched = false
-      try {
-        if (attempt !== switchGeneration || current !== authGeneration)
-          return authError("signInCancelled")
-        const result = await auth.signIn({ clientId })
-        switched = !("error" in result || "errorCode" in result)
-        return result
-      } finally {
-        if (!switched && attempt === switchGeneration) {
-          refresh.resume()
-          void refresh.refresh()
-        }
-      }
-    },
+    switchAccount: () => auth.signIn({ clientId }),
     cancelSignIn: async () => {
       authGeneration++
-      await credentialTransition?.catch(() => {})
+      if (credentialTransition) await credentialTransition.catch(() => {})
       oauth.cancelSignIn()
       await loginDone
     },

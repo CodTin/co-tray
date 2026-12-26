@@ -74,6 +74,7 @@ export function createRefresh<T, U>(
       timer = undefined
     },
     setRefreshInterval(interval: RefreshInterval) {
+      if (interval === refreshInterval) return
       refreshInterval = interval
       if (timer) schedule()
     },

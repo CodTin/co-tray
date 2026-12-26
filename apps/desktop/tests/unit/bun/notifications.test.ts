@@ -2,9 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, expect, test } from "vite-plus/test"
+import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { notificationRequests, type NotificationCenter } from "../../../src/bun/notifications"
+import { createRefresh } from "../../../src/bun/refresh"
 import { loadDeviceSettings, saveDeviceSettings } from "../../../src/bun/settings"
 
 let directory: string
@@ -89,6 +90,43 @@ test("a failed permission lookup blocks opt-in but still allows turning notifica
   expect((await restart().notificationSettings()).enabled).toBe(false)
 })
 
+test("turning off notifications preserves the pending ten-minute panel refresh", async () => {
+  directory = mkdtempSync(join(tmpdir(), "co-tray-notifications-"))
+  const path = join(directory, "settings.json")
+  saveDeviceSettings(path, { refreshInterval: 600_000, notificationsEnabled: true })
+  const updates: number[] = []
+  const scheduler = createRefresh(
+    async () => 42,
+    async () => [],
+    ({ balance }) => {
+      if (balance !== undefined) updates.push(balance)
+    },
+    undefined,
+    undefined,
+    loadDeviceSettings(path).refreshInterval,
+  )
+  const rpc = notificationRequests({
+    enabled: () => loadDeviceSettings(path).notificationsEnabled,
+    save: (notificationsEnabled) => {
+      saveDeviceSettings(path, { notificationsEnabled })
+      scheduler.setRefreshInterval(loadDeviceSettings(path).refreshInterval)
+    },
+    center: { status: async () => "authorized", request: async () => {} },
+  })
+  vi.useFakeTimers()
+  try {
+    scheduler.start()
+    await vi.advanceTimersByTimeAsync(599_000)
+    expect((await rpc.setNotificationsEnabled({ enabled: false })).enabled).toBe(false)
+    expect(updates).toEqual([])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(updates).toEqual([42])
+  } finally {
+    scheduler.stop()
+    vi.useRealTimers()
+  }
+})
+
 test("unsupported desktops cannot opt in", async () => {
   const { rpc } = fixture(undefined)
   expect(await rpc.setNotificationsEnabled({ enabled: true })).toEqual({
@@ -97,19 +135,45 @@ test("unsupported desktops cannot opt in", async () => {
   })
 })
 
-test("an authorization error keeps the switch preference and reports actual status with a stable code", async () => {
-  const { rpc } = fixture({
-    status: async () => "notDetermined",
-    request: async () => {
-      throw new Error("private native error")
-    },
-  })
-  expect(await rpc.setNotificationsEnabled({ enabled: true })).toEqual({
-    enabled: true,
-    permission: "notDetermined",
-    errorCode: "notificationRequestFailed",
-  })
-})
+test.each(["authorized", "provisional", "denied"] as const)(
+  "a rejected request followed by %s reports the macOS decision without retry advice",
+  async (permission) => {
+    let requested = false
+    const { rpc } = fixture({
+      status: async () => (requested ? permission : "notDetermined"),
+      request: async () => {
+        requested = true
+        throw new Error("permission request failed")
+      },
+    })
+    expect(await rpc.setNotificationsEnabled({ enabled: true })).toEqual({
+      enabled: true,
+      permission,
+    })
+  },
+)
+
+test.each(["notDetermined", "unavailable"] as const)(
+  "a rejected request keeps the switch and retry advice while permission is %s",
+  async (permission) => {
+    let requested = false
+    const { rpc } = fixture({
+      status: async () => {
+        if (requested && permission === "unavailable") throw new Error("status unavailable")
+        return "notDetermined"
+      },
+      request: async () => {
+        requested = true
+        throw new Error("private native error")
+      },
+    })
+    expect(await rpc.setNotificationsEnabled({ enabled: true })).toEqual({
+      enabled: true,
+      permission,
+      errorCode: "notificationRequestFailed",
+    })
+  },
+)
 
 test("a device write failure leaves notifications off without triggering a prompt", async () => {
   let prompted = false

@@ -1,5 +1,5 @@
 import { alertSummary } from "../alert-labels"
-import type { DeviceLanguage } from "../device-settings"
+import { usesChinese, type DeviceLanguage } from "../device-settings"
 import type { AlertEvent, NotificationSettings } from "../rpc"
 
 export type NotificationMessage = { title: string; body: string }
@@ -53,7 +53,10 @@ export function notificationRequests({ enabled, save, language, center }: Option
         })
         await authorization
       } catch {
-        return { ...(await notificationSettings()), errorCode: "notificationRequestFailed" }
+        const result = await notificationSettings()
+        return result.permission === "notDetermined" || result.permission === "unavailable"
+          ? { ...result, errorCode: "notificationRequestFailed" }
+          : result
       }
     }
     return notificationSettings()
@@ -65,10 +68,7 @@ export function notificationRequests({ enabled, save, language, center }: Option
     void notificationSettings()
       .then(({ permission }) => {
         if (permission !== "authorized" && permission !== "provisional") return
-        const locale = language?.() ?? "system"
-        const zh =
-          locale === "zh-CN" ||
-          (locale === "system" && Intl.DateTimeFormat().resolvedOptions().locale.startsWith("zh"))
+        const zh = usesChinese(language?.() ?? "system")
         const body = alertSummary({ type, threshold }, zh)
         if (!body || current !== deliveryRevision || !enabled() || !isCurrent()) return
         return center.send?.({ title: "CoTray", body })

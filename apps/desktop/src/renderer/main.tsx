@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client"
 import "./tailwind.css"
 import "./theme.css"
 import { alertSummary } from "../alert-labels"
-import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../device-settings"
+import { DEFAULT_DEVICE_SETTINGS, usesChinese, type DeviceSettings } from "../device-settings"
 import { errorText } from "../errors"
 import { normalizeSessions, type DesktopRPC } from "../rpc"
 import { Dashboard } from "./dashboard"
@@ -92,9 +92,7 @@ if (location.search === "?dashboard") {
   function Panel() {
     const [deviceSettings, setDeviceSettingsState] =
       useState<DeviceSettings>(DEFAULT_DEVICE_SETTINGS)
-    const zh =
-      deviceSettings.language === "zh-CN" ||
-      (deviceSettings.language === "system" && navigator.language.toLowerCase().startsWith("zh"))
+    const zh = usesChinese(deviceSettings.language, navigator.language)
     const text = (key: TranslationKey) => translateDashboard(key, zh)
     useEffect(() => {
       const apply = (value: DeviceSettings) => setDeviceSettingsState(value)

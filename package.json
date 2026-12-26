@@ -28,7 +28,8 @@
     "typecheck": "tsc --noEmit && tsc -p apps/desktop",
     "test:desktop": "pnpm --filter @co-tray/desktop test:startup",
     "check:source": "node scripts/check-source.ts",
-    "test:coverage": "vp test run --coverage && pnpm --filter @co-tray/desktop test:history",
+    "verify:desktop": "pnpm check && pnpm test:node && pnpm test:coverage && pnpm test:desktop",
+    "test:coverage": "vp test run --coverage --maxWorkers=2 && pnpm --filter @co-tray/desktop test:history",
     "audit:deps": "pnpm audit --audit-level=high"
   },
   "devDependencies": {

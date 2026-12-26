@@ -21,7 +21,7 @@ Pass along the approved test boundaries and fixtures. For example, a spec may al
 
 Keep remote `main` protected. Use the requested delivery mode. For local work, keep commits local. For a PR, start from current `origin/main` or the agreed dependency branch. Use one integration branch per spec and give each merge a conventional title, for example `git merge --no-ff -m "chore: merge ticket 42" ticket-42`.
 
-Run [commit preflight](commit-preflight.md) against the actual target and source before pushing. A local `main` may already include the stack. For an authorized draft PR, open it after the first merge. Run `pnpm check`, `pnpm test:node`, `pnpm test:coverage` and `pnpm test:desktop` sequentially before marking it ready. Run focused tests while iterating.
+Run [commit preflight](commit-preflight.md) against the actual target and source before pushing. A local `main` may already include the stack. For an authorized draft PR, open it after the first merge. Run focused tests while iterating. Before marking a desktop PR ready, run `pnpm verify:desktop` on a graphical desktop. It runs checks, Node tests, coverage with at most two Vitest workers, Bun integration tests and desktop smoke in sequence. It already covers `pnpm test`. Avoid concurrent builds. For web changes also run `pnpm test:e2e`.
 
 Use automated checks for formatting, types, lint and commit titles. Reviewers should trace account changes before and during writes, permission boundaries, and refresh consistency across windows. Include evidence for both affected and unaffected accounts.
 

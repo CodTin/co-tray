@@ -29,6 +29,11 @@ type Requests = DashboardRPC["request"]
 type RefreshResponse = DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]
 type SwitchResponse = DesktopRPC["bun"]["requests"]["switchAccount"]["response"]
 
+function openPage(name: string) {
+  const sidebar = within(screen.getByRole("complementary"))
+  fireEvent.click(sidebar.getByRole("button", { name }))
+}
+
 function dashboardRpc(overrides: Partial<Requests> = {}) {
   const request: Partial<Requests> = {
     sidebarCollapsed: async () => false,
@@ -116,7 +121,7 @@ test("Account settings shows subscription failure without blocking sign out", as
     signOut,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("user@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("user@example.com")).toBeTruthy()
@@ -139,7 +144,7 @@ test("Data settings confirms shortening retention and keeps the choice when canc
     setHistoryRetention,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   const retention = within(data).getByRole("combobox", { name: "History retention" })
   await waitFor(() => expect((retention as HTMLSelectElement).value).toBe("180"))
@@ -166,7 +171,7 @@ test("failed retention change keeps the previous value and shows a localized err
     setHistoryRetention: async () => ({ errorCode: "settingsSaveFailed" }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   const retention = within(data).getByRole("combobox", {
     name: "History retention",
@@ -196,7 +201,7 @@ test("a pending retention change cannot overwrite the next account’s selection
     switchAccount: async () => ({}),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const first = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
   await waitFor(() => expect(first.value).toBe("30"))
   fireEvent.change(first, { target: { value: "90" } })
@@ -221,15 +226,15 @@ test("reopening Settings retries a failed retention read before enabling changes
       .mockResolvedValue({ days: 90 }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = screen.getByRole("region", { name: "Data" })
   const control = within(data).getByRole("combobox", {
     name: "History retention",
   }) as HTMLSelectElement
   expect((await within(data).findByRole("alert")).textContent).toContain("Unable to load history")
   expect(control.disabled).toBe(true)
-  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Overview")
+  openPage("Settings")
   await waitFor(() => expect(control.value).toBe("90"))
   expect(control.disabled).toBe(false)
   expect(within(data).queryByRole("alert")).toBeNull()
@@ -264,15 +269,15 @@ test("shorter retention hides expired sessions while history reloads", async () 
       .mockImplementation(() => new Promise(() => {})),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   fireEvent.click(await screen.findByRole("tab", { name: "History" }))
   await screen.findByText("old")
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const retention = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
   await waitFor(() => expect(retention.value).toBe("0"))
   fireEvent.change(retention, { target: { value: "30" } })
   await waitFor(() => expect(retention.value).toBe("30"))
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect(screen.queryByText("old")).toBeNull()
   expect(screen.getByText("Loading session history…")).toBeTruthy()
   confirm.mockRestore()
@@ -300,9 +305,9 @@ test("clearing session history removes observation times from active rows", asyn
     clearHistory: async () => ({ ok: true, removed: 1 }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect(await screen.findAllByText(new Date(observed).toLocaleString())).toHaveLength(2)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   fireEvent.click(
     within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
@@ -315,7 +320,7 @@ test("clearing session history removes observation times from active rows", asyn
     }),
   )
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect(screen.queryByText(new Date(observed).toLocaleString())).toBeNull()
   expect(screen.getAllByText("one")).toHaveLength(2)
 })
@@ -339,7 +344,7 @@ test("cleanup ignores an older refresh response without signing out", async () =
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   fireEvent.click(
     within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
@@ -374,7 +379,7 @@ test("cancelling account switch keeps the original dashboard identity", async ()
     cancelSignIn,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("a@example.com")).toBeTruthy()
@@ -400,7 +405,7 @@ test("cancel failure clears switching controls and preserves the original accoun
     cancelSignIn,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const account = await screen.findByRole("region", { name: "Account" })
   fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
   expect(await within(account).findByText(/Switching account/)).toBeTruthy()
@@ -417,7 +422,7 @@ test("sign-out failure uses the localized stable error code", async () => {
     signOut: () => Promise.reject(new Error("changed wording")),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const account = await screen.findByRole("region", { name: "Account" })
   fireEvent.click(within(account).getByRole("button", { name: "Sign out" }))
   expect((await screen.findAllByText("Unable to sign out. Try again.")).length).toBeGreaterThan(0)
@@ -439,7 +444,7 @@ test("Data settings confirms account and scope before clearing history", async (
     history,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   expect(await within(data).findByText("2 KB")).toBeTruthy()
   expect(within(data).getByText("Database size (all accounts)")).toBeTruthy()
@@ -469,7 +474,7 @@ test.each([
     clearHistory,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   await screen.findAllByText("a@example.com")
   fireEvent.click(within(data).getByRole("button", { name: button }))
@@ -521,16 +526,16 @@ test.each(["Clear alert history", "Clear all history"])(
       },
     })
     render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-    fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+    openPage("Alerts")
     await screen.findByText("4 CU")
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    openPage("Settings")
     const data = screen.getByRole("region", { name: "Data" })
     fireEvent.click(within(data).getByRole("button", { name: button }))
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }))
     await within(data).findByText("2 KB")
     await act(async () => resolveSize({ bytes: 1024 }))
     expect(within(data).getByText("2 KB")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+    openPage("Alerts")
     expect(await screen.findByText("No alerts yet.")).toBeTruthy()
   },
 )
@@ -545,7 +550,7 @@ test("Data settings cancel does not clear and cleanup failure stays visible", as
     clearHistory,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   await screen.findAllByText("a@example.com")
   fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
@@ -577,7 +582,7 @@ test("account switch closes an open cleanup confirmation", async () => {
       }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   await screen.findAllByText("a@example.com")
   fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
@@ -604,7 +609,7 @@ test("a stale cleanup result cannot close a new confirmation after a cancelled s
     switchAccount: async () => ({ errorCode: "signInCancelled" }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const data = await screen.findByRole("region", { name: "Data" })
   await screen.findAllByText("a@example.com")
   fireEvent.click(within(data).getByRole("button", { name: "Clear all history" }))
@@ -645,7 +650,7 @@ test("successful account switch refreshes identity and subscription", async () =
     switchAccount: async () => ({}),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("a@example.com")).toBeTruthy()
@@ -681,7 +686,7 @@ test("Resources renders every returned spec by category, shape, and eligibility"
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
 
   expect(await screen.findByRole("region", { name: "CPU resources" })).toBeTruthy()
   expect(screen.getByRole("region", { name: "GPU resources" })).toBeTruthy()
@@ -716,7 +721,7 @@ test("Resources localizes category labels in Chinese", async () => {
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "资源" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "资源" }))
+  openPage("资源")
 
   expect(await screen.findByRole("region", { name: "CPU 资源" })).toBeTruthy()
   expect(screen.getByRole("region", { name: "GPU 资源" })).toBeTruthy()
@@ -739,7 +744,7 @@ test("Resources marks source conflicts as unknown with an explanation", async ()
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
 
   const row = await screen.findByRole("row", { name: /T4/ })
   expect(row.getAttribute("data-eligibility")).toBe("unknown")
@@ -756,7 +761,7 @@ test.each([1, 3, 7])("Resources adapts to %s returned specs", async (count) => {
   const rpc = dashboardRpc({ runtimeSpecs: async () => ({ listed: true, specs }) })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
   await screen.findByRole("region", { name: "GPU resources" })
   expect(document.querySelectorAll("[data-resource-row]")).toHaveLength(count)
 })
@@ -775,7 +780,7 @@ test.each([
     const rpc = dashboardRpc({ runtimeSpecs: async () => result })
     render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
     await screen.findByText("1.00 CU")
-    fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+    openPage("Resources")
     expect(await screen.findByText(message)).toBeTruthy()
     expect(document.querySelector("[data-resource-inventory-note]")?.textContent).toContain(
       "Qualification does not guarantee real-time inventory.",
@@ -802,7 +807,7 @@ test("Resources ignores a late response after account switching", async () => {
     />,
   )
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
   expect(await screen.findByText("Loading runtime specs…")).toBeTruthy()
   act(() => reset?.())
   await act(async () => {
@@ -1064,19 +1069,19 @@ test("switching pages preserves each page state until an account reset, while a 
     ),
   }
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} pageContent={content} />)
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "GPU" } })
   fireEvent.change(screen.getByLabelText("Selection"), { target: { value: "second" } })
   const sessions = screen.getByRole("region", { name: "Sessions page" })
   sessions.scrollTop = 120
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Usage")
+  openPage("Sessions")
   expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("GPU")
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("second")
   expect(sessions.scrollTop).toBe(120)
   act(() => reset?.())
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("")
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("first")
   expect(screen.getByRole("region", { name: "Sessions page" }).scrollTop).toBe(0)
@@ -1186,7 +1191,7 @@ test("Sessions page defaults to Active and switches to persisted History", async
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect(screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected")).toBe("true")
   expect(screen.getByText("live")).toBeTruthy()
   fireEvent.click(screen.getByRole("tab", { name: "History" }))
@@ -1203,7 +1208,7 @@ test("session history failure uses the stable translated error boundary", async 
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "会话" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "会话" }))
+  openPage("会话")
   fireEvent.click(screen.getByRole("tab", { name: "历史" }))
   expect(await screen.findByText("无法加载历史记录。"))
   expect(screen.queryByText("Unable to load session history.")).toBeNull()
@@ -1283,12 +1288,12 @@ test("history pages offer a date filter and explain when history is empty", asyn
     .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(screen.getByLabelText("Date range")).toBeTruthy()
   expect(await screen.findByText("No history for this date range yet.")).toBeTruthy()
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "all" } })
   await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
 })
 
@@ -1365,7 +1370,7 @@ test("Usage shows daily, weekly, and monthly balance net changes from actual fir
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByText("Balance net change")).toBeTruthy()
   expect(screen.getByRole("heading", { name: "Daily" })).toBeTruthy()
   expect(screen.getByRole("heading", { name: "Weekly" })).toBeTruthy()
@@ -1412,7 +1417,7 @@ test("Usage does not calculate a change from one sample time or repeated sample 
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByText("Balance net change")).toBeTruthy()
   expect(screen.getAllByText("Not calculated: fewer than two distinct sample times.")).toHaveLength(
     3,
@@ -1462,7 +1467,7 @@ test("Usage renders independent balance and rate charts with zero values and dis
     history,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
 
   const balanceChart = await screen.findByRole("img", { name: "Balance history" })
   const rateChart = screen.getByRole("img", { name: "CU rate history" })
@@ -1506,14 +1511,14 @@ test("Usage distinguishes missing rate from balance history and query failure", 
     history,
   })
   const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByRole("img", { name: "Balance history" })).toBeTruthy()
   expect(screen.getByText("No CU rate was recorded in this range.")).toBeTruthy()
   expect(screen.queryByText("No CU rate history yet.")).toBeNull()
 
   history.mockRejectedValueOnce(new Error("offline"))
-  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Overview")
+  openPage("Usage")
   expect(await screen.findByText("Unable to load history.")).toBeTruthy()
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
   view.unmount()
@@ -1759,7 +1764,7 @@ test("custom history range sends the selected dates to history RPC", async () =>
     .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
   fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
   fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
@@ -1816,7 +1821,7 @@ test("authorization recovery remains available on other pages", async () => {
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "Sign in again" })
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy()
 })
 
@@ -1869,7 +1874,7 @@ test("background refresh shows progress while preserving content until completio
 test("language preference switches navigation and status between Chinese, English, and system", async () => {
   const rpc = dashboardRpc({ oauthSignedIn: async () => false })
   const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
   expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
   expect(screen.getAllByText("尚未更新")[0]).toBeTruthy()
@@ -1892,7 +1897,7 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(
     Array.from(document.querySelectorAll("[data-dashboard-settings-section]")).map((section) =>
       section.getAttribute("data-dashboard-settings-section"),
@@ -1935,7 +1940,7 @@ test("device settings render and synchronize language and theme immediately", as
   )
   await screen.findByText("1.00 CU")
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"))
-  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  openPage("设置")
   expect((screen.getByRole("combobox", { name: "主题" }) as HTMLSelectElement).value).toBe("dark")
   expect((screen.getByRole("combobox", { name: "菜单栏显示" }) as HTMLSelectElement).value).toBe(
     "icon+rate",
@@ -1969,7 +1974,7 @@ test("Settings reflects and changes the actual launch-at-login state", async () 
   const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const control = await screen.findByRole("checkbox", { name: "Launch at login" })
   expect((control as HTMLInputElement).checked).toBe(false)
   expect(launchAtLogin).toHaveBeenCalledOnce()
@@ -1989,7 +1994,7 @@ test("Settings rolls back launch-at-login control when macOS refuses the change"
   const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const control = await screen.findByRole("checkbox", { name: "Launch at login" })
   expect((control as HTMLInputElement).checked).toBe(true)
   fireEvent.click(control)
@@ -2050,7 +2055,7 @@ test("system language and saved preference survive reopening", async () => {
   const subscribe = () => () => {}
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
   expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  openPage("设置")
   fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
   view.unmount()
   render(<Dashboard rpc={rpc} subscribe={subscribe} />)
@@ -2118,14 +2123,14 @@ test("account reset restores usage date controls and page scroll", async () => {
     />,
   )
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
   fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
   fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
   screen.getByRole("region", { name: "Usage page" }).scrollTop = 120
   act(() => reset?.())
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
   expect(screen.getByRole("region", { name: "Usage page" }).scrollTop).toBe(0)
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
@@ -2145,7 +2150,7 @@ test("history load failure is translated in Chinese", async () => {
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "用量" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "用量" }))
+  openPage("用量")
   expect(await screen.findByText(/无法加载历史记录。/)).toBeTruthy()
 })
 
@@ -2203,7 +2208,7 @@ test("sign-in failure uses semantic code in both languages", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Browser authorization timed out. Sign in and complete it again.",
   )
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
   expect(screen.getByRole("alert").textContent).toBe("浏览器授权超时，请重新登录并完成授权。")
 })
@@ -2331,9 +2336,9 @@ test.each([
     expect(screen.getByText("7.00 CU")).toBeTruthy()
     expect(screen.getByTitle(new Date(updatedAt).toLocaleString())).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    openPage("Settings")
     fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
-    fireEvent.click(screen.getByRole("button", { name: "总览" }))
+    openPage("总览")
     expect(screen.getByText(chinese)).toBeTruthy()
     act(() => push?.({ balance: { balance: 8, updatedAt } }))
     expect(screen.getByText("8.00 CU")).toBeTruthy()
@@ -2359,7 +2364,7 @@ test("scheduled refresh updates the visible alert history", async () => {
     />,
   )
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+  openPage("Alerts")
   await screen.findByText("No alerts yet.")
   events = [
     {

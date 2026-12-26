@@ -1,5 +1,5 @@
 import type { Electroview } from "electrobun/view"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 
 import { APP_VERSION, PROJECT_URL } from "../app-info"
 import {
@@ -299,6 +299,13 @@ export function Dashboard({
   const [page, setPage] = useState<Page>("Overview")
   const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
   const [sessionView, setSessionView] = useState<"Active" | "History">("Active")
+  const activeTab = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (navigationIntent?.page !== "Sessions" || !activeTab.current) return
+    const container = activeTab.current.closest("[data-dashboard-page]")
+    if (container) container.scrollTop = 0
+    activeTab.current.focus({ preventScroll: true })
+  }, [navigationIntent])
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
@@ -1505,6 +1512,7 @@ export function Dashboard({
                         {(["Active", "History"] as const).map((view) => (
                           <button
                             key={view}
+                            ref={view === "Active" ? activeTab : undefined}
                             role="tab"
                             aria-selected={sessionView === view}
                             onClick={() => setSessionView(view)}

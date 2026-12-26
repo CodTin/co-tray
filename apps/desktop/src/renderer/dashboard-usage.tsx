@@ -1,5 +1,5 @@
 import type { Electroview } from "electrobun/view"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import type { ErrorCode } from "../errors"
 import { type DesktopRPC, type HistoryResponse } from "../rpc"
@@ -49,10 +49,17 @@ export function UsagePage({
     () => historyQueryRange(dateRange, startDate, endDate),
     [dateRange, startDate, endDate],
   )
+  const chart = active && navigationIntent?.page === "Usage" ? navigationIntent.intent : null
+  const [previousChart, setPreviousChart] = useState<typeof chart>(null)
+  if (chart !== previousChart) {
+    setPreviousChart(chart)
+    if (chart) {
+      if (queryRange === null) setDateRange("7")
+      setLoaded(null)
+    }
+  }
   const customRangeInvalid =
-    dateRange === "custom" &&
-    Boolean(startDate && endDate) &&
-    historyQueryRange("custom", startDate, endDate) === null
+    dateRange === "custom" && Boolean(startDate && endDate) && queryRange === null
   const customRangePending = dateRange === "custom" && (!startDate || !endDate)
   const rangeKey =
     queryRange === undefined
@@ -95,16 +102,26 @@ export function UsagePage({
           ? "ready"
           : "empty"
 
+  const pendingChart = useRef<typeof chart>(null)
   useEffect(() => {
-    if (!active || !navigationIntent || navigationIntent.page !== "Usage") return
-    const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
+    pendingChart.current = chart
+  }, [chart])
+
+  useEffect(() => {
+    if (!pendingChart.current || state === "loading") return
+    const target = document.getElementById(`usage-${pendingChart.current}-history`)
+    pendingChart.current = null
     if (!target) return
     target.scrollIntoView?.({ block: "start" })
     target.focus({ preventScroll: true })
-  }, [active, navigationIntent, result, state])
+  }, [chart, state])
 
   const controls = (
-    <div>
+    <div
+      onFocus={() => {
+        pendingChart.current = null
+      }}
+    >
       <label>
         {t("dateRange")}{" "}
         <select

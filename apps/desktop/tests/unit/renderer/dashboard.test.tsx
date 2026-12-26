@@ -18,6 +18,7 @@ import type {
   DesktopRPC,
   HistoryCleanupResponse,
   HistoryRetentionResponse,
+  NotificationSettings,
   RuntimeSpecsResult,
   SubscriptionTier,
 } from "../../../src/rpc"
@@ -2488,7 +2489,7 @@ test("Settings shows the device notification switch separately from a denied per
   const toggle = section.getByRole("checkbox", { name: "System notifications" }) as HTMLInputElement
   expect(toggle.checked).toBe(false)
   fireEvent.click(toggle)
-  expect(toggle.disabled).toBe(true)
+  expect(toggle.getAttribute("aria-disabled")).toBe("true")
   expect(section.getByText("Checking…")).toBeTruthy()
   await section.findByText("Denied")
   expect(toggle.checked).toBe(true)
@@ -2497,6 +2498,34 @@ test("Settings shows the device notification switch separately from a denied per
   await waitFor(() => expect(toggle.checked).toBe(false))
   expect(section.getByText("Denied")).toBeTruthy()
 })
+
+test.each(["System notifications", "Menu bar display"])(
+  "a pending notification save blocks repeated toggles and keeps focus on %s",
+  async (target) => {
+    const pending = Promise.withResolvers<NotificationSettings>()
+    const save = vi.fn<Requests["setNotificationsEnabled"]>().mockReturnValue(pending.promise)
+    const rpc = dashboardRpc({
+      notificationSettings: async () => ({ enabled: false, permission: "notDetermined" }),
+      setNotificationsEnabled: save,
+    })
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    openPage("Settings")
+    await screen.findByText("Not requested")
+    const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "System notifications" })
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle.disabled).toBe(false)
+    expect(document.activeElement).toBe(toggle)
+    fireEvent.click(toggle)
+    expect(save).toHaveBeenCalledOnce()
+    const focused = screen.getByLabelText(target)
+    if (focused !== toggle) focused.focus()
+    await act(async () => pending.resolve({ enabled: true, permission: "authorized" }))
+    expect(document.activeElement).toBe(focused)
+    expect(toggle.checked).toBe(true)
+    expect(toggle.getAttribute("aria-disabled")).not.toBe("true")
+  },
+)
 
 test("macOS notification permission updates on return to Settings without changing the switch", async () => {
   let permission: "authorized" | "denied" = "authorized"

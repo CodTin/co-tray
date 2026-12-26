@@ -396,7 +396,7 @@ test("authorization and consecutive failures are independent and reset on succes
   }
 })
 
-test("upgrading preserves an active rate limit even after clearing history", () => {
+test("cleared legacy history cannot prove the saved limit fired before upgrade", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-upgrade-"))
   const path = join(dir, "history.sqlite")
   const now = new Date().toISOString()
@@ -410,10 +410,20 @@ test("upgrading preserves an active rate limit even after clearing history", () 
       occurredAt: now,
     })
     alerts.clearEvents("a")
+    alerts.setRules("a", { ...alerts.rules("a"), rateLimit: 10 })
+    alerts.observeRate("a", undefined, now)
     alerts.close()
     alerts = createAlerts(path)
-    expect(alerts.active("a")).toEqual([{ type: "highRate", threshold: 5.5 }])
-    alerts.observeRate("a", 7, now)
+    alerts.observeRate("a", undefined, now)
+    expect(alerts.active("a")).toEqual([])
+    expect(alerts.events("a")).toEqual([])
+    alerts.observeRate("a", 11, now)
+    expect(alerts.events("a")).toMatchObject([{ type: "highRate", threshold: 10, value: 11 }])
+    alerts.clearEvents("a")
+    alerts.close()
+    alerts = createAlerts(path)
+    expect(alerts.active("a")).toEqual([{ type: "highRate", threshold: 10 }])
+    alerts.observeRate("a", 12, now)
     expect(alerts.events("a")).toEqual([])
   } finally {
     alerts.close()
@@ -439,6 +449,9 @@ test("upgrading never attributes an older rate alert to a newly saved limit", ()
     alerts = createAlerts(path)
     expect(alerts.active("a")).toEqual([])
     alerts.observeRate("a", 11, now)
+    alerts.setRules("a", { ...alerts.rules("a"), rateLimit: 5 })
+    expect(alerts.active("a")).toEqual([{ type: "highRate", threshold: 5 }])
+    alerts.observeRate("a", 12, now)
     expect(alerts.events("a").map((event) => event.threshold)).toEqual([5, 10])
   } finally {
     alerts.close()

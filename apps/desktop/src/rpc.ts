@@ -70,6 +70,18 @@ export type AccountIdentity = {
   picture?: string
 }
 
+export type NotificationSettings = {
+  enabled: boolean
+  errorCode?: "notificationRequestFailed" | "settingsSaveFailed"
+  permission:
+    | "notDetermined"
+    | "denied"
+    | "authorized"
+    | "provisional"
+    | "unavailable"
+    | "unsupported"
+}
+
 export type LaunchAtLoginState = {
   enabled: boolean
   supported: boolean
@@ -238,6 +250,8 @@ export type DesktopRPC = {
       quitApp: { params: undefined; response: void }
       appInfo: { params: undefined; response: { version: string; projectUrl: string } }
       launchAtLogin: { params: undefined; response: LaunchAtLoginState }
+      notificationSettings: { params: undefined; response: NotificationSettings }
+      setNotificationsEnabled: { params: { enabled: boolean }; response: NotificationSettings }
       setLaunchAtLogin: {
         params: { enabled: boolean }
         response: LaunchAtLoginState

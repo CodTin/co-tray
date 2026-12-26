@@ -71,6 +71,10 @@ export const errorMessages = {
     "登录时启动仅支持 macOS。",
   ],
   settingsSaveFailed: ["Unable to save settings. Try again.", "无法保存设置，请重试。"],
+  notificationRequestFailed: [
+    "Couldn’t request permission. Turn notifications off and on to try again.",
+    "无法请求通知权限。请关闭系统通知后重新开启。",
+  ],
   credentialsUpdate: [
     "Unable to update credentials. Check Keychain and storage access, then retry.",
     "无法更新凭据，请检查钥匙串和存储权限后重试。",

@@ -6,6 +6,12 @@
 
 Electrobun 主进程持有菜单栏图标、刷新任务和 SQLite 连接，面板通过类型化 RPC 获取状态、请求刷新、打开窗口和退出。Dashboard 按需创建，重复点击聚焦已有窗口。面板收起或窗口关闭不终止采集。
 
+## 系统通知权限
+
+macOS 构建用 `xcrun clang` 编译通知模块。Bun 在应用进程内加载模块，通过 [UNUserNotificationCenter](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications) 查询本应用的权限。其他平台跳过编译和加载。设备只保存开关，不缓存系统授权结果。打开设置、窗口恢复焦点或设置页持续可见时重新查询。仅在用户主动开启且系统尚无决定时申请显示提醒的权限。
+
+桌面冒烟测试使用临时设置目录，只验证默认关闭和读取权限。开发包与正式包共用应用标识，测试授权弹窗和撤权时应使用独立标识的测试包。
+
 ## 采集与状态
 
 - [登录改造目标](adr/0001-bundle-desktop-oauth-client.md)：开发时从未纳入版本控制的 `.env.local` 读取 Client ID 和 Client Secret，缺项时在终端提示。正式打包时注入配置，缺项则构建失败。安装后无需配置环境变量。

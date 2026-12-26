@@ -11,6 +11,11 @@ export default {
     bun: { entrypoint: process.env.CO_TRAY_BUILD_ENTRY ?? "src/bun/index.ts" },
     watch: ["src/renderer", "index.html", "../../packages/ui/src"],
     watchIgnore: ["dist/**"],
-    copy: { dist: "views/main" },
+    copy: {
+      dist: "views/main",
+      ...(process.platform === "darwin"
+        ? { ".cache/notifications.dylib": "native/notifications.dylib" }
+        : {}),
+    },
   },
 } satisfies ElectrobunConfig

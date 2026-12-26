@@ -30,6 +30,8 @@ import {
   deleteVerifiedIdentity,
 } from "./keychain"
 import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
+import { macOSNotificationCenter } from "./macos-notifications"
+import { notificationRequests } from "./notifications"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings, setDeviceSettingsRequest } from "./settings"
@@ -292,11 +294,17 @@ function openDashboard() {
   return dashboard
 }
 
+const notifications = notificationRequests({
+  enabled: () => deviceSettings.notificationsEnabled,
+  save: (enabled) => persistDeviceSettings({ notificationsEnabled: enabled }),
+  center: process.platform === "darwin" ? macOSNotificationCenter : undefined,
+})
 const makeRPC = () =>
   BrowserView.defineRPC<DesktopRPC>({
     handlers: {
       requests: {
         platform: () => process.platform,
+        ...notifications,
         appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
         launchAtLogin: () => launchAtLogin.getState(),
         setLaunchAtLogin: ({ enabled }) => {
@@ -455,6 +463,11 @@ const dashboardRpc = makeRPC()
 tray!.on("tray-clicked", togglePanel)
 if (smoke) {
   if (!tray!.visible || isDockIconVisible() || panel) quit(1)
+  if (process.platform === "darwin") {
+    const { enabled, permission } = await notifications.notificationSettings()
+    console.log("CO_TRAY_NOTIFICATION_PERMISSION=" + permission)
+    if (enabled || permission === "unavailable" || permission === "unsupported") quit(1)
+  }
   console.log("CO_TRAY_STARTED")
   togglePanel()
   setTimeout(() => quit(1), 85_000)

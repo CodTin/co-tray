@@ -40,4 +40,10 @@ for (const marker of [
   assert.ok(output.includes(marker), output)
 }
 assert.ok(output.includes("CO_TRAY_READY=" + process.platform), output)
+if (process.platform === "darwin") {
+  assert.match(
+    output,
+    /CO_TRAY_NOTIFICATION_PERMISSION=(notDetermined|authorized|denied|provisional)\b/,
+  )
+}
 console.log("Desktop RPC OK:", process.platform)

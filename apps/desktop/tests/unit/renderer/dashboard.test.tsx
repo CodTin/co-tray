@@ -1918,6 +1918,7 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
 
 test("device settings render and synchronize language and theme immediately", async () => {
   const settings: DeviceSettings = {
+    ...DEFAULT_DEVICE_SETTINGS,
     refreshInterval: 60_000,
     language: "zh-CN",
     theme: "dark",
@@ -2469,4 +2470,103 @@ test("scheduled refresh updates the visible alert history", async () => {
     push?.({ refreshing: false })
   })
   await screen.findByText("4 CU")
+})
+
+test("Settings shows the device notification switch separately from a denied permission", async () => {
+  let enabled = false
+  const rpc = dashboardRpc({
+    notificationSettings: async () => ({ enabled, permission: "notDetermined" }),
+    setNotificationsEnabled: async (change) => {
+      enabled = change.enabled
+      return { enabled, permission: "denied" }
+    },
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const section = within(screen.getByRole("region", { name: "Notifications" }))
+  await section.findByText("Not requested")
+  const toggle = section.getByRole("checkbox", { name: "System notifications" }) as HTMLInputElement
+  expect(toggle.checked).toBe(false)
+  fireEvent.click(toggle)
+  expect(toggle.disabled).toBe(true)
+  expect(section.getByText("Checking…")).toBeTruthy()
+  await section.findByText("Denied")
+  expect(toggle.checked).toBe(true)
+  expect(section.getByText(/System Settings/)).toBeTruthy()
+  fireEvent.click(toggle)
+  await waitFor(() => expect(toggle.checked).toBe(false))
+  expect(section.getByText("Denied")).toBeTruthy()
+})
+
+test("macOS notification permission updates on return to Settings without changing the switch", async () => {
+  let permission: "authorized" | "denied" = "authorized"
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+    notificationSettings: async () => ({ enabled: true, permission }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByRole("button", { name: "设置" })
+  openPage("设置")
+  const section = within(screen.getByRole("region", { name: "通知" }))
+  await section.findByText("已允许")
+  permission = "denied"
+  fireEvent.focus(window)
+  await section.findByText("已拒绝")
+  expect((section.getByRole("checkbox", { name: "系统通知" }) as HTMLInputElement).checked).toBe(
+    true,
+  )
+  permission = "authorized"
+  openPage("总览")
+  openPage("设置")
+  expect(await screen.findByText("已允许")).toBeTruthy()
+})
+
+test("a late permission read cannot undo a newly authorized notification switch", async () => {
+  const previous = Promise.withResolvers<{ enabled: boolean; permission: "notDetermined" }>()
+  let refreshing = false
+  const rpc = dashboardRpc({
+    notificationSettings: async () =>
+      refreshing ? previous.promise : { enabled: false, permission: "notDetermined" },
+    setNotificationsEnabled: async () => ({ enabled: true, permission: "authorized" }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const section = within(screen.getByRole("region", { name: "Notifications" }))
+  await section.findByText("Not requested")
+  refreshing = true
+  fireEvent.focus(window)
+  const toggle = section.getByRole("checkbox", { name: "System notifications" }) as HTMLInputElement
+  fireEvent.click(toggle)
+  await section.findByText("Allowed")
+  await act(async () => previous.resolve({ enabled: false, permission: "notDetermined" }))
+  expect(toggle.checked).toBe(true)
+  expect(section.getByText("Allowed")).toBeTruthy()
+})
+
+test("notification failures stay local, preserve confirmed settings and allow recovery", async () => {
+  let unavailable = true
+  const rpc = dashboardRpc({
+    notificationSettings: async () => {
+      if (unavailable) throw new Error("private native error")
+      return { enabled: false, permission: "authorized" }
+    },
+    setNotificationsEnabled: async () => ({
+      enabled: false,
+      permission: "authorized",
+      errorCode: "settingsSaveFailed",
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const section = within(screen.getByRole("region", { name: "Notifications" }))
+  await section.findByText("Unavailable")
+  const toggle = section.getByRole("checkbox", { name: "System notifications" }) as HTMLInputElement
+  expect(toggle.disabled).toBe(true)
+  unavailable = false
+  fireEvent.focus(window)
+  await section.findByText("Allowed")
+  fireEvent.click(toggle)
+  expect((await section.findByRole("alert")).textContent).toContain("Unable to save settings")
+  expect(toggle.checked).toBe(false)
+  expect(document.body.textContent).not.toContain("private native error")
 })

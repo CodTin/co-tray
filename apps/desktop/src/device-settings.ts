@@ -23,15 +23,17 @@ export const historyRetentionPeriods = [0, 30, 90, 180, 365] as const
 export type HistoryRetentionDays = (typeof historyRetentionPeriods)[number]
 
 export type DeviceSettings = {
+  notificationsEnabled: boolean
   refreshInterval: RefreshInterval
   language: DeviceLanguage
   theme: DeviceTheme
   trayDisplayMode: TrayDisplayMode
 }
 
-export type DeviceSettingsPatch = Partial<DeviceSettings>
+export type DeviceSettingsPatch = Partial<Omit<DeviceSettings, "notificationsEnabled">>
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
+  notificationsEnabled: false,
   refreshInterval: DEFAULT_REFRESH_INTERVAL,
   language: "system",
   theme: "system",
@@ -67,6 +69,7 @@ export function normalizeDeviceSettings(value: unknown): DeviceSettings {
   const settings = value !== null && typeof value === "object" ? value : {}
   const candidate = settings as Record<string, unknown>
   return {
+    notificationsEnabled: candidate.notificationsEnabled === true,
     refreshInterval: normalizeRefreshInterval(candidate.refreshInterval),
     language: normalizeDeviceLanguage(candidate.language),
     theme: normalizeDeviceTheme(candidate.theme),

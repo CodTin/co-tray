@@ -48,6 +48,9 @@ export function createHistory(path: string) {
     }[]
     if (!balanceColumns.some((column) => column.name === "account_id"))
       db.run("ALTER TABLE balance_history ADD COLUMN account_id TEXT")
+    db.run(
+      "CREATE INDEX IF NOT EXISTS balance_history_account_time ON balance_history(account_id, collected_at)",
+    )
     insert = db.prepare(
       "INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, ?)",
     )

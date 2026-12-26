@@ -55,7 +55,7 @@ test("manual refresh passes retry through one balance query", async () => {
   const scheduler = createRefresh(balance, async () => [])
   await scheduler.refresh(true)
   expect(balance).toHaveBeenCalledTimes(1)
-  expect(balance).toHaveBeenCalledWith(true)
+  expect(balance.mock.calls[0]?.[0]).toBe(true)
 })
 
 test("repeated manual refresh shares the in-flight request", async () => {

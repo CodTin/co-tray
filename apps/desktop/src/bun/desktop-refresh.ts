@@ -92,11 +92,18 @@ export function createDesktopRefresh(
       }
     }
   }
-  function expireHistoryDuringCollection(accountId: string) {
+  function expireOnce(accountId: string, collectedAccounts: Set<string>) {
+    if (collectedAccounts.has(accountId)) return
+    collectedAccounts.add(accountId)
     try {
       history.cleanupExpired(accountId)
     } catch {
       console.error("Unable to expire history during collection.")
+    }
+    try {
+      alerts?.prune(accountId)
+    } catch {
+      console.error("Unable to expire alerts during collection.")
     }
   }
   async function localIdentity() {
@@ -139,7 +146,7 @@ export function createDesktopRefresh(
     return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" }
   }
   const scheduler = createRefresh(
-    async () => {
+    async (_manual, collectedAccounts) => {
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
@@ -156,7 +163,7 @@ export function createDesktopRefresh(
               ? { authState: identity.authState }
               : {}),
           }
-        expireHistoryDuringCollection(accountId)
+        expireOnce(accountId, collectedAccounts)
         history.recordSample(
           undefined,
           undefined,
@@ -198,7 +205,7 @@ export function createDesktopRefresh(
       const result = await data.balance()
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const now = new Date().toISOString()
-      expireHistoryDuringCollection(identity.account.id)
+      expireOnce(identity.account.id, collectedAccounts)
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
       const balance = finiteMetric("balance" in result ? result.balance : undefined)
@@ -275,7 +282,7 @@ export function createDesktopRefresh(
       })
       return lastBalance
     },
-    async () => {
+    async (collectedAccounts) => {
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
@@ -288,7 +295,7 @@ export function createDesktopRefresh(
             ? { authState: identity.authState }
             : {}),
         }
-      expireHistoryDuringCollection(identity.account.id)
+      expireOnce(identity.account.id, collectedAccounts)
       const result = await data.sessions()
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null

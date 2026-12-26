@@ -39,7 +39,10 @@ export function createAlerts(path: string, now = () => new Date()) {
   db.run(
     `CREATE TABLE IF NOT EXISTS alert_failures (account_id TEXT PRIMARY KEY, count INTEGER NOT NULL)`,
   )
-  function prune(accountId: string, at: Date) {
+  db.run(
+    "CREATE INDEX IF NOT EXISTS alert_events_account_time ON alert_events(account_id, occurred_at)",
+  )
+  function prune(accountId: string, at = now()) {
     if (!accountId) throw new Error("Account is required")
     const cutoff = new Date(at.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
     db.run("DELETE FROM alert_events WHERE account_id = ? AND occurred_at <= ?", [
@@ -92,7 +95,6 @@ export function createAlerts(path: string, now = () => new Date()) {
     if (!accountId || !key) throw new Error("Account and rule are required")
     let created: AlertEvent | undefined
     const changed = db.transaction(() => {
-      prune(accountId, now())
       const previous = db
         .query("SELECT active FROM alert_states WHERE account_id = ? AND rule_key = ?")
         .get(accountId, key) as { active: number } | null
@@ -117,6 +119,7 @@ export function createAlerts(path: string, now = () => new Date()) {
   }
   return {
     rules,
+    prune,
     transition,
     subscribe(accountId: string, listener: (event: AlertEvent) => void) {
       if (!accountId) throw new Error("Account is required")

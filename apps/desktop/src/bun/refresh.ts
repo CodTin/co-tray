@@ -1,8 +1,8 @@
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 
 export function createRefresh<T, U>(
-  balance: (manual: boolean) => Promise<T>,
-  sessions: () => Promise<U>,
+  balance: (manual: boolean, collectedAccounts: Set<string>) => Promise<T>,
+  sessions: (collectedAccounts: Set<string>) => Promise<U>,
   onUpdate: (value: { balance?: T; sessions?: U }) => void = () => {},
   onReset: () => void = () => {},
   onProgress: (refreshing: boolean) => void = () => {},
@@ -18,12 +18,13 @@ export function createRefresh<T, U>(
   const refresh = (manual = false): Promise<{ balance: T; sessions: U }> => {
     if (!pending) {
       const current = generation
+      const collectedAccounts = new Set<string>()
       const operation = Promise.all([
-        balance(manual).then((value) => {
+        balance(manual, collectedAccounts).then((value) => {
           if (current === generation) onUpdate({ balance: value })
           return value
         }),
-        sessions().then((value) => {
+        sessions(collectedAccounts).then((value) => {
           if (current === generation) onUpdate({ sessions: value })
           return value
         }),

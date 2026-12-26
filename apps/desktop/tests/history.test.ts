@@ -153,6 +153,85 @@ test("failed retention cleanup rolls back and keeps the previous period", async 
   }
 })
 
+test("overlapping requests expire each account once per refresh, independent of rule count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-expiry-cycle-"))
+  const path = join(dir, "history.sqlite")
+  const desktop = createDesktopRefresh(
+    {
+      balance: async () => ({ balance: 100 }),
+      sessions: emptySessions,
+    },
+    path,
+  )
+  const db = new Database(path)
+  try {
+    await desktop.setHistoryRetention("test-account", 30)
+    for (const account of ["test-account", "other"]) {
+      db.run(
+        "INSERT INTO balance_history(account_id, collected_at, balance) VALUES (?, '2020-01-01', 1)",
+        [account],
+      )
+      db.run(
+        "INSERT INTO alert_events(account_id, occurred_at, type) VALUES (?, '2020-01-01', 'lowBalance')",
+        [account],
+      )
+    }
+    db.run("CREATE TABLE expiry_log (owner TEXT, source TEXT)")
+    for (const [table, columns] of [
+      ["balance_history", "collected_at, balance"],
+      ["alert_events", "occurred_at, type"],
+    ] as const) {
+      db.run(`CREATE TRIGGER track_${table} AFTER DELETE ON ${table} BEGIN
+        INSERT INTO expiry_log VALUES (OLD.account_id, '${table}');
+        INSERT INTO ${table} (account_id, ${columns}) VALUES (OLD.account_id, '2020-01-01', 1);
+      END`)
+    }
+    for (const count of [1, 2]) {
+      await Promise.all([desktop.refresh(), desktop.refresh(true)])
+      expect(
+        db
+          .query(
+            "SELECT owner, source, count(*) AS count FROM expiry_log GROUP BY owner, source ORDER BY source",
+          )
+          .all(),
+      ).toEqual([
+        { owner: "test-account", source: "alert_events", count },
+        { owner: "test-account", source: "balance_history", count },
+      ])
+    }
+  } finally {
+    db.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("retention uses account and timestamp ranges after upgrading legacy balances", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-expiry-plan-"))
+  const path = join(dir, "history.sqlite")
+  const db = new Database(path, { create: true })
+  db.run("CREATE TABLE balance_history(collected_at TEXT NOT NULL, balance REAL NOT NULL)")
+  const desktop = createDesktopRefresh({ balance: async () => ({}), sessions: emptySessions }, path)
+  try {
+    for (const [table, column, comparison] of [
+      ["balance_history", "collected_at", "<"],
+      ["alert_events", "occurred_at", "<="],
+    ] as const) {
+      const plan = db
+        .query<{ detail: string }, [string, string]>(
+          `EXPLAIN QUERY PLAN DELETE FROM ${table} WHERE account_id = ? AND ${column} ${comparison} ?`,
+        )
+        .get("test-account", "2020-01-01")
+      expect(plan?.detail).toContain(`SEARCH ${table}`)
+      expect(plan?.detail).toContain(`account_id=? AND ${column}<?`)
+    }
+  } finally {
+    db.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("an automatic retention failure does not stop new balance or session collection", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-monitoring-"))
   const path = join(dir, "history.sqlite")

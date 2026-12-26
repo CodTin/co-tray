@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { test, expect } from "bun:test"
+import { ok, rejects } from "node:assert/strict"
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,13 +9,17 @@ import { createAlerts } from "../src/bun/alerts"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
+import { createOAuthService } from "../src/bun/oauth-service"
 import { CodedError } from "../src/errors"
+import type { BalanceStatus, HistoryBalance, Session, SessionHistory } from "../src/rpc"
+
+async function emptySessions() {
+  return { sessions: [], complete: true }
+}
 
 test("cleanup discards a session collection already in flight", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-inflight-"))
-  let release!: (result: {
-    sessions: { endpoint: string; name: string; hardware: string }[]
-  }) => void
+  let release!: (result: { sessions: Session[]; complete: boolean }) => void
   let started!: () => void
   const waiting = new Promise<void>((resolve) => {
     started = resolve
@@ -35,9 +40,9 @@ test("cleanup discards a session collection already in flight", async () => {
     const pending = desktop.refresh()
     await waiting
     await desktop.clearHistory("a", "sessions")
-    release({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] })
+    release({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }], complete: false })
     const result = await pending
-    expect(result.sessions.errorCode).toBe("refreshCancelled")
+    expect(result.sessions).toMatchObject({ errorCode: "refreshCancelled" })
     expect(result.balance.errorCode).not.toBe("signedOut")
     expect((await desktop.queryHistory()).sessions).toEqual([])
   } finally {
@@ -58,18 +63,19 @@ test.each(["sessions", "all"] as const)(
         sessions: async () =>
           fail
             ? { error: "offline" }
-            : { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] },
+            : { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }], complete: false },
       },
       join(dir, "history.sqlite"),
     )
     try {
       const first = await desktop.refresh()
-      expect(first.sessions.sessions?.[0]?.firstObservedAt).toBeDefined()
+      expect(first.sessions).toMatchObject({ sessions: [{ firstObservedAt: expect.any(String) }] })
       await desktop.clearHistory("a", scope)
       fail = true
       const after = await desktop.refresh()
-      expect(after.sessions.sessions?.[0]?.firstObservedAt).toBeUndefined()
-      expect(after.sessions.sessions?.[0]?.lastObservedAt).toBeUndefined()
+      ok("sessions" in after.sessions && after.sessions.sessions?.[0], "Expected cached session")
+      expect(after.sessions.sessions[0].firstObservedAt).toBeUndefined()
+      expect(after.sessions.sessions[0].lastObservedAt).toBeUndefined()
     } finally {
       desktop.close()
       rmSync(dir, { recursive: true, force: true })
@@ -84,7 +90,7 @@ test("an unavailable window cannot turn a committed cleanup into an RPC failure"
     identity: async () => ({ id: "a", email: "a@example.com" }),
     subscription: async () => null,
     balance: async () => ({ balance: 1 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   let connected = true
   const desktop = createVerifiedDesktopRefresh(data, join(dir, "history.sqlite"), () => {
@@ -111,7 +117,7 @@ test("failed retention cleanup rolls back and keeps the previous period", async 
     {
       identity: async () => ({ id: "a", email: "a@example.com" }),
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     path,
   )
@@ -153,7 +159,10 @@ test("an automatic retention failure does not stop new balance or session collec
   const desktop = createDesktopRefresh(
     {
       balance: async () => ({ balance: 3 }),
-      sessions: async () => ({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] }),
+      sessions: async () => ({
+        sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }],
+        complete: false,
+      }),
     },
     path,
   )
@@ -225,7 +234,10 @@ test("Data alert and all cleanup survive restart and collection continues", asyn
   const data = {
     identity: async () => ({ id: account, email: `${account}@example.com` }),
     balance: async () => ({ balance: 1, rate: 1 }),
-    sessions: async () => ({ sessions: [{ endpoint: account, name: account, hardware: "CPU" }] }),
+    sessions: async () => ({
+      sessions: [{ endpoint: account, name: account, hardware: "CPU" }],
+      complete: false,
+    }),
   }
   let desktop = createVerifiedDesktopRefresh(data, path)
   try {
@@ -271,7 +283,7 @@ test("in-flight all-history cleanup cannot delete after account switch", async (
             })
           : Promise.resolve({ id: "a", email: "a@example.com" }),
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
   )
@@ -281,7 +293,7 @@ test("in-flight all-history cleanup cannot delete after account switch", async (
     const pending = desktop.clearHistory("a", "all")
     desktop.invalidate()
     release({ id: "a", email: "a@example.com" })
-    await expect(pending).rejects.toThrow()
+    await rejects(pending)
     block = false
     expect((await desktop.queryHistory()).samples).toHaveLength(1)
     expect((await desktop.alertEvents()).events.length).toBeGreaterThan(0)
@@ -297,7 +309,10 @@ test("history retains the last known session name when CLI names are unavailable
   const desktop = createDesktopRefresh(
     {
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [{ endpoint: "one", name, hardware: "CPU" }] }),
+      sessions: async () => ({
+        sessions: [{ endpoint: "one", name, hardware: "CPU" }],
+        complete: false,
+      }),
     },
     join(dir, "history.sqlite"),
   )
@@ -322,7 +337,7 @@ test("history records an identity failure only for the already verified account"
         return { id: "a", email: "a@example.com" }
       },
       balance: async () => ({ balance: 3, rate: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
   )
@@ -400,23 +415,15 @@ test("history usage and cleanup preserve other accounts and unowned rows", () =>
 
     const remaining = new Database(path, { readonly: true })
     expect(
-      (
-        remaining
-          .query("SELECT COUNT(*) AS count FROM balance_history WHERE account_id IS NULL")
-          .get() as {
-          count: number
-        }
-      ).count,
-    ).toBe(1)
+      remaining
+        .query("SELECT COUNT(*) AS count FROM balance_history WHERE account_id IS NULL")
+        .get(),
+    ).toEqual({ count: 1 })
     expect(
-      (
-        remaining
-          .query("SELECT COUNT(*) AS count FROM session_history WHERE account_id IS NULL")
-          .get() as {
-          count: number
-        }
-      ).count,
-    ).toBe(1)
+      remaining
+        .query("SELECT COUNT(*) AS count FROM session_history WHERE account_id IS NULL")
+        .get(),
+    ).toEqual({ count: 1 })
     remaining.close()
   } finally {
     history.close()
@@ -432,14 +439,14 @@ test("cleanup rejects a changed account before deleting history", async () => {
     {
       identity: async () => ({ id: accountId, email: `${accountId}@example.com` }),
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     path,
   )
   try {
     await desktop.refresh()
     accountId = "account-b"
-    await expect(desktop.clearHistory("account-a", "balanceRate")).rejects.toThrow()
+    await rejects(desktop.clearHistory("account-a", "balanceRate"))
     desktop.close()
     const history = createHistory(path)
     try {
@@ -467,7 +474,7 @@ test("runtime specs from an old account cannot enter the new account", async () 
     {
       identity: async () => ({ id: "account-a", email: "a@example.com" }),
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
       runtimeSpecs: async () => {
         runtimeStartedResolve()
         return new Promise((resolve) => {
@@ -500,7 +507,7 @@ test("runtime specs from an old account cannot enter the new account", async () 
 test("history hides estimated creation times and never ends omitted sessions", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-observations-"))
   const path = join(dir, "history.sqlite")
-  let sessions: any[] = [
+  let sessions: Session[] = [
     {
       endpoint: "one",
       name: "same",
@@ -600,10 +607,9 @@ test("refresh persists valid balances across restarts without sensitive response
     await desktop.refresh()
     desktop.close()
     const db = new Database(path, { readonly: true })
-    const rows = db.query("SELECT * FROM balance_history ORDER BY rowid").all() as {
-      balance: number
-      collected_at: string
-    }[]
+    const rows = db
+      .query<HistoryBalance, []>("SELECT balance, collected_at FROM balance_history ORDER BY rowid")
+      .all()
     db.close()
     expect(rows.map((row) => row.balance)).toEqual([0, 0, 4.5])
     for (const row of rows) expect(new Date(row.collected_at).toISOString()).toBe(row.collected_at)
@@ -637,12 +643,18 @@ test("refresh retains sessions by endpoint across restarts even when balance fai
     let desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     desktop.close()
-    sessions = [{ ...sessions[0]!, hardware: "A100" }, sessions[1]!]
+    sessions = sessions.map((session) =>
+      session.endpoint === "one" ? { ...session, hardware: "A100" } : session,
+    )
     desktop = createDesktopRefresh(data, path)
     await desktop.refresh()
     desktop.close()
     const db = new Database(path, { readonly: true })
-    const rows = db.query("SELECT * FROM session_history ORDER BY endpoint").all() as any[]
+    const rows = db
+      .query<Pick<SessionHistory, "first_observed_at" | "last_observed_at">, []>(
+        "SELECT * FROM session_history ORDER BY endpoint",
+      )
+      .all()
     db.close()
     expect(rows).toHaveLength(2)
     expect(rows[0]).toMatchObject({
@@ -672,14 +684,14 @@ test("refresh retains sessions by endpoint across restarts even when balance fai
 test("unverified session lists do not change activity across restarts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-activity-"))
   const path = join(dir, "history.sqlite")
-  let result: any = {
+  let result: { sessions: Session[]; complete: boolean } | { error: string } = {
     sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }],
     complete: true,
   }
   const data = { balance: async () => ({ error: "offline" }), sessions: async () => result }
   const rows = () => {
     const db = new Database(path, { readonly: true })
-    const records = db.query("SELECT * FROM session_history ORDER BY endpoint").all() as any[]
+    const records = db.query("SELECT * FROM session_history ORDER BY endpoint").all()
     db.close()
     return records
   }
@@ -689,10 +701,13 @@ test("unverified session lists do not change activity across restarts", async ()
     expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
     result = { error: "offline" }
     await desktop.refresh()
-    result = { sessions: [], error: "incomplete" }
-    await desktop.refresh()
-    expect(rows()[0].active).toBe(1)
-    result = { sessions: [] }
+    result = { error: "incomplete" }
+    expect((await desktop.refresh()).sessions).toMatchObject({
+      error: "incomplete",
+      sessions: [{ endpoint: "one" }],
+    })
+    expect(rows()[0]).toMatchObject({ active: 1 })
+    result = { sessions: [], complete: false }
     await desktop.refresh()
     expect(rows()[0]).toMatchObject({ active: 1, ended_at: null })
     desktop.close()
@@ -722,7 +737,7 @@ test("migrating observations without activity evidence leaves activity unknown",
     old.run("INSERT INTO session_history VALUES ('one', 'one', 'CPU', NULL, NULL, 'first', 'last')")
     old.close()
     const desktop = createDesktopRefresh(
-      { balance: async () => ({ balance: 0 }), sessions: async () => ({ sessions: [] }) },
+      { balance: async () => ({ balance: 0 }), sessions: emptySessions },
       path,
     )
     desktop.close()
@@ -741,7 +756,7 @@ test("history failures do not stop monitoring or overwrite corrupt data", async 
   const dir = mkdtempSync(join(tmpdir(), "co-tray-corrupt-"))
   const path = join(dir, "history.sqlite")
   writeFileSync(path, "corrupt history")
-  const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
+  const data = { balance: async () => ({ balance: 2 }), sessions: emptySessions }
   try {
     const desktop = createDesktopRefresh(data, path)
     expect((await desktop.refresh()).balance).toMatchObject({ balance: 2 })
@@ -755,7 +770,7 @@ test("history failures do not stop monitoring or overwrite corrupt data", async 
 test("new history database is private", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-private-"))
   const path = join(dir, "private", "history.sqlite")
-  const data = { balance: async () => ({ balance: 2 }), sessions: async () => ({ sessions: [] }) }
+  const data = { balance: async () => ({ balance: 2 }), sessions: emptySessions }
   try {
     const desktop = createDesktopRefresh(data, path)
     if (process.platform !== "win32") {
@@ -878,7 +893,7 @@ test("closing prevents late writes and future refreshes", async () => {
           release = resolve
           started()
         }),
-      sessions: async () => ({ sessions: [], complete: true }),
+      sessions: emptySessions,
     },
     path,
     (value) => updates.push(value),
@@ -891,7 +906,7 @@ test("closing prevents late writes and future refreshes", async () => {
     release({ balance: 1 })
     await pending
     expect(updates).toEqual(updatesBeforeClose)
-    await expect(desktop.refresh()).rejects.toThrow("Refresh closed")
+    await rejects(desktop.refresh(), /Refresh closed/)
     const db = new Database(path, { readonly: true })
     expect(db.query("SELECT count(*) as count FROM balance_history").get()).toEqual({ count: 0 })
     db.close()
@@ -1112,25 +1127,27 @@ test("history rolls back a complete observation if one session cannot be saved",
   const dir = mkdtempSync(join(tmpdir(), "co-tray-history-transaction-"))
   const path = join(dir, "history.sqlite")
   const history = createHistory(path)
+  const db = new Database(path)
   try {
     const session = { endpoint: "one", name: "one", hardware: "CPU" }
     history.recordSessions([session], true, Date.parse("2025-01-01T00:00:00Z"), "test-account")
+    db.run(`CREATE TRIGGER reject_session BEFORE INSERT ON session_history
+      WHEN NEW.endpoint = 'two' BEGIN SELECT RAISE(ABORT, 'blocked'); END`)
     history.recordSessions(
       [
         { ...session, hardware: "T4" },
-        { ...session, endpoint: "two", name: null as unknown as string },
+        { ...session, endpoint: "two" },
       ],
       true,
       Date.parse("2025-01-02T00:00:00Z"),
       "test-account",
     )
-    history.close()
-    const db = new Database(path, { readonly: true })
     expect(db.query("SELECT endpoint, hardware, active FROM session_history").all()).toEqual([
       { endpoint: "one", hardware: "CPU", active: 1 },
     ])
-    db.close()
   } finally {
+    db.close()
+    history.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -1248,7 +1265,7 @@ test("shortening retention never expires a different account on switch or restar
     identity: async () => ({ id, email: id + "@example.com" }),
     subscription: async () => null,
     balance: async () => ({ balance: 3 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   const seed = createHistory(path)
   seed.recordBalance(1, old, "a")
@@ -1290,7 +1307,7 @@ test("retention cannot change if the account switches during verification", asyn
     identity: async () => (blocked ? pending.promise : account),
     subscription: async () => null,
     balance: async () => ({ balance: 3 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   const seed = createHistory(path)
   seed.recordBalance(1, "2020-01-01T00:00:00.000Z", "a")
@@ -1329,7 +1346,7 @@ test("retention cleanup runs after restart and collection continues", async () =
     {
       identity: async () => ({ id: "account", email: "account@example.com" }),
       balance: async () => ({ balance: 3 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     path,
   )
@@ -1353,7 +1370,7 @@ test("shortening retention immediately cleans the currently verified account", a
     {
       identity: async () => ({ id: "account", email: "account@example.com" }),
       balance: async () => ({ balance: 2 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     path,
   )
@@ -1447,7 +1464,7 @@ test("missing credentials still prompt the user to sign in", async () => {
         throw new Error("Sign in required")
       },
       balance: async () => ({ balance: 5 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
   )
@@ -1469,6 +1486,7 @@ test("history RPC uses the verified account for matching endpoints", async () =>
   let id = "a"
   const data = {
     identity: async () => ({ id, email: `${id}@example.com` }),
+    subscription: async () => null,
     balance: async () => ({ balance: id === "a" ? 1 : 2 }),
     sessions: async () => ({
       sessions: [{ endpoint: "same", name: "same", hardware: id }],
@@ -1531,8 +1549,9 @@ test("history RPC applies retention only to the verified account", async () => {
   let id = "account-a"
   const data = {
     identity: async () => ({ id, email: `${id}@example.com` }),
+    subscription: async () => null,
     balance: async () => ({ balance: 3 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   const desktop = createVerifiedDesktopRefresh(data, path)
   try {
@@ -1556,7 +1575,7 @@ test("history RPC returns a stable error code when loading fails", async () => {
   const { accountRequests } = await import("../src/bun/account-rpc")
   const dir = mkdtempSync(join(tmpdir(), "co-tray-history-error-rpc-"))
   const desktop = createDesktopRefresh(
-    { balance: async () => ({ balance: 1 }), sessions: async () => ({ sessions: [] }) },
+    { balance: async () => ({ balance: 1 }), sessions: emptySessions },
     join(dir, "history.sqlite"),
   )
   const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
@@ -1614,7 +1633,7 @@ test("late account responses cannot enter the new account history", async () => 
             started()
           })
         : Promise.resolve({ balance: 2 }),
-    sessions: async () => ({ sessions: [], complete: true }),
+    sessions: emptySessions,
   }
   const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"), (value) =>
     updates.push(value),
@@ -1666,27 +1685,29 @@ test("sign out stops collection, rejects late responses, and restores only the r
       sessions: [{ endpoint: "same", name: "same", hardware: id ?? "none" }],
       complete: true,
     }),
-    signOut: async () => {
+  }
+  const credentials = {
+    load: async () => id,
+    save: async (value: string) => {
+      id = value
+    },
+    delete: async () => {
       id = undefined
     },
-    signIn: async () => {
-      id = "a"
-    },
-    cancelSignIn: () => {},
-    changeClientId: async () => {},
-    setClientSecret: () => {},
   }
+  const clientId = "example.apps.googleusercontent.com"
+  const oauth = createOAuthService(clientId, credentials, async () => {})
   const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"), (value) =>
     updates.push(value),
   )
   const auth = createDesktopAuth({
-    clientId: "example.apps.googleusercontent.com",
+    clientId,
     hasClientSecret: true,
     configDir: dir,
     configFile: join(dir, "client"),
-    oauth: data as any,
+    oauth: { ...oauth, signIn: () => credentials.save("a") },
     refresh: desktop,
-    loadRefreshToken: async () => id,
+    loadRefreshToken: credentials.load,
     saveClientSecret: async () => {},
     deleteClientSecret: async () => {},
     onSignedOut: () => {},
@@ -1708,10 +1729,10 @@ test("sign out stops collection, rejects late responses, and restores only the r
     expect(updates).toEqual([])
     await desktop.refresh()
     expect(updates).toEqual([])
-    await expect(desktop.queryHistory()).rejects.toThrow()
+    await rejects(desktop.queryHistory())
     expect(await auth.oauthSignedIn()).toBe(false)
     delayed = false
-    expect(await auth.signIn({ clientId: "example.apps.googleusercontent.com" })).toEqual({})
+    expect(await auth.signIn({ clientId })).toEqual({})
     const restored = await desktop.queryHistory()
     expect(restored.balances.map((row) => row.balance).every((value) => value === 1)).toBe(true)
     expect(restored.balances.length).toBeGreaterThan(0)
@@ -1724,19 +1745,20 @@ test("sign out stops collection, rejects late responses, and restores only the r
     })
   } finally {
     desktop.close()
+    oauth.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
 test("refresh exposes independent account metrics and their last successful times", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-metrics-"))
-  let metrics: any = { balance: 0, rate: 0, assignmentsCount: 0 }
+  let metrics: BalanceStatus = { balance: 0, rate: 0, assignmentsCount: 0 }
   const desktop = createDesktopRefresh(
-    { balance: async () => metrics, sessions: async () => ({ sessions: [] }) },
+    { balance: async () => metrics, sessions: emptySessions },
     join(dir, "history.sqlite"),
   )
   try {
-    const first = (await desktop.refresh()).balance
+    const first: BalanceStatus = (await desktop.refresh()).balance
     expect(first).toMatchObject({ balance: 0, rate: 0, assignmentsCount: 0 })
     expect(first.updatedAt).toBeDefined()
     expect(first.rateUpdatedAt).toBeDefined()
@@ -1764,11 +1786,12 @@ test("history RPC preserves independent metric samples and gaps across offline r
   const dir = mkdtempSync(join(tmpdir(), "co-tray-metric-history-"))
   const path = join(dir, "history.sqlite")
   let id = "a"
-  let metrics: { balance?: number; rate?: number; error?: string } = { balance: 0, rate: 0 }
+  let metrics: BalanceStatus = { balance: 0, rate: 0 }
   const data = {
     identity: async () => ({ id, email: `${id}@example.com` }),
+    subscription: async () => null,
     balance: async () => metrics,
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   let desktop = createDesktopRefresh(data, path)
   try {
@@ -1824,7 +1847,9 @@ test("history RPC preserves independent metric samples and gaps across offline r
     ])
     for (const sample of result.samples)
       expect(new Date(sample.collected_at).toISOString()).toBe(sample.collected_at)
-    const at = result.samples[0].collected_at
+    const [firstSample] = result.samples
+    ok(firstSample, "Expected a collected metric sample")
+    const at = firstSample.collected_at
     const bounded = await view.request.history({ start: at, end: at })
     expect(bounded.samples).toEqual(result.samples.filter((sample) => sample.collected_at === at))
     expect((await view.request.history({ start: "2100-01-01T00:00:00.000Z" })).samples).toEqual([])
@@ -1856,8 +1881,9 @@ test("history RPC migrates old balances without inventing rates and applies incl
   db.close()
   const data = {
     identity: async () => ({ id: "a", email: "a@example.com" }),
+    subscription: async () => null,
     balance: async () => ({ error: "offline" }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   const desktop = createDesktopRefresh(data, path)
   const main = defineElectrobunRPC<import("../src/rpc").DesktopRPC, "bun">("bun", {
@@ -1908,7 +1934,7 @@ test("refresh RPC broadcasts progress while an automatic collection is pending",
         new Promise((resolve) => {
           finish = resolve
         }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
     (value) => updates.push(value),
@@ -1939,7 +1965,7 @@ test("offline restart restores only the trusted account's last valid metrics and
     },
     trustedIdentity: async () => ({ id: account, email: "test@example.com" }),
     balance: async () => ({ balance: account === "A" ? 11 : 22, rate: account === "A" ? 1 : 2 }),
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   try {
     let desktop = createDesktopRefresh(data, path)
@@ -1952,22 +1978,22 @@ test("offline restart restores only the trusted account's last valid metrics and
     account = "A"
     offline = true
     desktop = createDesktopRefresh(data, path)
-    const stale = await desktop.refresh()
-    expect(stale.balance).toMatchObject({
+    const stale: BalanceStatus = (await desktop.refresh()).balance
+    expect(stale).toMatchObject({
       balance: 11,
       rate: 1,
       error: "Unable to verify Google identity.",
       balanceError: "Unable to verify Google identity.",
       rateError: "Unable to verify Google identity.",
     })
-    expect(stale.balance.updatedAt).toBeDefined()
-    expect(stale.balance.rateUpdatedAt).toBeDefined()
+    expect(stale.updatedAt).toBeDefined()
+    expect(stale.rateUpdatedAt).toBeDefined()
     offline = false
-    const recovered = await desktop.refresh()
-    expect(recovered.balance).toMatchObject({ balance: 11, rate: 1 })
-    expect(recovered.balance.error).toBeUndefined()
-    expect(recovered.balance.balanceError).toBeUndefined()
-    expect(recovered.balance.rateError).toBeUndefined()
+    const recovered: BalanceStatus = (await desktop.refresh()).balance
+    expect(recovered).toMatchObject({ balance: 11, rate: 1 })
+    expect(recovered.error).toBeUndefined()
+    expect(recovered.balanceError).toBeUndefined()
+    expect(recovered.rateError).toBeUndefined()
     desktop.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -1983,7 +2009,7 @@ test("partial collection failure restores each last valid metric without crossin
     identity: async () => ({ id: account, email: "test@example.com" }),
     balance: async () =>
       failure ? { rate: 3, error: "Balance unavailable." } : { balance: 13, rate: 2 },
-    sessions: async () => ({ sessions: [] }),
+    sessions: emptySessions,
   }
   try {
     let desktop = createDesktopRefresh(data, path)
@@ -1991,18 +2017,18 @@ test("partial collection failure restores each last valid metric without crossin
     desktop.close()
     failure = true
     desktop = createDesktopRefresh(data, path)
-    const result = await desktop.refresh()
-    expect(result.balance).toMatchObject({
+    const result: BalanceStatus = (await desktop.refresh()).balance
+    expect(result).toMatchObject({
       balance: 13,
       rate: 3,
       balanceError: "Balance unavailable.",
     })
-    expect(result.balance.rateError).toBeUndefined()
+    expect(result.rateError).toBeUndefined()
     desktop.close()
     account = "B"
     desktop = createDesktopRefresh(data, path)
-    const other = await desktop.refresh()
-    expect(other.balance.balance).toBeUndefined()
+    const other: BalanceStatus = (await desktop.refresh()).balance
+    expect(other.balance).toBeUndefined()
     desktop.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -2020,12 +2046,12 @@ test("refresh RPC preserves account isolation and reports coded authorization fa
         return { id: account, email: `${account}@example.com` }
       },
       balance: async () => ({ balance: account === "a" ? 8 : 3 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
   )
   try {
-    expect((await desktop.refresh()).balance.balance).toBe(8)
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 8 })
     denied = true
     const failed = (await desktop.refresh()).balance
     expect(failed).toMatchObject({
@@ -2036,7 +2062,7 @@ test("refresh RPC preserves account isolation and reports coded authorization fa
     desktop.invalidate()
     account = "b"
     denied = false
-    expect((await desktop.refresh()).balance.balance).toBe(3)
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 3 })
     expect((await desktop.queryHistory()).balances.map((row) => row.balance)).toEqual([3])
   } finally {
     desktop.close()
@@ -2052,7 +2078,7 @@ test("unauthorized identity retains its old message and requests sign in", async
         throw new CodedError("identityUnauthorized", "changed diagnostic")
       },
       balance: async () => ({ balance: 1 }),
-      sessions: async () => ({ sessions: [] }),
+      sessions: emptySessions,
     },
     join(dir, "history.sqlite"),
   )
@@ -2081,8 +2107,7 @@ test.each(["tokenExchange", "keychainSave"] as const)(
     )
     try {
       const result = await desktop.refresh()
-      expect(result.balance.errorCode).toBe(code)
-      expect(result.balance.balanceErrorCode).toBe(code)
+      expect(result.balance).toMatchObject({ errorCode: code, balanceErrorCode: code })
       expect(result.sessions).toMatchObject({ errorCode: code })
       expect(result.balance.error).not.toContain("internal diagnostic")
     } finally {

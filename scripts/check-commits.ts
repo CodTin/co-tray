@@ -57,11 +57,15 @@ if (merges.stdout.trim()) {
     if (separator < 0) continue
     const hash = line.slice(0, separator)
     const subject = line.slice(separator + 1)
-    const mergeResult = spawnSync(commitlint, ["exec", "commitlint"], {
-      encoding: "utf8",
-      input: `${subject}\n`,
-      shell: process.platform === "win32",
-    })
+    const mergeResult = spawnSync(
+      commitlint,
+      ["exec", "commitlint", "--config", "commitlint.merge.config.mjs"],
+      {
+        encoding: "utf8",
+        input: `${subject}\n`,
+        shell: process.platform === "win32",
+      },
+    )
 
     if (mergeResult.error)
       fail(`could not run commitlint for merge ${hash}: ${mergeResult.error.message}`)

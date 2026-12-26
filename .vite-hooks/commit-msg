@@ -1,2 +1,6 @@
 #!/bin/sh
-pnpm exec commitlint --edit "$1"
+if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+  pnpm exec commitlint --config commitlint.merge.config.mjs --edit "$1"
+else
+  pnpm exec commitlint --edit "$1"
+fi

@@ -1162,10 +1162,10 @@ test("Overview navigation remains safe when target page content is unavailable",
   expect(usage?.getAttribute("data-dashboard-intent")).toBe("rate")
 })
 
-test("Sessions page defaults to Active and switches to persisted History", async () => {
-  const rpc = dashboardRpc({
+function sessionsNavigationRpc() {
+  return dashboardRpc({
     refreshPanel: async () => ({
-      balance: { balance: 1 },
+      balance: { balance: 1, assignmentsCount: 2 },
       sessions: {
         complete: true,
         sessions: [{ name: "live", endpoint: "runtime-live", hardware: "T4" }],
@@ -1190,7 +1190,10 @@ test("Sessions page defaults to Active and switches to persisted History", async
       ],
     }),
   })
-  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+}
+
+test("Sessions page defaults to Active and switches to persisted History", async () => {
+  render(<Dashboard rpc={sessionsNavigationRpc()} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
   openPage("Sessions")
   expect(screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected")).toBe("true")
@@ -1200,6 +1203,27 @@ test("Sessions page defaults to Active and switches to persisted History", async
   expect(await screen.findByText("old")).toBeTruthy()
   expect(screen.getByText("Ended")).toBeTruthy()
 })
+
+test.each([/^Active\s*2$/, /View all/])(
+  "Overview %s opens Active at the top after browsing filtered History",
+  async (entry) => {
+    render(<Dashboard rpc={sessionsNavigationRpc()} subscribe={() => () => {}} />)
+    await screen.findByText("1.00 CU")
+    openPage("Sessions")
+    fireEvent.click(screen.getByRole("tab", { name: "History" }))
+    const page = screen.getByRole("region", { name: "Sessions page" })
+    const search = await within(page).findByRole("searchbox", { name: "Search sessions" })
+    fireEvent.change(search, { target: { value: "old run" } })
+    page.scrollTop = 130
+    openPage("Overview")
+    fireEvent.click(screen.getByRole("button", { name: entry }))
+    const active = screen.getByRole("tab", { name: "Active" })
+    expect(active.getAttribute("aria-selected")).toBe("true")
+    expect(within(page).getByText("live")).toBeTruthy()
+    expect(page.scrollTop).toBe(0)
+    expect(document.activeElement).toBe(active)
+  },
+)
 
 test("session history failure uses the stable translated error boundary", async () => {
   const rpc = dashboardRpc({
@@ -1525,7 +1549,7 @@ test("Usage distinguishes missing rate from balance history and query failure", 
   view.unmount()
 })
 
-test("Overview metric navigation lands on its matching Usage chart", async () => {
+function usageNavigationRpc() {
   const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
@@ -1541,18 +1565,91 @@ test("Overview metric navigation lands on its matching Usage chart", async () =>
     ],
     sessions: [],
   })
-  const rpc = dashboardRpc({
+  return dashboardRpc({
     refreshPanel: async () => ({
       balance: { balance: 1, rate: 2 },
       sessions: { complete: true, sessions: [] },
     }),
     history,
   })
+}
+
+test("Overview metric navigation lands on its matching Usage chart", async () => {
+  const rpc = usageNavigationRpc()
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
   fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
   expect(await screen.findByRole("img", { name: "CU rate history" })).toBeTruthy()
   expect(document.querySelector('[data-dashboard-chart="rate"]')).toBe(document.activeElement)
+})
+
+test.each([
+  ["balance", ""],
+  ["rate", "2026-01-01"],
+])("Overview opens the %s chart despite an unusable custom range", async (metric, end) => {
+  render(<Dashboard rpc={usageNavigationRpc()} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  openPage("Usage")
+  fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
+  fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-02" } })
+  if (end) fireEvent.change(screen.getByLabelText("End date"), { target: { value: end } })
+  openPage("Overview")
+  fireEvent.click(document.querySelector(`[data-dashboard-navigation="usage:${metric}"]`)!)
+  expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("data-dashboard-chart")).toBe(metric),
+  )
+})
+
+test("Overview keeps a valid Usage filter and focuses the chart only once per visit", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  render(
+    <Dashboard
+      rpc={usageNavigationRpc()}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  openPage("Usage")
+  const range = screen.getByLabelText("Date range") as HTMLSelectElement
+  fireEvent.change(range, { target: { value: "30" } })
+  await screen.findByRole("img", { name: "CU rate history" })
+  for (const metric of ["rate", "balance", "balance"]) {
+    openPage("Overview")
+    fireEvent.click(document.querySelector(`[data-dashboard-navigation="usage:${metric}"]`)!)
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-dashboard-chart")).toBe(metric),
+    )
+    expect(range.value).toBe("30")
+    range.focus()
+    act(() => {
+      push?.({ refreshing: true })
+      push?.({ refreshing: false })
+    })
+    await screen.findByRole("img", { name: "CU rate history" })
+    expect(document.activeElement).toBe(range)
+  }
+})
+
+test("a delayed Usage response leaves focus on the date controls when the user starts editing", async () => {
+  const rpc = usageNavigationRpc()
+  const pending = Promise.withResolvers<void>()
+  const history = rpc.request.history
+  rpc.request.history = async (range) => {
+    await pending.promise
+    return history(range)
+  }
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:balance"]')!)
+  const range = screen.getByLabelText("Date range")
+  range.focus()
+  pending.resolve()
+  await screen.findByRole("img", { name: "Balance history" })
+  expect(document.activeElement).toBe(range)
 })
 
 test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {

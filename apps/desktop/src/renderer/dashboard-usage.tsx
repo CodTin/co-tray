@@ -1,5 +1,5 @@
 import type { Electroview } from "electrobun/view"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import type { ErrorCode } from "../errors"
 import { type DesktopRPC, type HistoryResponse } from "../rpc"
@@ -49,6 +49,11 @@ export function UsagePage({
     () => historyQueryRange(dateRange, startDate, endDate),
     [dateRange, startDate, endDate],
   )
+  const [previousIntent, setPreviousIntent] = useState<DashboardNavigationIntent | null>(null)
+  if (navigationIntent !== previousIntent) {
+    setPreviousIntent(navigationIntent)
+    if (navigationIntent?.page === "Usage" && queryRange === null) setDateRange("7")
+  }
   const customRangeInvalid =
     dateRange === "custom" &&
     Boolean(startDate && endDate) &&
@@ -95,16 +100,27 @@ export function UsagePage({
           ? "ready"
           : "empty"
 
+  const pendingChart = useRef<string | null>(null)
   useEffect(() => {
-    if (!active || !navigationIntent || navigationIntent.page !== "Usage") return
-    const target = document.getElementById(`usage-${navigationIntent.intent}-history`)
+    pendingChart.current =
+      active && navigationIntent?.page === "Usage" ? navigationIntent.intent : null
+  }, [active, navigationIntent])
+
+  useEffect(() => {
+    if (!pendingChart.current || state === "loading") return
+    const target = document.getElementById(`usage-${pendingChart.current}-history`)
+    pendingChart.current = null
     if (!target) return
     target.scrollIntoView?.({ block: "start" })
     target.focus({ preventScroll: true })
-  }, [active, navigationIntent, result, state])
+  }, [active, navigationIntent, state])
 
   const controls = (
-    <div>
+    <div
+      onFocus={() => {
+        pendingChart.current = null
+      }}
+    >
       <label>
         {t("dateRange")}{" "}
         <select

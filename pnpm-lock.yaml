@@ -193,7 +193,7 @@ catalogs:
       specifier: ^4.0.3
       version: 4.0.3
     '@playwright/test':
-      specifier: ^1.58
+      specifier: ^1.66
       version: 1.66.0
     '@t3-oss/env-core':
       specifier: ^0.13

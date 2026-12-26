@@ -8,7 +8,7 @@ catalog:
   "vite-plus": 1.11.1
   "typescript": "^6"
   "@types/node": "^24"
-  "@playwright/test": "^1.58"
+  "@playwright/test": "^1.66"
   "react": "^19"
   "react-dom": "^19"
   "@types/react": "^19"

@@ -4,6 +4,7 @@ import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-inter
 import {
   normalizeSessions,
   type BalanceStatus,
+  type AlertEvent,
   type AlertRules,
   type DesktopRPC,
   type HistoryCleanupScope,
@@ -11,7 +12,7 @@ import {
   type Session,
 } from "../rpc"
 import { AccountOperationCancelled } from "./account-errors"
-import { createAlerts, type AlertEvent } from "./alerts"
+import { createAlerts } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -44,7 +45,7 @@ export function createDesktopRefresh(
   let collectionGeneration = 0
   const alertSubscriptions = new Set<() => void>()
   let closed = false
-  let paused = initiallyPaused
+  let paused: "signedOut" | "switching" | undefined = initiallyPaused ? "signedOut" : undefined
   let verifiedAccountId: string | undefined
   const balanceOutcomes = new WeakMap<
     object,
@@ -141,7 +142,7 @@ export function createDesktopRefresh(
     errorCode: ErrorCode
     authState?: "signedOut" | "required"
   } {
-    if (current !== generation)
+    if (paused === "signedOut" || (current !== generation && paused !== "switching"))
       return { error: errorText("signedOut"), errorCode: "signedOut", authState: "signedOut" }
     return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" }
   }
@@ -347,34 +348,27 @@ export function createDesktopRefresh(
           : metrics.outcome === "failure" || sessionError
             ? "failure"
             : "success"
+      const updated: BalanceStatus = { ...balance }
+      if (sessionAuth) updated.authState = "required"
       try {
         alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
-        if (alerts) {
-          const updated = { ...balance, alerts: alerts.active(metrics.accountId) }
-          lastBalance = updated
-          onUpdate({ balance: updated })
-          return { balance: updated, sessions }
-        }
+        if (alerts) updated.alerts = alerts.active(metrics.accountId)
       } catch {
         console.error("Unable to save collection alert.")
       }
-      return { balance, sessions }
+      lastBalance = updated
+      const snapshot = { balance: updated, sessions }
+      onUpdate(snapshot)
+      return snapshot
     },
   )
   return {
-    refresh: (manual = false) =>
-      closed
-        ? Promise.reject(new Error("Refresh closed"))
-        : paused
-          ? Promise.resolve({
-              balance: {
-                error: "Signed out.",
-                errorCode: "signedOut" as const,
-                authState: "signedOut" as const,
-              },
-              sessions: { error: "Signed out." },
-            })
-          : scheduler.refresh(manual),
+    refresh: (manual = false) => {
+      if (closed) return Promise.reject(new Error("Refresh closed"))
+      if (!paused) return scheduler.refresh(manual)
+      const result = cancelledRefresh(generation)
+      return Promise.resolve({ balance: result, sessions: result })
+    },
     invalidate: () => scheduler.invalidate(),
     settle: () => scheduler.settle(),
     start: () => {
@@ -454,7 +448,7 @@ export function createDesktopRefresh(
       const id = await this.alertAccount()
       if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
       const unsubscribe = alerts.subscribe(id, (event) => {
-        if (current === generation && !closed && !paused) listener(event)
+        if (!closed && !paused && alertSubscriptions.has(unsubscribe)) listener(event)
       })
       alertSubscriptions.add(unsubscribe)
       return () => {
@@ -512,19 +506,20 @@ export function createDesktopRefresh(
       return result
     },
     pause: () => {
-      paused = true
+      paused = "signedOut"
       scheduler.stop()
       scheduler.invalidate()
     },
     pauseAndSettle: async () => {
-      paused = true
+      paused = "switching"
       scheduler.stop()
-      scheduler.invalidate()
+      generation++
+      scheduler.invalidate(false)
       await scheduler.settle()
     },
     resume: () => {
       if (closed) return
-      paused = false
+      paused = undefined
       scheduler.start()
     },
     close: () => {

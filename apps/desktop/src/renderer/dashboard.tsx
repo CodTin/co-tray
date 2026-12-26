@@ -12,7 +12,7 @@ import {
   type DeviceTheme,
   type TrayDisplayMode,
 } from "../device-settings"
-import { errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
+import { authState, errorText, legacyErrorCode, type ErrorCode, type ErrorInfo } from "../errors"
 import {
   DEFAULT_REFRESH_INTERVAL,
   normalizeRefreshInterval,
@@ -21,6 +21,7 @@ import {
 } from "../refresh-interval"
 import {
   normalizeSessions,
+  refreshCancelled,
   type AccountIdentity,
   type BalanceStatus,
   type HardwareDistribution,
@@ -132,14 +133,6 @@ function preserveCached(previous: BalanceStatus | null, next: BalanceStatus): Ba
     delete result.assignmentsErrorCode
   }
   return result
-}
-
-function authState(value: BalanceStatus) {
-  if (value.authState) return value.authState
-  const code = value.errorCode ?? (value.error ? legacyErrorCode(value.error) : undefined)
-  if (code === "signedOut") return "signedOut"
-  if (code === "signInRequired" || code === "permissionDenied") return "required"
-  return undefined
 }
 
 function balanceSampleIsValid(sample: HistorySample) {
@@ -465,6 +458,7 @@ export function Dashboard({
     const historyCurrent = historyGeneration.current
     const unsubscribe = subscribe(
       (value) => {
+        if (refreshCancelled(value)) return
         if (value.refreshing !== undefined) {
           setRefreshing(value.refreshing)
           if (value.refreshing) refreshInProgress.current = true
@@ -504,6 +498,7 @@ export function Dashboard({
         setSignedIn(signed)
         if (!signed) return
         const result = await rpc.request.refreshPanel({ manual: false })
+        if (refreshCancelled(result)) return
         if (
           active &&
           current === generation.current &&
@@ -696,6 +691,7 @@ export function Dashboard({
     setRefreshing(true)
     try {
       const result = await rpc.request.refreshPanel({ manual: true })
+      if (refreshCancelled(result)) return
       if (current !== generation.current || historyCurrent !== historyGeneration.current) return
       if (authState(result.balance) === "signedOut") {
         resetAccount()
@@ -833,6 +829,17 @@ export function Dashboard({
     setCleanupError(null)
   }
 
+  async function clearHistory(request: DesktopRPC["bun"]["requests"]["clearHistory"]["params"]) {
+    const current = generation.current
+    const result = await rpc.request.clearHistory(request)
+    if (result.ok && current === generation.current) {
+      historyGeneration.current++
+      refreshInProgress.current = false
+      setRefreshing(false)
+    }
+    return result
+  }
+
   async function confirmCleanup() {
     const account = cleanupAccount
     const scope = cleanupScope
@@ -845,7 +852,7 @@ export function Dashboard({
     setCleanupBusy(true)
     setCleanupError(null)
     try {
-      const result = await rpc.request.clearHistory({ accountId: account.id, scope })
+      const result = await clearHistory({ accountId: account.id, scope })
       if (
         authOperation.current !== operation ||
         generation.current !== accountGenerationAtStart ||
@@ -859,9 +866,6 @@ export function Dashboard({
       }
       setCleanupScope(null)
       setCleanupAccount(null)
-      historyGeneration.current++
-      refreshInProgress.current = false
-      setRefreshing(false)
       if (scope === "sessions" || scope === "all") {
         setSessionHistoryState({ rows: null, error: undefined })
         setSessionState((previous) => ({
@@ -950,7 +954,7 @@ export function Dashboard({
     } catch {
       setSigningIn(false)
       setSwitchingAccount(false)
-      setSignInError({ errorCode: "signInFailed" })
+      setSignInError({ errorCode: "cancelSignInFailed" })
     }
   }
 
@@ -1600,7 +1604,12 @@ export function Dashboard({
                   />
                 ) : item === "Alerts" && signedIn ? (
                   page === "Alerts" ? (
-                    <AlertsPage rpc={rpc} zh={zh} refreshKey={historyRetry + alertRefresh} />
+                    <AlertsPage
+                      rpc={rpc}
+                      zh={zh}
+                      refreshKey={historyRetry + alertRefresh}
+                      clearHistory={clearHistory}
+                    />
                   ) : null
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>

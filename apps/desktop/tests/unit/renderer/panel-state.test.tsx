@@ -193,3 +193,52 @@ test("an authentication failure clears the visible account identity", async () =
   expect(view.result.current.signedIn).toBe(false)
   expect(view.result.current.identity).toBeNull()
 })
+
+test("the panel restores current alerts only after both streams recover in one refresh", async () => {
+  const expired = { error: "Unauthorized", errorCode: "signInRequired" } as const
+  const view = setup(async () => ({
+    balance: { balance: 8, authState: "required" },
+    sessions: expired,
+  }))
+  await waitFor(() => expect(view.result.current.authErrorCode).toBe("signInRequired"))
+  const recovered: Snapshot = {
+    balance: { balance: 4, alerts: [{ type: "lowBalance", threshold: 5 }] },
+    sessions: { sessions: [{ name: "New", endpoint: "new", hardware: "CPU" }] },
+  }
+  act(() => view.push({ balance: recovered.balance }))
+  expect(view.result.current.signedIn).toBe(false)
+  act(() => view.push({ balance: recovered.balance, sessions: expired }))
+  act(() => view.push({ sessions: recovered.sessions }))
+  expect(view.result.current.signedIn).toBe(false)
+  act(() => view.push({ balance: expired, sessions: recovered.sessions }))
+  act(() =>
+    view.push({ balance: { balance: 8, balanceError: "Stale" }, sessions: recovered.sessions }),
+  )
+  act(() => view.push({ balance: recovered.balance, sessions: { sessions: [], error: "Offline" } }))
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.sessions.list).toBeNull()
+  expect(view.result.current.balance).toBeNull()
+  act(() => view.push(recovered))
+  expect(view.result.current.signedIn).toBe(true)
+  expect(view.result.current.authErrorCode).toBeUndefined()
+  expect(view.result.current.balance).toEqual(recovered.balance)
+  expect(view.result.current.sessions.list).toEqual(recovered.sessions)
+  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+})
+
+test("a late startup response cannot undo a newer authorization change", async () => {
+  const pending = deferred<Snapshot>()
+  const credentials = deferred<boolean>()
+  const view = setup(
+    () => pending.promise,
+    () => credentials.promise,
+  )
+  act(() => view.push({ sessions: { error: "Unauthorized", errorCode: "signInRequired" } }))
+  await act(async () => pending.resolve({ balance: { balance: 6 }, sessions: { sessions: [] } }))
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.balance).toBeNull()
+  act(() => view.push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+  await act(async () => credentials.resolve(false))
+  expect(view.result.current.signedIn).toBe(true)
+  expect(view.result.current.balance?.balance).toBe(8)
+})

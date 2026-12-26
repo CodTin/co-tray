@@ -82,11 +82,15 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_PRO"
   | "SUBSCRIPTION_TIER_PRO_PLUS"
 
+export type AlertKind =
+  | "lowBalance"
+  | "zeroBalance"
+  | "highRate"
+  | "authorizationInvalid"
+  | "collectionFailure"
+
 export type BalanceStatus = {
-  alerts?: {
-    type: "lowBalance" | "zeroBalance" | "highRate" | "authorizationInvalid" | "collectionFailure"
-    threshold: number
-  }[]
+  alerts?: Pick<AlertEvent, "type" | "threshold">[]
   errorCode?: ErrorCode
   balanceErrorCode?: ErrorCode
   rateErrorCode?: ErrorCode
@@ -115,7 +119,7 @@ export type AlertRules = {
 }
 export type AlertEvent = {
   id: number
-  type: string
+  type: AlertKind
   value: number | null
   threshold: number | null
   occurredAt: string
@@ -161,6 +165,13 @@ export type HistoryRetentionResponse = { days: HistoryRetentionDays } | { errorC
 export type HistoryCleanupResponse =
   | { ok: true; removed: number }
   | { ok: false; errorCode: ErrorCode }
+
+export function refreshCancelled({
+  balance,
+  sessions,
+}: DesktopRPC["webview"]["messages"]["refreshed"]) {
+  return balance?.errorCode === "refreshCancelled" || sessions?.errorCode === "refreshCancelled"
+}
 
 export function normalizeSessions(value: unknown): Session[] | null {
   if (Array.isArray(value)) return value as Session[]

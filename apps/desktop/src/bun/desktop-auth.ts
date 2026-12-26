@@ -86,6 +86,7 @@ export function createDesktopAuth(options: Options) {
   let loginDone: Promise<void> | undefined
   let bundledSecret: string | undefined
   let authGeneration = 0
+  let switchGeneration = 0
   let credentialTransition: Promise<void> | undefined
   const pendingFile = configFile + ".pending"
   const pending = () => existsSync(pendingFile)
@@ -219,20 +220,25 @@ export function createDesktopAuth(options: Options) {
       }
     },
     switchAccount: async () => {
+      if (signingIn) return authError("signInInProgress")
+      if (signingOut) return authError("signOutInProgress")
+      const current = authGeneration
+      const attempt = ++switchGeneration
       onAccountSwitch?.()
       if (refresh.pauseAndSettle) await refresh.pauseAndSettle()
       else refresh.pause()
+      let switched = false
       try {
+        if (attempt !== switchGeneration || current !== authGeneration)
+          return authError("signInCancelled")
         const result = await auth.signIn({ clientId })
-        if ("error" in result || "errorCode" in result) {
+        switched = !("error" in result || "errorCode" in result)
+        return result
+      } finally {
+        if (!switched && attempt === switchGeneration) {
           refresh.resume()
           void refresh.refresh()
         }
-        return result
-      } catch (error) {
-        refresh.resume()
-        void refresh.refresh()
-        throw error
       }
     },
     cancelSignIn: async () => {
@@ -246,6 +252,7 @@ export function createDesktopAuth(options: Options) {
       signingOut = true
       try {
         authGeneration++
+        switchGeneration++
         refresh.pause()
         onSignedOut()
         refresh.invalidate()

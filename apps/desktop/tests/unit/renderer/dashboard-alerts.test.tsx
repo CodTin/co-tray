@@ -71,6 +71,38 @@ function alertHistoryRpc(clearHistory: Requests["clearHistory"], currentAccount 
   })
 }
 
+test.each([
+  [false, "Threshold", "CU/hour"],
+  [true, "阈值", "CU/小时"],
+] as const)(
+  "history distinguishes simultaneous thresholds and measured rates (zh=%s)",
+  async (zh, heading, unit) => {
+    const event = { occurredAt: "2026-01-01T00:00:00.000Z", read: false }
+    const rpc = alertsRpc({
+      alertEvents: async () => ({
+        accountId: "a",
+        events: [
+          { ...event, id: 1, type: "lowBalance", value: 4, threshold: 20 },
+          { ...event, id: 2, type: "lowBalance", value: 4, threshold: 5 },
+          { ...event, id: 3, type: "highRate", value: 6, threshold: 5.5 },
+          { ...event, id: 4, type: "authorizationInvalid", value: null, threshold: null },
+        ],
+      }),
+    })
+    render(<AlertsPage rpc={rpc} zh={zh} />)
+    const table = within(await screen.findByRole("table"))
+    expect(table.getByRole("columnheader", { name: heading })).toBeTruthy()
+    for (const threshold of ["20 CU", "5 CU"]) {
+      const row = table.getByRole("row", { name: new RegExp(` ${threshold} `) })
+      expect(within(row).getByRole("cell", { name: "4 CU" })).toBeTruthy()
+    }
+    const rate = table.getByRole("row", { name: /5\.5 CU/ })
+    expect(within(rate).getByRole("cell", { name: `5.5 ${unit}` })).toBeTruthy()
+    expect(within(rate).getByRole("cell", { name: `6 ${unit}` })).toBeTruthy()
+    expect(table.getAllByRole("cell", { name: "—" })).toHaveLength(2)
+  },
+)
+
 test("history clear requires confirmation and cancel preserves events", async () => {
   const clear = vi.fn<Requests["clearHistory"]>(async () => ({ ok: true, removed: 1 }))
   const rpc = alertHistoryRpc(clear)
@@ -184,14 +216,16 @@ test.each([
   const rpc = alertsRpc({
     alertEvents: async () => ({
       accountId: "a",
-      events: ["highRate", "authorizationInvalid", "collectionFailure"].map((type, id) => ({
-        id,
-        type,
-        value: null,
-        threshold: null,
-        occurredAt: "2026-01-01T00:00:00.000Z",
-        read: false,
-      })),
+      events: (["highRate", "authorizationInvalid", "collectionFailure"] as const).map(
+        (type, id) => ({
+          id,
+          type,
+          value: null,
+          threshold: null,
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          read: false,
+        }),
+      ),
     }),
   })
   render(<AlertsPage rpc={rpc} zh={zh} />)

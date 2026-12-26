@@ -1,8 +1,17 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
-import { expect, test, vi } from "vite-plus/test"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test"
 
-const { requests } = vi.hoisted(() => ({
-  requests: {
+import { DEFAULT_DEVICE_SETTINGS } from "../../../src/device-settings"
+import type { DesktopRPC } from "../../../src/rpc"
+
+type Messages = {
+  [K in keyof DesktopRPC["webview"]["messages"]]: (
+    value: DesktopRPC["webview"]["messages"][K],
+  ) => void
+}
+
+function panelRequests() {
+  return {
     refreshPanel: vi.fn(),
     oauthClientId: vi.fn().mockResolvedValue(""),
     oauthConfigured: vi.fn().mockResolvedValue(false),
@@ -14,17 +23,50 @@ const { requests } = vi.hoisted(() => ({
     cancelSignIn: vi.fn().mockResolvedValue(undefined),
     platform: vi.fn().mockResolvedValue("test"),
     smoke: vi.fn().mockResolvedValue(false),
-    deviceSettings: vi.fn().mockResolvedValue({
-      refreshInterval: 60_000,
-      language: "system",
-      theme: "system",
-      trayDisplayMode: "icon-only",
-    }),
-  },
-}))
+    deviceSettings: vi.fn().mockResolvedValue(DEFAULT_DEVICE_SETTINGS),
+  }
+}
+
+const messages = {} as Messages
+let requests: ReturnType<typeof panelRequests>
+let root: import("react-dom/client").Root | undefined
+
+beforeEach(() => {
+  requests = panelRequests()
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  root = undefined
+  document.body.replaceChildren()
+  document.documentElement.removeAttribute("lang")
+  delete document.documentElement.dataset.theme
+  delete document.documentElement.dataset.themePreference
+})
+
+vi.mock("react-dom/client", async (importOriginal) => {
+  const client = await importOriginal<typeof import("react-dom/client")>()
+  return {
+    ...client,
+    createRoot(...args: Parameters<typeof client.createRoot>) {
+      root = client.createRoot(...args)
+      return root
+    },
+  }
+})
+
+async function mountPanel() {
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await act(async () => {
+    await import("../../../src/renderer/main")
+  })
+}
+
 vi.mock("electrobun/view", () => ({
   Electroview: class {
-    static defineRPC() {
+    static defineRPC(options: { handlers: { messages: Messages } }) {
+      Object.assign(messages, options.handlers.messages)
       return { request: requests, send: { ready: vi.fn() } }
     }
   },
@@ -40,8 +82,7 @@ test("retry refreshes sessions after a collection failure", async () => {
           sessions: { error: "Sessions unavailable" },
         },
   )
-  document.body.innerHTML = '<div id="root"></div>'
-  await import("../../../src/renderer/main")
+  await mountPanel()
   expect(await screen.findByText("Balance unknown.")).toBeTruthy()
   expect(screen.getByText(/authentication is required/)).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -68,9 +109,7 @@ test("failed sessions freeze elapsed time until session collection recovers", as
       ],
     },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   await screen.findByText("01:00:00")
   now.mockReturnValue(Date.parse("2026-01-01T01:01:00Z"))
   requests.refreshPanel.mockResolvedValueOnce({
@@ -133,9 +172,7 @@ test("keeps the last successful balance and time through failures and recovers i
       balance: { balance: 7, updatedAt: "2026-01-01T12:01:00.000Z" },
       sessions: { error: "Sessions unavailable" },
     })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   expect(await screen.findByText("12.50 CU")).toBeTruthy()
   const time = screen.getByText(/Last updated/).textContent
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -165,9 +202,7 @@ test("menu bar renders zero metrics and source-specific exceptions from one snap
     },
     sessions: { sessions: [] },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   expect(await screen.findByText("0.00 CU")).toBeTruthy()
   expect(screen.getByText("0.00 CU/h")).toBeTruthy()
   expect(screen.getByText("Active").parentElement?.textContent).toContain("0")
@@ -180,27 +215,20 @@ test("menu bar renders zero metrics and source-specific exceptions from one snap
 
 test("menu bar applies persisted device language and theme", async () => {
   requests.oauthSignedIn.mockResolvedValueOnce(true)
-  requests.deviceSettings.mockResolvedValue({
-    refreshInterval: 60_000,
+  requests.deviceSettings.mockResolvedValueOnce({
+    ...DEFAULT_DEVICE_SETTINGS,
     language: "zh-CN",
     theme: "dark",
-    trayDisplayMode: "icon-only",
   })
   requests.refreshPanel.mockResolvedValue({
     balance: { balance: 0 },
     sessions: { sessions: [] },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   expect(await screen.findByText("余额")).toBeTruthy()
-  expect(document.documentElement.dataset.theme).toBe("dark")
-  expect(document.documentElement.lang).toBe("zh-CN")
-  requests.deviceSettings.mockResolvedValue({
-    refreshInterval: 60_000,
-    language: "system",
-    theme: "system",
-    trayDisplayMode: "icon-only",
+  await waitFor(() => {
+    expect(document.documentElement.dataset.theme).toBe("dark")
+    expect(document.documentElement.lang).toBe("zh-CN")
   })
 })
 
@@ -209,9 +237,7 @@ test("successful sign in handles an empty RPC response", async () => {
   requests.refreshPanel
     .mockClear()
     .mockResolvedValue({ balance: { balance: 5 }, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
   await waitFor(() => expect(requests.signIn).toHaveBeenCalled())
   await screen.findByText("5.00 CU")
@@ -225,9 +251,7 @@ test("successful sign in handles an empty RPC response", async () => {
 test("restores sign-in controls from stored credentials and allows signing out", async () => {
   requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockResolvedValue({ balance: { balance: 5 }, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
   expect(await screen.findByText("user@example.com")).toBeTruthy()
   fireEvent.click(await screen.findByRole("button", { name: "Sign out" }))
@@ -247,9 +271,7 @@ test("sign-in failure restores the sign-in action", async () => {
     balance: { error: "Signed out." },
     sessions: { error: "Signed out." },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
   expect(screen.getByText(/Signing in/)).toBeTruthy()
   rejectLogin(new Error("cancelled"))
@@ -269,9 +291,7 @@ test("Dense counts only GPU sessions and sorts without moving unknown uptimes ah
       ],
     },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   await screen.findByRole("table")
   expect(screen.getByText("Active").textContent).toBe("Active—")
   const names = () =>
@@ -292,9 +312,7 @@ test("signed-out panel offers Google sign-in without asking for client credentia
   requests.oauthSignedIn.mockResolvedValueOnce(false)
   requests.refreshPanel.mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
   requests.signIn.mockClear().mockResolvedValueOnce({})
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   const button = await screen.findByRole("button", { name: /sign in/i })
   expect(screen.queryByLabelText(/client (id|secret)/i)).toBeNull()
   expect(screen.queryByText("Balance")).toBeNull()
@@ -314,9 +332,7 @@ test("cancel ignores a late sign-in result and restores retry", async () => {
       }),
   )
   requests.refreshPanel.mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
   await screen.findByRole("button", { name: "Sign in" })
@@ -325,15 +341,34 @@ test("cancel ignores a late sign-in result and restores retry", async () => {
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
 })
 
+test.each([
+  ["zh-CN", "登录", "取消", "无法取消登录，请重试。"],
+  ["en", "Sign in", "Cancel", "Unable to cancel sign-in. Try again."],
+] as const)(
+  "failed cancellation restores retry and explains the error in %s",
+  async (language, login, cancel, error) => {
+    requests.deviceSettings.mockResolvedValueOnce({ ...DEFAULT_DEVICE_SETTINGS, language })
+    requests.signIn.mockReturnValueOnce(new Promise(() => {}))
+    requests.cancelSignIn.mockRejectedValueOnce(new Error("Transport failed"))
+    requests.refreshPanel.mockResolvedValueOnce({
+      balance: { errorCode: "signedOut" },
+      sessions: { error: "Signed out.", errorCode: "signedOut" },
+    })
+    await mountPanel()
+    fireEvent.click(await screen.findByRole("button", { name: login }))
+    fireEvent.click(await screen.findByRole("button", { name: cancel }))
+    await screen.findByRole("button", { name: login })
+    expect(screen.getByText(error)).toBeTruthy()
+  },
+)
+
 test("missing permissions offers an explanation and sign-in retry", async () => {
   requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockResolvedValueOnce({
     balance: { error: "Sign in again and select the Colab and email permissions on Google." },
     sessions: { error: "Sign in again and select the Colab and email permissions on Google." },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   expect(await screen.findByText(/Colab and email permissions/)).toBeTruthy()
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
 })
@@ -346,9 +381,7 @@ test("switching accounts replaces the displayed identity and data", async () => 
   requests.refreshPanel
     .mockResolvedValueOnce({ balance: { balance: 10 }, sessions: { sessions: [] } })
     .mockResolvedValue({ balance: { balance: 20 }, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
   await screen.findByText("a@example.com")
   fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
@@ -363,9 +396,7 @@ test("failed account switch keeps the original identity and allows refresh", asy
   requests.oauthIdentity.mockResolvedValueOnce({ id: "a", email: "a@example.com" })
   requests.switchAccount.mockResolvedValueOnce({ error: "Unable to verify Google identity." })
   requests.refreshPanel.mockResolvedValue({ balance: { balance: 10 }, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
   await screen.findByText("a@example.com")
   fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
@@ -389,9 +420,7 @@ test("a late refresh from the old account cannot replace switched account data",
         }),
     )
     .mockResolvedValue({ balance: { balance: 20 }, sessions: { sessions: [] } })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   fireEvent.click(await screen.findByRole("button", { name: "Account" }))
   fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
   await screen.findByText("20.00 CU")
@@ -413,9 +442,7 @@ test("panel shows reported rate and assignments independently of session rows", 
     },
     sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   await screen.findByText("0.00 CU")
   expect(screen.getByText("CU rate").textContent).toContain("0.00 CU/h")
   expect(screen.getByText("Active").textContent).toContain("0")
@@ -428,10 +455,101 @@ test("panel marks missing or stale metrics without replacing them with session c
     balance: { balance: 4, rate: 1.5, rateError: "Unavailable", assignmentsError: "Unavailable" },
     sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
   })
-  document.body.innerHTML = '<div id="root"></div>'
-  vi.resetModules()
-  await import("../../../src/renderer/main")
+  await mountPanel()
   await screen.findByText("4.00 CU")
   expect(screen.getByText("CU rate").textContent).toContain("1.50 CU/hStale")
   expect(screen.getByText("Active").textContent).toContain("—Unavailable")
+})
+
+test("many active thresholds share a keyboard-accessible alerts region beside the current data", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: {
+      balance: 4,
+      alerts: Array.from({ length: 40 }, (_, index) => ({
+        type: "lowBalance",
+        threshold: 5 + index,
+      })),
+    },
+    sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
+  })
+  await mountPanel()
+  await screen.findByText("4.00 CU")
+  const alerts = screen.getByRole("region", { name: "Alerts" })
+  expect(alerts.tabIndex).toBe(0)
+  expect(within(alerts).getAllByText(/Balance below/)).toHaveLength(40)
+  expect(screen.getByText("One")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Open Dashboard" })).toBeTruthy()
+})
+
+test.each([
+  ["zh-CN", "授权失效，请重新登录", "登录"],
+  ["en", "Authorization expired. Sign in again.", "Sign in"],
+] as const)(
+  "authorization alerts use stable codes and hide cached data in %s",
+  async (language, warning, action) => {
+    requests.oauthSignedIn.mockResolvedValueOnce(true)
+    requests.deviceSettings.mockResolvedValueOnce({ ...DEFAULT_DEVICE_SETTINGS, language })
+    requests.refreshPanel.mockResolvedValueOnce({
+      balance: { balance: 4, alerts: [{ type: "lowBalance", threshold: 5 }] },
+      sessions: { sessions: [{ name: "Old notebook", endpoint: "old", hardware: "CPU" }] },
+    })
+    await mountPanel()
+    await screen.findByText("Old notebook")
+    act(() =>
+      messages.refreshed({
+        balance: {
+          balance: 4,
+          errorCode: "signInRequired",
+          error: "Changed RPC wording",
+          alerts: [
+            { type: "lowBalance", threshold: 5 },
+            { type: "authorizationInvalid", threshold: null },
+          ],
+        },
+      }),
+    )
+    expect(screen.getByRole("status").textContent).toBe(warning)
+    expect(screen.getByRole("button", { name: action })).toBeTruthy()
+    expect(screen.queryByText("4.00 CU")).toBeNull()
+    expect(screen.queryByText("Old notebook")).toBeNull()
+    expect(screen.queryByText(/Changed RPC wording/)).toBeNull()
+    expect(screen.queryByText(/5 CU/)).toBeNull()
+  },
+)
+
+test("a reused panel accepts only the new account's alerts after Dashboard sign-out and sign-in", async () => {
+  const old = Promise.withResolvers<DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]>()
+  requests.oauthSignedIn.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+  requests.oauthIdentity
+    .mockResolvedValueOnce({ id: "a", email: "old@example.com" })
+    .mockResolvedValueOnce({ id: "b", email: "new@example.com" })
+  requests.refreshPanel.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
+    balance: { balance: 8, alerts: [{ type: "lowBalance", threshold: 15 }] },
+    sessions: { sessions: [] },
+  })
+  await mountPanel()
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  await screen.findByText("old@example.com")
+  const prior = {
+    balance: { balance: 1, alerts: [{ type: "lowBalance", threshold: 5 }] },
+    sessions: { sessions: [{ name: "Previous", endpoint: "host", hardware: "CPU" }] },
+  } satisfies DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]
+  act(() => messages.refreshed({ balance: { error: "Changed", errorCode: "signedOut" } }))
+  act(() => messages.refreshed(prior))
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+  expect(screen.queryByText("old@example.com")).toBeNull()
+  act(() => messages.accountReset({ preservePage: true }))
+  await screen.findByText("Balance below 15 CU")
+  await act(async () => old.resolve(prior))
+  expect(screen.queryByText("Balance below 5 CU")).toBeNull()
+  expect(screen.queryByText("Previous")).toBeNull()
+  act(() =>
+    messages.refreshed({
+      balance: { balance: 18, alerts: [{ type: "highRate", threshold: 10 }] },
+    }),
+  )
+  expect(screen.getByText("Rate above 10 CU/hour")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Account" }))
+  expect(await screen.findByText("new@example.com")).toBeTruthy()
 })

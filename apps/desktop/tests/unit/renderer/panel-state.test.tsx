@@ -150,6 +150,24 @@ test("sign-out ignores late initial auth, refresh, and prior push", async () => 
   expect(view.result.current.balance).toBeNull()
 })
 
+test("history cleanup keeps the panel signed in and ignores the cancelled refresh", async () => {
+  const pending = deferred<Snapshot>()
+  const view = setup(() => pending.promise)
+  await waitFor(() => expect(view.result.current.signedIn).toBe(true))
+  act(() => view.push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+  await act(async () =>
+    pending.resolve({
+      balance: { balance: 1 },
+      sessions: { error: "Refresh cancelled.", errorCode: "refreshCancelled" },
+    }),
+  )
+  expect(view.result.current.signedIn).toBe(true)
+  expect(view.result.current.balance?.balance).toBe(8)
+  expect(view.result.current.sessions.error).toBeNull()
+  act(() => view.push({ balance: { balance: 7 } }))
+  expect(view.result.current.balance?.balance).toBe(7)
+})
+
 test("sign-out notification clears visible account data", async () => {
   const view = setup(async () => ({
     balance: { balance: 8 },

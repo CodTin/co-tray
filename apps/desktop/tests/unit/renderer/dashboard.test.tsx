@@ -120,38 +120,41 @@ test("Account settings shows subscription failure without blocking sign out", as
 })
 
 test("Data settings confirms shortening retention and keeps the choice when cancelled", async () => {
-  const setDeviceSettings = vi.fn().mockImplementation(async (patch) => ({
-    ...DEFAULT_DEVICE_SETTINGS,
-    ...patch,
-  }))
+  const setHistoryRetention = vi.fn().mockResolvedValue({ days: 30 })
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
   const rpc = dashboardRpc({
-    setDeviceSettings,
-    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, historyRetentionDays: 180 }),
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async ({ accountId }: { accountId: string }) => ({
+      days: accountId === "a" ? 180 : 0,
+    }),
+    setHistoryRetention,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   const data = await screen.findByRole("region", { name: "Data" })
   const retention = within(data).getByRole("combobox", { name: "History retention" })
-  expect((retention as HTMLSelectElement).value).toBe("180")
+  await waitFor(() => expect((retention as HTMLSelectElement).value).toBe("180"))
 
   fireEvent.change(retention, { target: { value: "30" } })
   expect(confirm).toHaveBeenCalledOnce()
-  expect(setDeviceSettings).not.toHaveBeenCalledWith({ historyRetentionDays: 30 })
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("a@example.com"))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("30 days"))
+  expect(setHistoryRetention).not.toHaveBeenCalled()
   expect((retention as HTMLSelectElement).value).toBe("180")
 
   confirm.mockReturnValue(true)
   fireEvent.change(retention, { target: { value: "30" } })
-  await waitFor(() => expect(setDeviceSettings).toHaveBeenCalledWith({ historyRetentionDays: 30 }))
-  expect((retention as HTMLSelectElement).value).toBe("30")
+  await waitFor(() => expect((retention as HTMLSelectElement).value).toBe("30"))
+  expect(setHistoryRetention).toHaveBeenCalledWith({ accountId: "a", days: 30 })
   confirm.mockRestore()
 })
 
 test("failed retention change keeps the previous value and shows a localized error", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
   const rpc = dashboardRpc({
-    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, historyRetentionDays: 180 }),
-    setDeviceSettings: async () => ({ errorCode: "settingsSaveFailed" }),
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async () => ({ days: 180 }),
+    setHistoryRetention: async () => ({ errorCode: "settingsSaveFailed" }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
@@ -161,8 +164,108 @@ test("failed retention change keeps the previous value and shows a localized err
   }) as HTMLSelectElement
   await waitFor(() => expect(retention.value).toBe("180"))
   fireEvent.change(retention, { target: { value: "30" } })
-  await waitFor(() => expect(retention.value).toBe("180"))
-  expect(within(data).getByRole("alert").textContent).toContain("Unable to save settings")
+  expect((await within(data).findByRole("alert")).textContent).toContain("Unable to save settings")
+  expect(retention.value).toBe("180")
+  confirm.mockRestore()
+})
+
+test("a pending retention change cannot overwrite the next account’s selection", async () => {
+  let saved!: (result: { days: number }) => void
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+  const rpc = dashboardRpc({
+    oauthIdentity: vi
+      .fn()
+      .mockResolvedValueOnce({ id: "a", email: "a@example.com" })
+      .mockResolvedValue({ id: "b", email: "b@example.com" }),
+    historyRetention: async ({ accountId }: { accountId: string }) => ({
+      days: accountId === "a" ? 30 : 0,
+    }),
+    setHistoryRetention: () =>
+      new Promise<{ days: number }>((resolve) => {
+        saved = resolve
+      }),
+    switchAccount: async () => ({}),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const first = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(first.value).toBe("30"))
+  fireEvent.change(first, { target: { value: "90" } })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(first.disabled).toBe(true)
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
+  await screen.findAllByText("b@example.com")
+  const second = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(second.value).toBe("0"))
+  await act(async () => saved({ days: 90 }))
+  expect(second.value).toBe("0")
+  expect(second.disabled).toBe(false)
+  confirm.mockRestore()
+})
+
+test("reopening Settings retries a failed retention read before enabling changes", async () => {
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: vi
+      .fn()
+      .mockResolvedValueOnce({ errorCode: "historyFailed" })
+      .mockResolvedValue({ days: 90 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const data = screen.getByRole("region", { name: "Data" })
+  const control = within(data).getByRole("combobox", {
+    name: "History retention",
+  }) as HTMLSelectElement
+  expect((await within(data).findByRole("alert")).textContent).toContain("Unable to load history")
+  expect(control.disabled).toBe(true)
+  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  await waitFor(() => expect(control.value).toBe("90"))
+  expect(control.disabled).toBe(false)
+  expect(within(data).queryByRole("alert")).toBeNull()
+})
+
+test("shorter retention hides expired sessions while history reloads", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async () => ({ days: 0 }),
+    setHistoryRetention: async () => ({ days: 30 }),
+    history: vi
+      .fn()
+      .mockResolvedValueOnce({
+        balances: [],
+        samples: [],
+        sessions: [
+          {
+            endpoint: "runtime-old",
+            name: "old",
+            hardware: "CPU",
+            created_at: null,
+            created_at_source: null,
+            first_observed_at: "2020-01-01T00:00:00.000Z",
+            last_observed_at: "2020-01-01T01:00:00.000Z",
+            active: 0,
+            ended_at: "2020-01-01T01:00:00.000Z",
+            status: "Ended",
+          },
+        ],
+      })
+      .mockImplementation(() => new Promise(() => {})),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  fireEvent.click(await screen.findByRole("tab", { name: "History" }))
+  await screen.findByText("old")
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  const retention = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(retention.value).toBe("0"))
+  fireEvent.change(retention, { target: { value: "30" } })
+  await waitFor(() => expect(retention.value).toBe("30"))
+  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  expect(screen.queryByText("old")).toBeNull()
+  expect(screen.getByText("Loading session history…")).toBeTruthy()
   confirm.mockRestore()
 })
 
@@ -312,7 +415,10 @@ test("sign-out failure uses the localized stable error code", async () => {
 
 test("Data settings confirms account and scope before clearing history", async () => {
   const clearHistory = vi.fn().mockResolvedValue({ ok: true, removed: 2 })
-  const historyUsage = vi.fn().mockResolvedValue({ bytes: 2048 })
+  const historyUsage = vi
+    .fn()
+    .mockResolvedValueOnce({ bytes: 2048 })
+    .mockResolvedValue({ bytes: 3072 })
   const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({
     oauthIdentity: vi.fn().mockResolvedValue({ id: "account-a", email: "a@example.com" }),
@@ -334,7 +440,7 @@ test("Data settings confirms account and scope before clearing history", async (
   await waitFor(() =>
     expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope: "balanceRate" }),
   )
-  expect(historyUsage).toHaveBeenCalledTimes(2)
+  expect(await within(data).findByText("3 KB")).toBeTruthy()
   expect(history).not.toHaveBeenCalled()
 })
 
@@ -367,6 +473,52 @@ test.each([
   )
   await waitFor(() => expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope }))
 })
+
+test.each(["Clear alert history", "Clear all history"])(
+  "%s refreshes Alerts and ignores a late database size from before cleanup",
+  async (button) => {
+    let resolveSize!: (result: { bytes: number }) => void
+    const oldSize = new Promise<{ bytes: number }>((resolve) => {
+      resolveSize = resolve
+    })
+    let cleared = false
+    const rpc = dashboardRpc({
+      oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+      historyUsage: async () => (cleared ? { bytes: 2048 } : oldSize),
+      alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({
+        events: cleared
+          ? []
+          : [
+              {
+                id: 1,
+                type: "lowBalance",
+                value: 4,
+                threshold: 5,
+                occurredAt: "2026-01-01T00:00:00.000Z",
+                read: false,
+              },
+            ],
+      }),
+      clearHistory: async () => {
+        cleared = true
+        return { ok: true, removed: 1 }
+      },
+    })
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+    await screen.findByText("4 CU")
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    const data = screen.getByRole("region", { name: "Data" })
+    fireEvent.click(within(data).getByRole("button", { name: button }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }))
+    await within(data).findByText("2 KB")
+    await act(async () => resolveSize({ bytes: 1024 }))
+    expect(within(data).getByText("2 KB")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }))
+    expect(await screen.findByText("No alerts yet.")).toBeTruthy()
+  },
+)
 
 test("Data settings cancel does not clear and cleanup failure stays visible", async () => {
   const clearHistory = vi.fn().mockResolvedValue({ ok: false, errorCode: "historyCleanupFailed" })
@@ -1841,7 +1993,6 @@ test("device settings render and synchronize language and theme immediately", as
     language: "zh-CN",
     theme: "dark",
     trayDisplayMode: "icon+rate",
-    historyRetentionDays: 0,
   }
   const setDeviceSettings = vi.fn().mockResolvedValue(settings)
   let pushSettings: ((value: typeof settings) => void) | undefined

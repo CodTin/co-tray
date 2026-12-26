@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs"
 import { dirname } from "node:path"
 
+import { normalizeHistoryRetentionDays, type HistoryRetentionDays } from "../device-settings"
 import type { HistoryCleanupScope, Session, SessionStatus } from "../rpc"
 import { hardwareDistribution } from "../session-hardware"
 import { clearAlertEvents } from "./alerts"
@@ -36,6 +37,9 @@ export function createHistory(path: string) {
     }
     db = new Database(path, { create: true })
     db.run("BEGIN")
+    db.run(
+      "CREATE TABLE IF NOT EXISTS history_retention (account_id TEXT PRIMARY KEY NOT NULL, days INTEGER NOT NULL)",
+    )
     db.run(
       "CREATE TABLE IF NOT EXISTS balance_history (collected_at TEXT NOT NULL, balance REAL NOT NULL)",
     )
@@ -149,6 +153,39 @@ export function createHistory(path: string) {
     saveSession = undefined
     saveObservation = undefined
     console.error("Unable to initialize history storage.")
+  }
+  function retentionDays(accountId: string) {
+    if (!accountId || !db) throw new Error("History unavailable")
+    const row = db
+      .query("SELECT days FROM history_retention WHERE account_id = ?")
+      .get(accountId) as {
+      days: number
+    } | null
+    return normalizeHistoryRetentionDays(row?.days)
+  }
+  function cleanupExpired(accountId: string, days = retentionDays(accountId), now = Date.now()) {
+    if (!accountId || days <= 0) return
+    if (!db) throw new Error("History unavailable")
+    const cutoff = new Date(now - days * DAY_MS).toISOString()
+    const historyDb = db
+    historyDb.transaction(() => {
+      historyDb.run("DELETE FROM balance_history WHERE account_id = ? AND collected_at < ?", [
+        accountId,
+        cutoff,
+      ])
+      historyDb.run("DELETE FROM metric_samples WHERE account_id = ? AND collected_at < ?", [
+        accountId,
+        cutoff,
+      ])
+      historyDb.run("DELETE FROM session_observations WHERE account_id = ? AND observed_at < ?", [
+        accountId,
+        cutoff,
+      ])
+      historyDb.run("DELETE FROM session_history WHERE account_id = ? AND last_observed_at < ?", [
+        accountId,
+        cutoff,
+      ])
+    })()
   }
   return {
     recordBalance(balance: number, updatedAt: string, accountId?: string) {
@@ -286,29 +323,21 @@ export function createHistory(path: string) {
         return {}
       }
     },
-    cleanupExpired(accountId: string, retentionDays: number, now = Date.now()) {
-      if (!accountId || retentionDays <= 0) return
-      if (!db) throw new Error("History unavailable")
-      const cutoff = new Date(now - retentionDays * DAY_MS).toISOString()
-      db.transaction(() => {
-        db!.run("DELETE FROM balance_history WHERE account_id = ? AND collected_at < ?", [
-          accountId,
-          cutoff,
-        ])
-        db!.run("DELETE FROM metric_samples WHERE account_id = ? AND collected_at < ?", [
-          accountId,
-          cutoff,
-        ])
-        db!.run("DELETE FROM session_observations WHERE account_id = ? AND observed_at < ?", [
-          accountId,
-          cutoff,
-        ])
-        db!.run("DELETE FROM session_history WHERE account_id = ? AND last_observed_at < ?", [
-          accountId,
-          cutoff,
-        ])
+    retentionDays,
+    setRetentionDays(accountId: string, days: HistoryRetentionDays) {
+      if (!accountId || !db) throw new Error("History unavailable")
+      if (normalizeHistoryRetentionDays(days) !== days) throw new Error("Invalid retention period")
+      const historyDb = db
+      historyDb.transaction(() => {
+        historyDb.run(
+          "INSERT INTO history_retention (account_id, days) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET days = excluded.days",
+          [accountId, days],
+        )
+        cleanupExpired(accountId, days)
       })()
+      return days
     },
+    cleanupExpired,
     databaseSize() {
       return statSync(path).size
     },

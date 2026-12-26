@@ -1,3 +1,4 @@
+import type { HistoryRetentionDays } from "../device-settings"
 import type { AlertRules, HistoryCleanupScope, HistoryResponse, RuntimeSpecsResult } from "../rpc"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { HistoryRange } from "./history"
@@ -12,6 +13,8 @@ export function accountRequests(
         ReturnType<typeof createDesktopRefresh>,
         | "queryRuntimeSpecs"
         | "queryHistoryUsage"
+        | "historyRetention"
+        | "setHistoryRetention"
         | "clearHistory"
         | "alertRules"
         | "setAlertRules"
@@ -79,6 +82,33 @@ export function accountRequests(
         return { bytes: refresh.queryHistoryUsage() }
       } catch {
         return { errorCode: "historyUsageFailed" as const }
+      }
+    },
+    historyRetention: async ({ accountId }: { accountId: string }) => {
+      try {
+        if (!refresh.historyRetention) throw new Error()
+        return { days: await refresh.historyRetention(accountId) }
+      } catch {
+        return { errorCode: "historyFailed" as const }
+      }
+    },
+    setHistoryRetention: async ({
+      accountId,
+      days,
+    }: {
+      accountId: string
+      days: HistoryRetentionDays
+    }) => {
+      try {
+        if (!refresh.setHistoryRetention) throw new Error()
+        return { days: await refresh.setHistoryRetention(accountId, days) }
+      } catch (error) {
+        return {
+          errorCode:
+            error instanceof HistoryCleanupCancelled
+              ? ("historyCleanupCancelled" as const)
+              : ("settingsSaveFailed" as const),
+        }
       }
     },
     clearHistory: async ({

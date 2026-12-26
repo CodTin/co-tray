@@ -1,8 +1,4 @@
-import {
-  DEFAULT_DEVICE_SETTINGS,
-  normalizeHistoryRetentionDays,
-  type HistoryRetentionDays,
-} from "../device-settings"
+import type { HistoryRetentionDays } from "../device-settings"
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
@@ -36,10 +32,8 @@ export function createDesktopRefresh(
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
-  historyRetentionDays: HistoryRetentionDays = DEFAULT_DEVICE_SETTINGS.historyRetentionDays,
 ) {
   const history = createHistory(path)
-  let retentionDays = normalizeHistoryRetentionDays(historyRetentionDays)
   let alerts: ReturnType<typeof createAlerts> | undefined
   try {
     alerts = createAlerts(path)
@@ -98,16 +92,47 @@ export function createDesktopRefresh(
       }
     }
   }
+  function expireHistoryDuringCollection(accountId: string) {
+    try {
+      history.cleanupExpired(accountId)
+    } catch {
+      console.error("Unable to expire history during collection.")
+    }
+  }
+  async function withHistoryAccount<T>(accountId: string, action: () => T) {
+    if (paused || closed || !accountId) throw new HistoryCleanupCancelled()
+    const current = generation
+    let account: { id: string; email: string }
+    try {
+      account = await data.identity()
+    } catch {
+      throw new HistoryCleanupCancelled()
+    }
+    if (closed || paused || current !== generation || account.id !== accountId)
+      throw new HistoryCleanupCancelled()
+    return action()
+  }
+  function cancelledRefresh(current: number): {
+    error: string
+    errorCode: ErrorCode
+    authState?: "signedOut" | "required"
+  } {
+    if (current !== generation)
+      return { error: errorText("signedOut"), errorCode: "signedOut", authState: "signedOut" }
+    return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" }
+  }
   const scheduler = createRefresh(
     async () => {
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
+      if (current !== generation || collection !== collectionGeneration)
+        return cancelledRefresh(current)
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
         if (current === generation && collection === collectionGeneration && accountId) {
-          history.cleanupExpired(accountId, retentionDays)
+          expireHistoryDuringCollection(accountId)
           history.recordSample(
             undefined,
             undefined,
@@ -117,11 +142,7 @@ export function createDesktopRefresh(
           )
         }
         if (current !== generation || collection !== collectionGeneration)
-          return {
-            error: "Signed out.",
-            errorCode: "signedOut" as const,
-            authState: "signedOut" as const,
-          }
+          return cancelledRefresh(current)
         if (!accountId)
           return {
             error: identity.error,
@@ -163,13 +184,9 @@ export function createDesktopRefresh(
       }
       const result = await data.balance()
       if (current !== generation || collection !== collectionGeneration)
-        return {
-          error: "Signed out.",
-          errorCode: "signedOut" as const,
-          authState: "signedOut" as const,
-        }
+        return cancelledRefresh(current)
       const now = new Date().toISOString()
-      history.cleanupExpired(identity.account.id, retentionDays, Date.parse(now))
+      expireHistoryDuringCollection(identity.account.id)
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
       const balance = finiteMetric("balance" in result ? result.balance : undefined)
@@ -250,6 +267,8 @@ export function createDesktopRefresh(
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
+      if (current !== generation || collection !== collectionGeneration)
+        return cancelledRefresh(current)
       if (!identity.account)
         return {
           error: identity.error,
@@ -258,20 +277,10 @@ export function createDesktopRefresh(
             ? { authState: identity.authState }
             : {}),
         }
-      if (current !== generation || collection !== collectionGeneration)
-        return {
-          error: "Signed out.",
-          errorCode: "signedOut" as const,
-          authState: "signedOut" as const,
-        }
-      history.cleanupExpired(identity.account.id, retentionDays)
+      expireHistoryDuringCollection(identity.account.id)
       const result = await data.sessions()
       if (current !== generation || collection !== collectionGeneration)
-        return {
-          error: "Signed out.",
-          errorCode: "signedOut" as const,
-          authState: "signedOut" as const,
-        }
+        return cancelledRefresh(current)
       const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null
       if (sessions && (!("error" in result) || !result.error)) {
         const updatedAt = Date.now()
@@ -356,21 +365,14 @@ export function createDesktopRefresh(
     },
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
-    setHistoryRetentionDays: (days: HistoryRetentionDays) => {
-      const next = normalizeHistoryRetentionDays(days)
-      if (verifiedAccountId && next !== 0 && (retentionDays === 0 || next < retentionDays))
-        history.cleanupExpired(verifiedAccountId, next)
-      retentionDays = next
-      return retentionDays
+    historyRetention(accountId: string) {
+      return withHistoryAccount(accountId, () => history.retentionDays(accountId))
     },
-    restoreHistoryRetentionDays: (days: HistoryRetentionDays) => {
-      retentionDays = normalizeHistoryRetentionDays(days)
+    setHistoryRetention(accountId: string, days: HistoryRetentionDays) {
+      return withHistoryAccount(accountId, () => history.setRetentionDays(accountId, days))
     },
     get refreshInterval() {
       return scheduler.refreshInterval
-    },
-    get historyRetentionDays() {
-      return retentionDays
     },
     async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
@@ -383,44 +385,39 @@ export function createDesktopRefresh(
         if (!account) throw error
       }
       if (closed || current !== generation) throw new Error("History request cancelled")
-      history.cleanupExpired(account.id, retentionDays)
+      history.cleanupExpired(account.id)
       return history.query(account.id, range)
     },
     queryHistoryUsage() {
       if (closed) throw new Error("History storage is closed")
       return history.databaseSize()
     },
-    async clearHistory(accountId: string, scope: HistoryCleanupScope) {
-      if (paused || closed || !accountId) throw new HistoryCleanupCancelled()
-      const current = generation
-      let account: { id: string; email: string }
-      try {
-        account = await data.identity()
-      } catch {
-        throw new HistoryCleanupCancelled()
-      }
-      if (closed || paused || current !== generation || account.id !== accountId)
-        throw new HistoryCleanupCancelled()
-      if ((scope === "alerts" || scope === "all") && !alerts)
-        throw new Error("Alert storage unavailable")
-      const removed = history.clear(account.id, scope)
-      if (closed || paused || current !== generation) throw new HistoryCleanupCancelled()
-      collectionGeneration++
-      scheduler.invalidate(false)
-      onUpdate({ refreshing: false })
-      lastSessions = lastSessions && {
-        ...lastSessions,
-        sessions: lastSessions.sessions.map((session) => {
-          if (scope !== "sessions" && scope !== "all") return session
-          const {
-            firstObservedAt: _firstObservedAt,
-            lastObservedAt: _lastObservedAt,
-            ...rest
-          } = session
-          return rest
-        }),
-      }
-      return removed
+    clearHistory(accountId: string, scope: HistoryCleanupScope) {
+      return withHistoryAccount(accountId, () => {
+        if ((scope === "alerts" || scope === "all") && !alerts)
+          throw new Error("Alert storage unavailable")
+        const removed = history.clear(accountId, scope)
+        collectionGeneration++
+        scheduler.invalidate(false)
+        lastSessions = lastSessions && {
+          ...lastSessions,
+          sessions: lastSessions.sessions.map((session) => {
+            if (scope !== "sessions" && scope !== "all") return session
+            const {
+              firstObservedAt: _firstObservedAt,
+              lastObservedAt: _lastObservedAt,
+              ...rest
+            } = session
+            return rest
+          }),
+        }
+        try {
+          onUpdate({ refreshing: false })
+        } catch {
+          console.error("Unable to notify windows after history cleanup.")
+        }
+        return removed
+      })
     },
     async alertAccount() {
       if (paused || closed) throw new Error("Sign in required")

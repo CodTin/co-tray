@@ -1,5 +1,6 @@
 export const errorMessages = {
   refreshFailed: ["Unable to refresh. Try again.", "无法刷新，请重试。"],
+  refreshCancelled: ["Refresh cancelled.", "刷新已取消。"],
   signInFailed: ["Unable to sign in. Try again.", "无法登录，请重试。"],
   signInRequired: ["Sign in required. Please sign in again.", "需要登录，请重新登录。"],
   signedOut: ["Signed out.", "已退出登录。"],

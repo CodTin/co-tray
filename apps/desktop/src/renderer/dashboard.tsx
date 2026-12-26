@@ -280,9 +280,6 @@ export function Dashboard({
   const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
     DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
   )
-  const [historyRetentionDays, setHistoryRetentionDays] = useState<HistoryRetentionDays>(
-    DEFAULT_DEVICE_SETTINGS.historyRetentionDays,
-  )
   const zh =
     language === "zh-CN" ||
     (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
@@ -291,7 +288,6 @@ export function Dashboard({
     setLanguage(settings.language)
     setTheme(settings.theme)
     setTrayDisplayMode(settings.trayDisplayMode)
-    setHistoryRetentionDays(normalizeHistoryRetentionDays(settings.historyRetentionDays))
   }
   useTheme(theme, zh ? "zh-CN" : "en")
   const displayError = (message?: string, code?: ErrorCode, status?: number) => {
@@ -364,6 +360,12 @@ export function Dashboard({
   const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
   const [historyUsageBytes, setHistoryUsageBytes] = useState<number | null>(null)
   const [historyUsageError, setHistoryUsageError] = useState(false)
+  const [historyRetentionDays, setHistoryRetentionDays] = useState<HistoryRetentionDays | null>(
+    null,
+  )
+  const [retentionBusy, setRetentionBusy] = useState(false)
+  const [retentionError, setRetentionError] = useState<ErrorCode | null>(null)
+  const dataAccountId = signedIn && !signingIn && !signingOut ? identity?.id : undefined
   const [cleanupScope, setCleanupScope] = useState<HistoryCleanupScope | null>(null)
   const [cleanupAccount, setCleanupAccount] = useState<AccountIdentity | null>(null)
   const [cleanupBusy, setCleanupBusy] = useState(false)
@@ -400,6 +402,11 @@ export function Dashboard({
       active = false
     }
   }, [rpc])
+  function resetHistoryRetention() {
+    setHistoryRetentionDays(null)
+    setRetentionBusy(false)
+    setRetentionError(null)
+  }
   function resetAccount(preservePage = false) {
     generation.current++
     historyGeneration.current++
@@ -408,6 +415,7 @@ export function Dashboard({
     setSessionHistoryState({ rows: null, error: undefined })
     setSessionFilters(emptyFilters)
     setIdentity(null)
+    resetHistoryRetention()
     setSubscription(null)
     setSubscriptionLoaded(false)
     setAccountGeneration((value) => value + 1)
@@ -555,6 +563,32 @@ export function Dashboard({
   }, [signedIn, accountGeneration, rpc])
 
   useEffect(() => {
+    if (
+      page !== "Settings" ||
+      !dataAccountId ||
+      historyRetentionDays !== null ||
+      typeof rpc.request.historyRetention !== "function"
+    )
+      return
+    let active = true
+    void rpc.request.historyRetention({ accountId: dataAccountId }).then(
+      (result) => {
+        if (!active) return
+        if ("days" in result) {
+          setHistoryRetentionDays(result.days)
+          setRetentionError(null)
+        } else setRetentionError(result.errorCode)
+      },
+      () => {
+        if (active) setRetentionError("historyFailed")
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [page, dataAccountId, accountGeneration, historyRetentionDays, rpc])
+
+  useEffect(() => {
     if (page !== "Settings" || typeof rpc.request.historyUsage !== "function") return
     let active = true
     void rpc.request.historyUsage().then(
@@ -578,7 +612,7 @@ export function Dashboard({
     return () => {
       active = false
     }
-  }, [page, accountGeneration, rpc])
+  }, [page, accountGeneration, historyRetry, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -706,35 +740,63 @@ export function Dashboard({
   }
 
   async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
-    const previous = { language, theme, trayDisplayMode, historyRetentionDays }
+    const previous = { language, theme, trayDisplayMode }
     if (patch.language) {
       setLanguage(patch.language)
     }
     if (patch.theme) setTheme(patch.theme)
     if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
-    if (patch.historyRetentionDays !== undefined)
-      setHistoryRetentionDays(normalizeHistoryRetentionDays(patch.historyRetentionDays))
     if (typeof rpc.request.setDeviceSettings !== "function") return
     try {
       const result = await rpc.request.setDeviceSettings(patch)
       if ("errorCode" in result) throw new Error(result.errorCode)
       applyDeviceSettings(result)
       setDeviceSettingsError(false)
-      if (patch.historyRetentionDays !== undefined) setHistoryRetry((value) => value + 1)
     } catch {
       setLanguage(previous.language)
       setTheme(previous.theme)
       setTrayDisplayMode(previous.trayDisplayMode)
-      setHistoryRetentionDays(previous.historyRetentionDays)
       setDeviceSettingsError(true)
     }
   }
 
   async function changeHistoryRetention(value: string) {
+    if (!dataAccountId || !identity || historyRetentionDays === null || retentionBusy) return
     const next = normalizeHistoryRetentionDays(Number(value))
     const shortening = next !== 0 && (historyRetentionDays === 0 || next < historyRetentionDays)
-    if (shortening && !window.confirm(t("historyRetentionWarning"))) return
-    await changeDeviceSetting({ historyRetentionDays: next })
+    if (
+      shortening &&
+      !window.confirm(
+        t("historyRetentionWarning")
+          .replace("{days}", String(next))
+          .replace("{account}", identity.email),
+      )
+    )
+      return
+    const current = generation.current
+    const operation = authOperation.current
+    const stillCurrent = () => generation.current === current && authOperation.current === operation
+    setRetentionBusy(true)
+    setRetentionError(null)
+    try {
+      const result = await rpc.request.setHistoryRetention({ accountId: dataAccountId, days: next })
+      if (!stillCurrent()) return
+      if ("errorCode" in result) {
+        setRetentionError(result.errorCode)
+        return
+      }
+      setHistoryRetentionDays(result.days)
+      if (shortening) {
+        setSessionHistoryState({ rows: null, error: undefined })
+        setTrend(null)
+        setTrendState("loading")
+      }
+      setHistoryRetry((value) => value + 1)
+    } catch {
+      if (stillCurrent()) setRetentionError("settingsSaveFailed")
+    } finally {
+      if (stillCurrent()) setRetentionBusy(false)
+    }
   }
 
   async function changeLaunchAtLogin(enabled: boolean) {
@@ -819,27 +881,6 @@ export function Dashboard({
         setTrendState("loading")
       }
       setHistoryRetry((value) => value + 1)
-      if (typeof rpc.request.historyUsage === "function")
-        void rpc.request.historyUsage().then(
-          (usage) => {
-            if (
-              authOperation.current !== operation ||
-              generation.current !== accountGenerationAtStart
-            )
-              return
-            if ("bytes" in usage) {
-              setHistoryUsageBytes(usage.bytes)
-              setHistoryUsageError(false)
-            } else setHistoryUsageError(true)
-          },
-          () => {
-            if (
-              authOperation.current === operation &&
-              generation.current === accountGenerationAtStart
-            )
-              setHistoryUsageError(true)
-          },
-        )
     } catch {
       if (authOperation.current === operation && generation.current === accountGenerationAtStart)
         setCleanupError("historyCleanupFailed")
@@ -851,6 +892,7 @@ export function Dashboard({
 
   async function signIn() {
     const current = ++authOperation.current
+    resetHistoryRetention()
     setSigningIn(true)
     setSwitchingAccount(false)
     setSignInError(null)
@@ -871,6 +913,7 @@ export function Dashboard({
 
   async function switchAccount() {
     const current = ++authOperation.current
+    resetHistoryRetention()
     setCleanupScope(null)
     setCleanupAccount(null)
     setCleanupBusy(false)
@@ -914,6 +957,7 @@ export function Dashboard({
   async function signOut() {
     if (signingOut) return
     authOperation.current++
+    resetHistoryRetention()
     setCleanupScope(null)
     setCleanupAccount(null)
     setCleanupBusy(false)
@@ -1308,14 +1352,22 @@ export function Dashboard({
                   </h2>
                   <p>{t("dataSettings")}</p>
                   <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
-                  {deviceSettingsError && <p role="alert">{t("unableToSaveSettings")}</p>}
+                  {retentionError && <p role="alert">{displayError(undefined, retentionError)}</p>}
                   <label className="mt-3 block max-w-md">
                     {t("historyRetention")}{" "}
                     <select
                       aria-label={t("historyRetention")}
-                      value={historyRetentionDays}
+                      disabled={!dataAccountId || historyRetentionDays === null || retentionBusy}
+                      value={historyRetentionDays ?? ""}
                       onChange={(event) => void changeHistoryRetention(event.target.value)}
                     >
+                      {historyRetentionDays === null && (
+                        <option value="">
+                          {!dataAccountId || retentionError
+                            ? t("unavailable")
+                            : t("loadingRetention")}
+                        </option>
+                      )}
                       {historyRetentionPeriods.map((days) => (
                         <option key={days} value={days}>
                           {days === 0

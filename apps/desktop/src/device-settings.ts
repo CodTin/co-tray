@@ -27,7 +27,6 @@ export type DeviceSettings = {
   language: DeviceLanguage
   theme: DeviceTheme
   trayDisplayMode: TrayDisplayMode
-  historyRetentionDays: HistoryRetentionDays
 }
 
 export type DeviceSettingsPatch = Partial<DeviceSettings>
@@ -37,7 +36,6 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   language: "system",
   theme: "system",
   trayDisplayMode: "icon-only",
-  historyRetentionDays: 0,
 }
 
 export function normalizeDeviceLanguage(value: unknown): DeviceLanguage {
@@ -62,7 +60,7 @@ export function normalizeHistoryRetentionDays(value: unknown): HistoryRetentionD
   return typeof value === "number" &&
     historyRetentionPeriods.includes(value as HistoryRetentionDays)
     ? (value as HistoryRetentionDays)
-    : DEFAULT_DEVICE_SETTINGS.historyRetentionDays
+    : 0
 }
 
 export function normalizeDeviceSettings(value: unknown): DeviceSettings {
@@ -73,6 +71,5 @@ export function normalizeDeviceSettings(value: unknown): DeviceSettings {
     language: normalizeDeviceLanguage(candidate.language),
     theme: normalizeDeviceTheme(candidate.theme),
     trayDisplayMode: normalizeTrayDisplayMode(candidate.trayDisplayMode),
-    historyRetentionDays: normalizeHistoryRetentionDays(candidate.historyRetentionDays),
   }
 }

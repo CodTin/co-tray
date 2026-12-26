@@ -1,4 +1,4 @@
-import type { DeviceSettings, DeviceSettingsPatch } from "./device-settings"
+import type { DeviceSettings, DeviceSettingsPatch, HistoryRetentionDays } from "./device-settings"
 import type { ErrorCode } from "./errors"
 import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
@@ -156,6 +156,8 @@ export type HistoryCleanupScope = "balanceRate" | "sessions" | "alerts" | "all"
 
 export type HistoryUsageResponse = { bytes: number } | { errorCode: ErrorCode }
 
+export type HistoryRetentionResponse = { days: HistoryRetentionDays } | { errorCode: ErrorCode }
+
 export type HistoryCleanupResponse =
   | { ok: true; removed: number }
   | { ok: false; errorCode: ErrorCode }
@@ -178,6 +180,11 @@ export type DesktopRPC = {
         response: HistoryResponse
       }
       historyUsage: { params: undefined; response: HistoryUsageResponse }
+      historyRetention: { params: { accountId: string }; response: HistoryRetentionResponse }
+      setHistoryRetention: {
+        params: { accountId: string; days: HistoryRetentionDays }
+        response: HistoryRetentionResponse
+      }
       clearHistory: {
         params: { accountId: string; scope: HistoryCleanupScope }
         response: HistoryCleanupResponse

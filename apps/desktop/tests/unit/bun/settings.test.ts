@@ -14,11 +14,11 @@ import { DEFAULT_REFRESH_INTERVAL } from "../../../src/refresh-interval"
 
 let directory: string | undefined
 
-test("settings RPC returns a stable error when retention cleanup fails", () => {
+test("settings RPC returns a stable error when saving device preferences fails", () => {
   const request = setDeviceSettingsRequest(() => {
     throw new Error("private database details")
   })
-  expect(request({ historyRetentionDays: 30 })).toEqual({ errorCode: "settingsSaveFailed" })
+  expect(request({ theme: "dark" })).toEqual({ errorCode: "settingsSaveFailed" })
 })
 
 afterEach(() => {
@@ -31,23 +31,13 @@ test("device refresh interval defaults to one minute", () => {
   expect(loadDeviceSettings(join(directory, "settings.json"))).toEqual(DEFAULT_DEVICE_SETTINGS)
 })
 
-test("history retention defaults to forever and persists supported periods", () => {
+test("a legacy unscoped retention period cannot become another account's preference", () => {
   directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
   const path = join(directory, "settings.json")
+  writeFileSync(path, JSON.stringify({ historyRetentionDays: 30, language: "zh-CN" }))
 
-  expect(DEFAULT_DEVICE_SETTINGS.historyRetentionDays).toBe(0)
-  saveDeviceSettings(path, { historyRetentionDays: 90 })
-
-  expect(loadDeviceSettings(path).historyRetentionDays).toBe(90)
-  expect(readFileSync(path, "utf8")).toContain('"historyRetentionDays":90')
-})
-
-test("invalid history retention falls back to forever", () => {
-  directory = mkdtempSync(join(tmpdir(), "co-tray-settings-"))
-  const path = join(directory, "settings.json")
-  writeFileSync(path, JSON.stringify({ historyRetentionDays: 31 }))
-
-  expect(loadDeviceSettings(path).historyRetentionDays).toBe(0)
+  expect(loadDeviceSettings(path)).toEqual({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" })
+  expect(loadDeviceSettings(path)).not.toHaveProperty("historyRetentionDays")
 })
 
 test("device refresh interval persists across loads independent of account", () => {

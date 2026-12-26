@@ -833,6 +833,17 @@ export function Dashboard({
     setCleanupError(null)
   }
 
+  async function clearHistory(request: DesktopRPC["bun"]["requests"]["clearHistory"]["params"]) {
+    const current = generation.current
+    const result = await rpc.request.clearHistory(request)
+    if (result.ok && current === generation.current) {
+      historyGeneration.current++
+      refreshInProgress.current = false
+      setRefreshing(false)
+    }
+    return result
+  }
+
   async function confirmCleanup() {
     const account = cleanupAccount
     const scope = cleanupScope
@@ -845,7 +856,7 @@ export function Dashboard({
     setCleanupBusy(true)
     setCleanupError(null)
     try {
-      const result = await rpc.request.clearHistory({ accountId: account.id, scope })
+      const result = await clearHistory({ accountId: account.id, scope })
       if (
         authOperation.current !== operation ||
         generation.current !== accountGenerationAtStart ||
@@ -859,9 +870,6 @@ export function Dashboard({
       }
       setCleanupScope(null)
       setCleanupAccount(null)
-      historyGeneration.current++
-      refreshInProgress.current = false
-      setRefreshing(false)
       if (scope === "sessions" || scope === "all") {
         setSessionHistoryState({ rows: null, error: undefined })
         setSessionState((previous) => ({
@@ -1600,7 +1608,12 @@ export function Dashboard({
                   />
                 ) : item === "Alerts" && signedIn ? (
                   page === "Alerts" ? (
-                    <AlertsPage rpc={rpc} zh={zh} refreshKey={historyRetry + alertRefresh} />
+                    <AlertsPage
+                      rpc={rpc}
+                      zh={zh}
+                      refreshKey={historyRetry + alertRefresh}
+                      clearHistory={clearHistory}
+                    />
                   ) : null
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>

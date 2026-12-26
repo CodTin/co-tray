@@ -4,6 +4,7 @@ import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-inter
 import {
   normalizeSessions,
   type BalanceStatus,
+  type AlertEvent,
   type AlertRules,
   type DesktopRPC,
   type HistoryCleanupScope,
@@ -11,7 +12,7 @@ import {
   type Session,
 } from "../rpc"
 import { AccountOperationCancelled } from "./account-errors"
-import { createAlerts, type AlertEvent } from "./alerts"
+import { createAlerts } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"

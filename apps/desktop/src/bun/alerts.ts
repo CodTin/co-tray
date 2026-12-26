@@ -2,16 +2,8 @@ import { Database } from "bun:sqlite"
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { dirname } from "node:path"
 
-import type { AlertRules } from "../rpc"
+import type { AlertEvent, AlertRules, BalanceStatus } from "../rpc"
 
-export type AlertEvent = {
-  id: number
-  type: string
-  value: number | null
-  threshold: number | null
-  occurredAt: string
-  read: boolean
-}
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
 export function clearAlertEvents(db: Database, accountId: string) {
@@ -158,7 +150,7 @@ export function createAlerts(path: string, now = () => new Date()) {
         .query("SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1")
         .all(accountId) as { rule_key: string }[]
       const keys = new Set(rows.map((row) => row.rule_key))
-      const result: NonNullable<import("../rpc").BalanceStatus["alerts"]> = current.thresholds
+      const result: NonNullable<BalanceStatus["alerts"]> = current.thresholds
         .filter((rule) => rule.enabled && keys.has(`low:${rule.value}`))
         .map((rule) => ({ type: "lowBalance", threshold: rule.value }))
       if (current.zeroEnabled && keys.has("zero"))
@@ -166,7 +158,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       if (current.rateEnabled && current.rateLimit != null && keys.has(`rate:${current.rateLimit}`))
         result.push({ type: "highRate", threshold: current.rateLimit })
       if (current.authEnabled && keys.has("auth"))
-        result.push({ type: "authorizationInvalid", threshold: 0 })
+        result.push({ type: "authorizationInvalid", threshold: null })
       if (current.failureEnabled && keys.has("failure"))
         result.push({ type: "collectionFailure", threshold: 3 })
       return result
@@ -252,14 +244,14 @@ export function createAlerts(path: string, now = () => new Date()) {
       const candidates = [
         ...configured.thresholds.map((rule) => ({
           key: `low:${rule.value}`,
-          type: "lowBalance",
+          type: "lowBalance" as const,
           threshold: rule.value,
           triggered: rule.enabled && balance < rule.value,
           recovered: balance > rule.value,
         })),
         {
           key: "zero",
-          type: "zeroBalance",
+          type: "zeroBalance" as const,
           threshold: 0,
           triggered: configured.zeroEnabled && balance <= 0,
           recovered: balance > 0,
@@ -300,7 +292,7 @@ export function createAlerts(path: string, now = () => new Date()) {
         )
         .all(accountId) as {
         id: number
-        type: string
+        type: AlertEvent["type"]
         value: number | null
         threshold: number | null
         occurred_at: string

@@ -2346,6 +2346,62 @@ test.each([
   },
 )
 
+test("clearing Alerts discards a manual refresh that finishes after a newer refresh", async () => {
+  let push!: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void
+  const old = Promise.withResolvers<RefreshResponse>()
+  const rpc = dashboardRpc({
+    refreshPanel: async ({ manual }) =>
+      manual ? old.promise : { balance: { balance: 10 }, sessions: { sessions: [] } },
+    alertRules: async () => ({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+    alertEvents: async () => ({
+      accountId: "a",
+      events: [
+        {
+          id: 1,
+          type: "lowBalance",
+          value: 4,
+          threshold: 5,
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          read: false,
+        },
+      ],
+    }),
+    clearHistory: async () => ({ ok: true, removed: 1 }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("10.00 CU")
+  openPage("Alerts")
+  await screen.findByText("4 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  act(() => push({ refreshing: true, balance: { balance: 9 } }))
+  fireEvent.click(screen.getByRole("button", { name: "Clear history" }))
+  fireEvent.click(screen.getByRole("button", { name: "Confirm clear" }))
+  await screen.findByText("No alerts yet.")
+  openPage("Overview")
+  act(() => {
+    push({ refreshing: false })
+    push({ refreshing: true })
+    push({ balance: { balance: 8 }, sessions: { sessions: [] } })
+    push({ refreshing: false })
+  })
+  await act(async () =>
+    old.resolve({
+      balance: { balance: 9 },
+      sessions: { error: "Refresh cancelled.", errorCode: "refreshCancelled" },
+    }),
+  )
+  expect(screen.getByText("8.00 CU")).toBeTruthy()
+  expect(screen.queryByText("Refresh cancelled.")).toBeNull()
+})
+
 test("scheduled refresh updates the visible alert history", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
   let events: AlertEvent[] = []

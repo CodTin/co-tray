@@ -606,15 +606,15 @@ test("history expires at 30 days and persists scoped read state", () => {
       ["old", "2026-01-01T00:00:00.000Z"],
       ["edge", "2026-01-01T00:00:00.001Z"],
     ] as const)
-      alerts.transition("a", key, true, { type: key, value: 3, threshold: null, occurredAt })
+      alerts.transition("a", key, true, { type: "lowBalance", value: 3, threshold: 5, occurredAt })
     alerts.markAllRead("a")
     alerts.close()
     alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
     expect(
       alerts
         .events("a", new Date("2026-01-31T00:00:00.000Z"))
-        .map(({ type, read }) => [type, read]),
-    ).toEqual([["edge", true]])
+        .map(({ occurredAt, read }) => [occurredAt, read]),
+    ).toEqual([["2026-01-01T00:00:00.001Z", true]])
   } finally {
     alerts.close()
     rmSync(dir, { recursive: true, force: true })

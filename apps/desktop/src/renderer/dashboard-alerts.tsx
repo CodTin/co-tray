@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react"
 
 import { errorText, type ErrorCode } from "../errors"
 import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
+import { alertLabels, alertValue } from "./alert-labels"
 
 type RPC = {
   request: Pick<
@@ -20,10 +21,12 @@ export function AlertsPage({
   rpc,
   zh,
   refreshKey = 0,
+  clearHistory = rpc.request.clearHistory,
 }: {
   rpc: RPC
   zh: boolean
   refreshKey?: number
+  clearHistory?: RPC["request"]["clearHistory"]
 }) {
   const [settings, setSettings] = useState<{ accountId: string; rules: AlertRules }>()
   const rules = settings?.rules
@@ -76,7 +79,7 @@ export function AlertsPage({
       const result =
         action === "read"
           ? await rpc.request.markAlertHistoryRead({ accountId: eventAccount })
-          : await rpc.request.clearHistory({ accountId: eventAccount, scope: "alerts" })
+          : await clearHistory({ accountId: eventAccount, scope: "alerts" })
       if ("errorCode" in result && result.errorCode) {
         if (action === "clear") setClearError(result.errorCode)
         else
@@ -138,74 +141,84 @@ export function AlertsPage({
     }
   }
   return (
-    <section aria-label={zh ? "提醒规则" : "Alert rules"}>
+    <section
+      aria-label={zh ? "提醒规则" : "Alert rules"}
+      className="text-sm [&_button]:cursor-pointer [&_button]:rounded-md [&_button]:bg-[#282b4010] [&_button]:px-3 [&_button]:py-1 [&_button]:font-medium hover:[&_button]:bg-[#282b401a] disabled:[&_button]:cursor-default disabled:[&_button]:opacity-50 dark:[&_button]:bg-[#ffffff12] dark:hover:[&_button]:bg-[#ffffff20] [&_h2]:text-base [&_h2]:font-semibold [&_input[type=number]]:w-24 [&_input[type=number]]:rounded-md [&_input[type=number]]:border [&_input[type=number]]:border-[#15182940] [&_input[type=number]]:bg-[#ffffff80] [&_input[type=number]]:px-2 [&_input[type=number]]:py-1 dark:[&_input[type=number]]:border-[#ffffff40] dark:[&_input[type=number]]:bg-[#ffffff0d] [&_label]:inline-flex [&_label]:items-center [&_label]:gap-2"
+    >
       <h2>{zh ? "规则" : "Rules"}</h2>
       {error && <p role="alert">{errorText(error, zh)}</p>}
       {!rules ? (
         <p>{zh ? "加载中…" : "Loading…"}</p>
       ) : (
-        <fieldset disabled={pending}>
-          <legend>{zh ? "低余额" : "Low balance"}</legend>
-          {rules.thresholds.map((rule) => (
-            <div key={rule.value}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={rule.enabled}
-                  onChange={(event) =>
+        <fieldset
+          disabled={pending}
+          className="mt-2 grid min-w-0 gap-3 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-medium">{alertLabels.lowBalance[zh ? 1 : 0]}</span>
+            {rules.thresholds.map((rule) => (
+              <div key={rule.value} className="inline-flex items-center gap-2">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rule.enabled}
+                    onChange={(event) =>
+                      void save({
+                        ...rules,
+                        thresholds: rules.thresholds.map((item) =>
+                          item.value === rule.value
+                            ? { ...item, enabled: event.target.checked }
+                            : item,
+                        ),
+                      })
+                    }
+                  />{" "}
+                  {rule.value} CU
+                </label>{" "}
+                <button
+                  type="button"
+                  onClick={() =>
                     void save({
                       ...rules,
-                      thresholds: rules.thresholds.map((item) =>
-                        item.value === rule.value
-                          ? { ...item, enabled: event.target.checked }
-                          : item,
-                      ),
+                      thresholds: rules.thresholds.filter((item) => item.value !== rule.value),
                     })
                   }
-                />{" "}
-                {rule.value} CU
-              </label>{" "}
-              <button
-                type="button"
-                onClick={() =>
-                  void save({
-                    ...rules,
-                    thresholds: rules.thresholds.filter((item) => item.value !== rule.value),
-                  })
-                }
-              >
-                {zh ? "删除" : "Remove"}
-              </button>
-            </div>
-          ))}
-          <label>
-            {zh ? "新阈值 (CU)" : "New threshold (CU)"}{" "}
-            <input
-              type="number"
-              min="0.01"
-              step="any"
-              value={threshold}
-              onChange={(event) => setThreshold(event.target.value)}
-            />
-          </label>{" "}
-          <button
-            type="button"
-            disabled={
-              !Number.isFinite(Number(threshold)) ||
-              Number(threshold) <= 0 ||
-              rules.thresholds.some((rule) => rule.value === Number(threshold))
-            }
-            onClick={() => {
-              void save({
-                ...rules,
-                thresholds: [...rules.thresholds, { value: Number(threshold), enabled: true }],
-              })
-              setThreshold("")
-            }}
-          >
-            {zh ? "添加" : "Add"}
-          </button>
-          <div>
+                >
+                  {zh ? "删除" : "Remove"}
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label>
+              {zh ? "新阈值 (CU)" : "New threshold (CU)"}{" "}
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                value={threshold}
+                onChange={(event) => setThreshold(event.target.value)}
+              />
+            </label>{" "}
+            <button
+              type="button"
+              disabled={
+                !Number.isFinite(Number(threshold)) ||
+                Number(threshold) <= 0 ||
+                rules.thresholds.some((rule) => rule.value === Number(threshold))
+              }
+              onClick={() => {
+                void save({
+                  ...rules,
+                  thresholds: [...rules.thresholds, { value: Number(threshold), enabled: true }],
+                })
+                setThreshold("")
+              }}
+            >
+              {zh ? "添加" : "Add"}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <label>
               <input
                 type="checkbox"
@@ -214,18 +227,14 @@ export function AlertsPage({
               />{" "}
               {zh ? "余额耗尽 (0 CU)" : "Balance exhausted (0 CU)"}
             </label>
-          </div>
-          <div>
             <label>
               <input
                 type="checkbox"
                 checked={rules.authEnabled ?? true}
                 onChange={(event) => void save({ ...rules, authEnabled: event.target.checked })}
               />{" "}
-              {zh ? "授权失效" : "Authorization invalid"}
+              {alertLabels.authorizationInvalid[zh ? 1 : 0]}
             </label>
-          </div>
-          <div>
             <label>
               <input
                 type="checkbox"
@@ -235,7 +244,7 @@ export function AlertsPage({
               {zh ? "连续 3 次采集失败" : "3 consecutive collection failures"}
             </label>
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             <label>
               <input
                 type="checkbox"
@@ -243,7 +252,7 @@ export function AlertsPage({
                 disabled={rules.rateLimit == null}
                 onChange={(event) => void save({ ...rules, rateEnabled: event.target.checked })}
               />{" "}
-              {zh ? "高费率" : "High rate"}
+              {alertLabels.highRate[zh ? 1 : 0]}
             </label>
             <label>
               {zh ? "费率上限 (CU/小时)" : "Rate limit (CU/hour)"}{" "}
@@ -269,92 +278,69 @@ export function AlertsPage({
           </div>
         </fieldset>
       )}
-      <h2>{zh ? "历史" : "History"}</h2>
+      <div className="mt-5 mb-2 flex flex-wrap items-center gap-3">
+        <h2 className="mr-auto">{zh ? "历史" : "History"}</h2>
+        {events && (
+          <>
+            <button
+              type="button"
+              disabled={historyPending || !events.some((event) => !event.read)}
+              onClick={() => void updateHistory("read")}
+            >
+              {zh ? "全部标记已读" : "Mark all read"}
+            </button>{" "}
+            <button
+              type="button"
+              disabled={historyPending || !eventAccount || events.length === 0}
+              onClick={() => {
+                setClearError(undefined)
+                setConfirmClear(eventAccount)
+              }}
+            >
+              {zh ? "清空历史" : "Clear history"}
+            </button>
+          </>
+        )}
+      </div>
       {historyError && <p role="alert">{errorText(historyError, zh)}</p>}
       {!events ? (
         <p>{zh ? "加载中…" : "Loading…"}</p>
+      ) : events.length === 0 ? (
+        <p>{zh ? "暂无提醒。" : "No alerts yet."}</p>
       ) : (
-        <>
-          <button
-            type="button"
-            disabled={historyPending || !events.some((event) => !event.read)}
-            onClick={() => void updateHistory("read")}
-          >
-            {zh ? "全部标记已读" : "Mark all read"}
-          </button>{" "}
-          <button
-            type="button"
-            disabled={historyPending || !eventAccount || events.length === 0}
-            onClick={() => {
-              setClearError(undefined)
-              setConfirmClear(eventAccount)
-            }}
-          >
-            {zh ? "清空历史" : "Clear history"}
-          </button>
-          {events.length === 0 ? (
-            <p>{zh ? "暂无提醒。" : "No alerts yet."}</p>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>{zh ? "时间" : "Time"}</th>
-                  <th>{zh ? "类型" : "Type"}</th>
-                  <th>{zh ? "数值" : "Value"}</th>
-                  <th>{zh ? "状态" : "Status"}</th>
+        <table className="w-full text-left tabular-nums [&_td]:py-2 [&_td]:pr-3 [&_td]:wrap-anywhere [&_td:last-child]:pr-0 [&_th]:py-2 [&_th]:pr-3 [&_th]:font-medium [&_th]:text-[#62646d] dark:[&_th]:text-[#b3b5bf] [&_th:first-child]:w-[33%] [&_th:last-child]:pr-0 [&_tr]:border-b [&_tr]:border-[#1518291a] dark:[&_tr]:border-[#ffffff1a]">
+          <thead>
+            <tr>
+              <th>{zh ? "时间" : "Time"}</th>
+              <th>{zh ? "类型" : "Type"}</th>
+              <th>{zh ? "阈值" : "Threshold"}</th>
+              <th>{zh ? "数值" : "Value"}</th>
+              <th>{zh ? "状态" : "Status"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events
+              .slice()
+              .reverse()
+              .map((event) => (
+                <tr key={event.id}>
+                  <td>
+                    <time dateTime={event.occurredAt}>
+                      {new Date(event.occurredAt).toLocaleString(zh ? "zh-CN" : "en-US")}
+                    </time>
+                  </td>
+                  <td>{alertLabels[event.type]?.[zh ? 1 : 0] ?? event.type}</td>
+                  <td>{alertValue(event.type, event.threshold, zh)}</td>
+                  <td>{alertValue(event.type, event.value, zh)}</td>
+                  <td>{event.read ? (zh ? "已读" : "Read") : zh ? "未读" : "Unread"}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {events
-                  .slice()
-                  .reverse()
-                  .map((event) => (
-                    <tr key={event.id}>
-                      <td>
-                        <time dateTime={event.occurredAt}>
-                          {new Date(event.occurredAt).toLocaleString(zh ? "zh-CN" : "en-US")}
-                        </time>
-                      </td>
-                      <td>
-                        {event.type === "lowBalance"
-                          ? zh
-                            ? "低余额"
-                            : "Low balance"
-                          : event.type === "zeroBalance"
-                            ? zh
-                              ? "余额耗尽"
-                              : "Balance exhausted"
-                            : event.type === "highRate"
-                              ? zh
-                                ? "高费率"
-                                : "High rate"
-                              : event.type === "authorizationInvalid"
-                                ? zh
-                                  ? "授权失效"
-                                  : "Authorization invalid"
-                                : event.type === "collectionFailure"
-                                  ? zh
-                                    ? "采集失败"
-                                    : "Collection failure"
-                                  : event.type}
-                      </td>
-                      <td>
-                        {event.value === null
-                          ? "—"
-                          : event.type === "lowBalance" || event.type === "zeroBalance"
-                            ? `${event.value} CU`
-                            : String(event.value)}
-                      </td>
-                      <td>{event.read ? (zh ? "已读" : "Read") : zh ? "未读" : "Unread"}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          )}
-        </>
+              ))}
+          </tbody>
+        </table>
       )}
       {confirmClear && confirmClear === eventAccount && (
         <dialog
+          className="m-auto rounded-lg bg-[#f5f6f8] p-5 text-inherit backdrop:bg-black/30 dark:bg-[#202127] [&_p]:mb-4"
           ref={dialogRef}
           aria-label={zh ? "确认清空提醒历史" : "Confirm clear alert history"}
           onCancel={() => setConfirmClear(undefined)}

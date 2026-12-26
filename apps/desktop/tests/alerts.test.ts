@@ -8,6 +8,7 @@ import { accountRequests } from "../src/bun/account-rpc"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopAuth } from "../src/bun/desktop-auth"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+import { notificationRequests } from "../src/bun/notifications"
 import { createOAuthService } from "../src/bun/oauth-service"
 import type { AlertEvent, DesktopRPC } from "../src/rpc"
 
@@ -49,6 +50,43 @@ function colabFixture(identity = async () => ({ id: "a", email: "a@example.com" 
     },
   }
 }
+
+test("overlapping opt-ins prompt once and denial leaves panel alerts and history intact", async () => {
+  const { desktop, rpc, response, close } = colabFixture()
+  let prompts = 0
+  let enabled = false
+  const notifications = notificationRequests({
+    enabled: () => enabled,
+    save: (value) => {
+      enabled = value
+    },
+    center: {
+      status: async () => (prompts ? "denied" : "notDetermined"),
+      request: async () => {
+        prompts++
+      },
+    },
+  })
+  try {
+    const enable = () => notifications.setNotificationsEnabled({ enabled: true })
+    await Promise.all([enable(), enable()])
+    expect(prompts).toBe(1)
+    expect(await notifications.notificationSettings()).toEqual({
+      enabled: true,
+      permission: "denied",
+    })
+    await desktop.refresh()
+    response.currentBalance = 15
+    expect((await desktop.refresh()).balance).toMatchObject({
+      alerts: [{ type: "lowBalance", threshold: 20 }],
+    })
+    expect((await rpc.alertEvents()).events).toMatchObject([
+      { type: "lowBalance", threshold: 20, value: 15 },
+    ])
+  } finally {
+    close()
+  }
+})
 
 test("a sessions 401 requests sign-in until a complete recovery reaches subscribed panels", async () => {
   const { desktop, sessions, updates, close } = colabFixture()

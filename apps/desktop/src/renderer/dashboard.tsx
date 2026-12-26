@@ -9,6 +9,7 @@ import {
   type DeviceLanguage,
   type HistoryRetentionDays,
   type DeviceSettings,
+  type DeviceSettingsPatch,
   type DeviceTheme,
   type TrayDisplayMode,
 } from "../device-settings"
@@ -36,6 +37,7 @@ import {
 } from "../rpc"
 import { AlertsPage } from "./dashboard-alerts"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { NotificationPreferences } from "./dashboard-notifications"
 import {
   navigationIntentKey,
   overviewNavigation,
@@ -735,7 +737,7 @@ export function Dashboard({
     }
   }
 
-  async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
+  async function changeDeviceSetting(patch: DeviceSettingsPatch) {
     const previous = { language, theme, trayDisplayMode }
     if (patch.language) {
       setLanguage(patch.language)
@@ -1341,10 +1343,10 @@ export function Dashboard({
                   data-dashboard-settings-section="notifications"
                   className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
                 >
-                  <h2 id="settings-notifications" className="mb-1 text-lg font-semibold">
+                  <h2 id="settings-notifications" className="mb-3 text-lg font-semibold">
                     {t("notifications")}
                   </h2>
-                  <p>{t("notificationsSettings")}</p>
+                  {page === "Settings" && <NotificationPreferences rpc={rpc} zh={zh} />}
                 </section>
                 <section
                   aria-labelledby="settings-data"

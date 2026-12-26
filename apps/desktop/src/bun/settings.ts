@@ -13,6 +13,7 @@ export type { DeviceSettings, DeviceSettingsPatch } from "../device-settings"
 export function setDeviceSettingsRequest(save: (patch: DeviceSettingsPatch) => DeviceSettings) {
   return (patch: DeviceSettingsPatch): DeviceSettings | { errorCode: "settingsSaveFailed" } => {
     try {
+      if ("notificationsEnabled" in patch) return { errorCode: "settingsSaveFailed" }
       return save(patch)
     } catch {
       return { errorCode: "settingsSaveFailed" }
@@ -28,7 +29,7 @@ export function loadDeviceSettings(path: string): DeviceSettings {
   return normalizeDeviceSettings(undefined)
 }
 
-export function saveDeviceSettings(path: string, settings: DeviceSettings | DeviceSettingsPatch) {
+export function saveDeviceSettings(path: string, settings: Partial<DeviceSettings>) {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${randomUUID()}.tmp`
   try {

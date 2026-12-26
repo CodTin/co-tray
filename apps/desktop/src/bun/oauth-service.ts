@@ -88,6 +88,7 @@ async function getSubscription(
 }
 
 type Store = {
+  retry?: () => void
   load: () => Promise<string | undefined>
   save: (token: string) => Promise<void>
   delete: () => Promise<void>
@@ -165,6 +166,14 @@ export function createOAuthService(
   let generation = 0
   let closed = false
   let credentialLocked = false
+  let pendingRollback:
+    | {
+        candidate: string
+        token: string | undefined
+        identity: string | undefined
+        restoring?: Promise<void>
+      }
+    | undefined
   async function writeIdentity(token: string, identity: Identity) {
     await store.saveIdentity?.(
       JSON.stringify({
@@ -174,6 +183,7 @@ export function createOAuthService(
     )
   }
   async function deleteCredentials() {
+    store.retry?.()
     let failure: unknown
     let failed = false
     try {
@@ -366,12 +376,45 @@ export function createOAuthService(
   let session = makeSession()
   const invalidate = () => {
     generation++
+    pendingRollback = undefined
     invalidateSecretRead()
     secretLoader = undefined
     session.shutdown.abort()
     session.data.stop()
   }
+  function restoreLogin() {
+    const rollback = pendingRollback
+    if (!rollback) return
+    if (rollback.restoring) return rollback.restoring
+    const restore = writes.then(async () => {
+      if (rollback !== pendingRollback) return
+      const token = await store.load()
+      if (rollback !== pendingRollback) return
+      if (token === rollback.candidate) {
+        if (rollback.token) await store.save(rollback.token)
+        else await store.delete()
+      }
+      if (rollback !== pendingRollback) return
+      const replaced = (await store.load()) !== rollback.token
+      if (rollback !== pendingRollback) return
+      if (!replaced) {
+        if (rollback.identity) await store.saveIdentity?.(rollback.identity)
+        else await store.deleteIdentity?.()
+      }
+      if (rollback !== pendingRollback) return
+      pendingRollback = undefined
+      session = makeSession()
+      credentialLocked = false
+      if (replaced) onCredentialChanged?.()
+    })
+    rollback.restoring = restore
+    writes = restore.catch(() => {
+      delete rollback.restoring
+    })
+    return restore
+  }
   async function activeSession() {
+    if (pendingRollback) await restoreLogin()
     if (closed || credentialLocked) throw new Error("Service unavailable")
     const previous = session
     const matches = await previous.matchesCredential()
@@ -431,7 +474,7 @@ export function createOAuthService(
       }
     },
     signIn: async () => {
-      if (closed || changing || signingIn || credentialLocked)
+      if (closed || changing || signingIn || (credentialLocked && !pendingRollback))
         throw new Error("Service unavailable")
       signingIn = true
       loginAbort = new AbortController()
@@ -440,6 +483,12 @@ export function createOAuthService(
       let previousIdentity: string | undefined
       let verified: { token: string; identity: Identity } | undefined
       try {
+        if (pendingRollback) {
+          store.retry?.()
+          await restoreLogin()
+        }
+        if (current !== generation || loginAbort.signal.aborted)
+          throw new Error("Sign in cancelled")
         const loginSignal = AbortSignal.any([session.shutdown.signal, loginAbort.signal])
         await ensureClientSecret(current, loginSignal)
         await oauthLogin({
@@ -463,19 +512,16 @@ export function createOAuthService(
               throw new Error("Unable to verify Google identity")
             const write = writes.then(async () => {
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
+              store.retry?.()
               const previous = await store.load()
               previousToken = previous
               if (previous && store.saveIdentity) previousIdentity = await store.loadIdentity?.()
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
               credentialLocked = true
               await store.save(restored.refresh_token ?? token)
-              if (signal.aborted || current !== generation) {
-                if (previous) await store.save(previous)
-                else await store.delete()
-                throw new Error("Sign in cancelled")
-              }
               candidateCommitted = true
               verified = { token: restored.refresh_token ?? token, identity: restoredIdentity }
+              if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
             })
             writes = write.catch(() => {})
             return write
@@ -493,27 +539,19 @@ export function createOAuthService(
           throw new Error("Sign in cancelled")
       } catch (error) {
         await writes
-        if (candidateCommitted && current === generation) {
+        if (verified && current === generation) {
           credentialLocked = true
           invalidate()
-          const restoring = generation
-          const rollback = writes.then(async () => {
-            if (restoring !== generation) return
-            if (previousToken) await store.save(previousToken)
-            else await store.delete()
-            if (previousIdentity) await store.saveIdentity?.(previousIdentity)
-            else await store.deleteIdentity?.()
-          })
-          writes = rollback.catch(() => {})
-          await rollback
-          if (restoring === generation) {
-            session = makeSession()
-            credentialLocked = false
+          pendingRollback = {
+            candidate: verified.token,
+            token: previousToken,
+            identity: previousIdentity,
           }
+          await restoreLogin()
         }
         throw error
       } finally {
-        if (current === generation) credentialLocked = false
+        if (current === generation && !pendingRollback) credentialLocked = false
         candidateCommitted = false
         signingIn = false
         loginAbort = undefined

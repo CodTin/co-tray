@@ -30,6 +30,7 @@ export function createDesktopRefresh(
     identity: () => Promise<{ id: string; email: string }>
     trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
     accountGuard?: (accountId: string) => () => Promise<boolean>
+    keychain?: { readonly denied: boolean; retry: () => void }
   },
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
@@ -370,7 +371,10 @@ export function createDesktopRefresh(
       balanceAccountId = undefined
       lastSessions = undefined
     },
-    (refreshing) => onUpdate({ refreshing }),
+    (refreshing) => {
+      if (!refreshing && data.keychain?.denied) scheduler.stop()
+      onUpdate({ refreshing })
+    },
     refreshInterval,
     ({ balance, sessions }) => {
       const metrics = balanceOutcomes.get(balance)
@@ -409,6 +413,17 @@ export function createDesktopRefresh(
   return {
     refresh: (manual = false) => {
       if (closed) return Promise.reject(new Error("Refresh closed"))
+      if (!paused && data.keychain?.denied) {
+        if (!manual) {
+          const failure = {
+            error: errorText("keychainAccess"),
+            errorCode: "keychainAccess" as const,
+          }
+          return Promise.resolve({ balance: failure, sessions: failure })
+        }
+        data.keychain.retry()
+        scheduler.start()
+      }
       if (!paused) return scheduler.refresh(manual)
       const result = cancelledRefresh(generation, collectionGeneration)
       return Promise.resolve({ balance: result, sessions: result })
@@ -416,7 +431,7 @@ export function createDesktopRefresh(
     invalidate: () => scheduler.invalidate(),
     settle: () => scheduler.settle(),
     start: () => {
-      if (!closed && !paused) scheduler.start()
+      if (!closed && !paused && !data.keychain?.denied) scheduler.start()
     },
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
@@ -554,7 +569,7 @@ export function createDesktopRefresh(
     resume: () => {
       if (closed) return
       paused = undefined
-      scheduler.start()
+      if (!data.keychain?.denied) scheduler.start()
     },
     close: () => {
       if (closed) return

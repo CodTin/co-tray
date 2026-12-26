@@ -27,7 +27,7 @@ export function usePanelState(
   >(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
-  const [retry, setRetry] = useState(0)
+  const [refreshRequest, setRefreshRequest] = useState({ manual: false })
   const generation = useRef(0)
   const verifiedByRefresh = useRef(false)
   const keychainFailed = useRef(false)
@@ -62,7 +62,7 @@ export function usePanelState(
     }
   }, [signedIn, identityVersion, rpc.request])
   const [signingIn, setSigningIn] = useState(false)
-  const [authError, setAuthError] = useState<ErrorInfo>({})
+  const [authError, setAuthError] = useState<ErrorInfo & { retryKeychain?: boolean }>({})
   useEffect(() => {
     const current = generation.current
     void rpc.request.oauthSignedIn().then(
@@ -74,8 +74,8 @@ export function usePanelState(
       },
       () => {
         if (current === generation.current && !authorizationRequired.current) {
-          keychainFailed.current = true
           const recovered = verifiedByRefresh.current
+          keychainFailed.current = !recovered
           setIdentity(null)
           setSignedIn(recovered)
           if (!recovered) {
@@ -111,6 +111,7 @@ export function usePanelState(
       const sessionAuth = authState(list)
       if (balanceAuth === "signedOut" || sessionAuth === "signedOut") {
         generation.current++
+        keychainFailed.current = false
         setAuthError({})
         setSignedIn(false)
         setIdentity(null)
@@ -122,6 +123,7 @@ export function usePanelState(
         const code = failure?.errorCode ?? (failure?.error && legacyErrorCode(failure.error))
         subscriptionGeneration = ++generation.current
         authorizationRequired.current = true
+        keychainFailed.current = false
         setRefreshing(false)
         setSignedIn(false)
         setIdentity(null)
@@ -160,7 +162,7 @@ export function usePanelState(
     }
     setRefreshed(apply)
     void rpc.request
-      .refreshPanel({ manual: retry > 0 })
+      .refreshPanel(refreshRequest)
       .then((value) => {
         if (requestGeneration === generation.current) apply(value)
       })
@@ -178,10 +180,10 @@ export function usePanelState(
       active = false
       setRefreshed(undefined)
     }
-  }, [retry, rpc.request, setRefreshed])
-  function refresh() {
+  }, [refreshRequest, rpc.request, setRefreshed])
+  function refresh(manual = false) {
     setRefreshing(true)
-    setRetry((value) => value + 1)
+    setRefreshRequest({ manual })
   }
   useEffect(() => {
     if (!accountOpen) return
@@ -191,6 +193,14 @@ export function usePanelState(
     window.addEventListener("keydown", close)
     return () => window.removeEventListener("keydown", close)
   }, [accountOpen])
+  function restoreAfterSignIn(error?: ErrorInfo) {
+    const retryKeychain = keychainFailed.current
+    setAuthError({
+      ...(error ?? (retryKeychain ? { errorCode: "keychainAccess" } : {})),
+      retryKeychain,
+    })
+    if (signedIn || authorizationRequired.current || retryKeychain) refresh()
+  }
   function signIn(switching = false) {
     const current = ++generation.current
     setSigningIn(true)
@@ -201,10 +211,10 @@ export function usePanelState(
       .then((result) => {
         if (current !== generation.current) return
         if (result?.error || result?.errorCode) {
-          setAuthError(result)
-          if (switching || authorizationRequired.current) refresh()
+          restoreAfterSignIn(result)
         } else {
           authorizationRequired.current = false
+          keychainFailed.current = false
           if (switching) resetData()
           setIdentity(null)
           setIdentityVersion((value) => value + 1)
@@ -215,8 +225,7 @@ export function usePanelState(
       })
       .catch(() => {
         if (current === generation.current) {
-          setAuthError({ errorCode: "signInFailed" })
-          if (switching || authorizationRequired.current) refresh()
+          restoreAfterSignIn({ errorCode: "signInFailed" })
         }
       })
       .finally(() => {
@@ -233,13 +242,12 @@ export function usePanelState(
       .then(() => {
         if (current !== generation.current) return
         setSigningIn(false)
-        if (signedIn || authorizationRequired.current) refresh()
+        restoreAfterSignIn()
       })
       .catch(() => {
         if (current !== generation.current) return
         setSigningIn(false)
-        setAuthError({ errorCode: "cancelSignInFailed" })
-        if (authorizationRequired.current) refresh()
+        restoreAfterSignIn({ errorCode: "cancelSignInFailed" })
       })
   }
   function signOut() {
@@ -263,12 +271,13 @@ export function usePanelState(
     setAccountOpen,
     refreshing,
     signedIn,
+    canRetryKeychain: authError.retryKeychain || authError.errorCode === "keychainAccess",
     signingIn,
     authError: authError.error ?? "",
     authErrorCode: authError.errorCode,
     sessions,
     sessionsLoaded,
-    refresh,
+    refresh: () => refresh(true),
     signIn: () => signIn(),
     switchAccount: () => signIn(true),
     cancelSignIn,

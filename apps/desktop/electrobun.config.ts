@@ -19,7 +19,10 @@ export default {
     copy: {
       dist: "views/main",
       ...(process.platform === "darwin"
-        ? { ".cache/notifications.dylib": "native/notifications.dylib" }
+        ? {
+            ".cache/notifications.dylib": "native/notifications.dylib",
+            ".cache/keychain.dylib": "native/keychain.dylib",
+          }
         : {}),
     },
   },

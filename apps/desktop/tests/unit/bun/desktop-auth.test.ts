@@ -624,6 +624,23 @@ test("sign in cannot restart collection while sign out is deleting credentials",
   await logout
 })
 
+test("sign-in after a denied sign-out restores the bundled secret without writing it to Keychain", async () => {
+  const { auth, oauth, saveClientSecret } = setup()
+  const bundled = { clientId: "example.apps.googleusercontent.com", clientSecret: "bundled" }
+  await auth.initializeBundled(bundled)
+  oauth.signOut.mockRejectedValueOnce(new Error("Unable to access Keychain"))
+  await expect(auth.signOut()).rejects.toThrow()
+  expect(auth.oauthConfigured()).toBe(false)
+  let secretAtLogin: unknown
+  oauth.signIn.mockImplementationOnce(async () => {
+    secretAtLogin = oauth.setClientSecret.mock.lastCall?.[0]
+  })
+  expect(await auth.signIn(bundled)).toEqual({})
+  expect(secretAtLogin).toBe(bundled.clientSecret)
+  expect(auth.oauthConfigured()).toBe(true)
+  expect(saveClientSecret).not.toHaveBeenCalled()
+})
+
 test("sign out removes stored credentials across restart", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-signed-out-"))
   let token: string | undefined = "stored"

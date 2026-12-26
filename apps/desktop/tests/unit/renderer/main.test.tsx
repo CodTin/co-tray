@@ -72,6 +72,51 @@ vi.mock("electrobun/view", () => ({
   },
 }))
 
+test("retrying Keychain access restores the saved account without starting Google sign-in", async () => {
+  requests.oauthSignedIn.mockRejectedValueOnce(new Error("Keychain denied"))
+  const denied = { errorCode: "keychainAccess" }
+  requests.refreshPanel.mockImplementation(async ({ manual }: { manual: boolean }) =>
+    manual
+      ? { balance: { balance: 5 }, sessions: { sessions: [] } }
+      : { balance: denied, sessions: denied },
+  )
+  await mountPanel()
+  await screen.findByText(/Unable to access Keychain/)
+  expect(requests.refreshPanel.mock.calls).toEqual([[{ manual: false }]])
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  await screen.findByText("5.00 CU")
+  expect(screen.queryByText(/Unable to access Keychain/)).toBeNull()
+  expect(requests.signIn).not.toHaveBeenCalled()
+  expect(requests.refreshPanel).toHaveBeenCalledTimes(2)
+})
+
+test.each(["cancel", "timeout", "rejection", "cancel failure"])(
+  "a Keychain retry remains available after sign-in ends with %s",
+  async (outcome) => {
+    requests.oauthSignedIn.mockRejectedValueOnce(new Error("Keychain denied"))
+    const denied = { errorCode: "keychainAccess" }
+    requests.refreshPanel.mockResolvedValue({ balance: denied, sessions: denied })
+    const login = Promise.withResolvers<object>()
+    requests.signIn.mockReturnValueOnce(login.promise)
+    await mountPanel()
+    await screen.findByText(/Unable to access Keychain/)
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    if (outcome === "timeout") login.resolve({ errorCode: "browserTimeout" })
+    else if (outcome === "rejection") login.reject(new Error("offline"))
+    else {
+      if (outcome === "cancel failure")
+        requests.cancelSignIn.mockRejectedValueOnce(new Error("offline"))
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    }
+    await screen.findByRole("button", { name: "Sign in" })
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy()
+    expect(requests.refreshPanel.mock.calls).toEqual([[{ manual: false }], [{ manual: false }]])
+    act(() => messages.refreshed({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+    expect(await screen.findByText("8.00 CU")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  },
+)
+
 test("retry refreshes sessions after a collection failure", async () => {
   requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockImplementation(async ({ manual }: { manual: boolean }) =>
@@ -242,6 +287,7 @@ test("successful sign in handles an empty RPC response", async () => {
   await waitFor(() => expect(requests.signIn).toHaveBeenCalled())
   await screen.findByText("5.00 CU")
   await waitFor(() => expect(requests.refreshPanel).toHaveBeenCalledTimes(2))
+  expect(requests.refreshPanel).toHaveBeenLastCalledWith({ manual: false })
   expect(screen.queryByText(/Unable to sign in/)).toBeNull()
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Account" }))
@@ -339,6 +385,7 @@ test("cancel ignores a late sign-in result and restores retry", async () => {
   finish({})
   await waitFor(() => expect(requests.cancelSignIn).toHaveBeenCalled())
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
 })
 
 test.each([
@@ -540,6 +587,7 @@ test.each(["cancel", "timeout", "rejection"])(
     else login.reject(new Error("offline"))
     await screen.findByRole("button", { name: "Sign in" })
     expect(screen.getByText("Authorization expired. Sign in again.")).toBeTruthy()
+    await waitFor(() => expect(requests.refreshPanel).toHaveBeenNthCalledWith(2, { manual: false }))
     const balance = { balance: 4, alerts: [{ type: "lowBalance" as const, threshold: 5 }] }
     act(() => messages.refreshed({ balance }))
     expect(screen.queryByText("Balance below 5 CU")).toBeNull()

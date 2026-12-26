@@ -163,8 +163,8 @@ export function createDesktopAuth(options: Options) {
             credentialTransition = (async () => {
               await oauth.signOut()
               await deleteClientSecret()
-              oauth.setClientSecret(undefined)
-              hasClientSecret = false
+              oauth.setClientSecret(bundledSecret)
+              hasClientSecret = Boolean(bundledSecret)
               await oauth.changeClientId(clientId)
               rmSync(pendingFile, { force: true })
             })()
@@ -181,6 +181,7 @@ export function createDesktopAuth(options: Options) {
               markPending()
               await oauth.changeClientId(value)
               await deleteClientSecret()
+              bundledSecret = undefined
               oauth.setClientSecret(undefined)
               hasClientSecret = false
               writeClientId(value)

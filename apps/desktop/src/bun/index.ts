@@ -166,6 +166,7 @@ const auth = createDesktopAuth({
   },
   onAccountSwitch: clearTrayMetrics,
   onAccountChanged: () => {
+    if (panel) rpc.send.accountReset({ preservePage: true })
     if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
   },
 })

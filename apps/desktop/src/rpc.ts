@@ -166,6 +166,13 @@ export type HistoryCleanupResponse =
   | { ok: true; removed: number }
   | { ok: false; errorCode: ErrorCode }
 
+export function refreshCancelled({
+  balance,
+  sessions,
+}: DesktopRPC["webview"]["messages"]["refreshed"]) {
+  return balance?.errorCode === "refreshCancelled" || sessions?.errorCode === "refreshCancelled"
+}
+
 export function normalizeSessions(value: unknown): Session[] | null {
   if (Array.isArray(value)) return value as Session[]
   if (value !== null && typeof value === "object" && Object.keys(value).length === 0) return []

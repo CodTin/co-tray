@@ -2402,6 +2402,31 @@ test("clearing Alerts discards a manual refresh that finishes after a newer refr
   expect(screen.queryByText("Refresh cancelled.")).toBeNull()
 })
 
+test("a cancelled startup refresh cannot replace a newer account snapshot", async () => {
+  let push!: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void
+  const pending = Promise.withResolvers<RefreshResponse>()
+  const rpc = dashboardRpc({ refreshPanel: () => pending.promise })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByLabelText("Loading dashboard")
+  act(() => push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+  await act(async () =>
+    pending.resolve({
+      balance: { balance: 1 },
+      sessions: { error: "Changed wording", errorCode: "refreshCancelled" },
+    }),
+  )
+  expect(screen.getByText("8.00 CU")).toBeTruthy()
+  expect(screen.queryByText(/Changed wording/)).toBeNull()
+})
+
 test("scheduled refresh updates the visible alert history", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
   let events: AlertEvent[] = []

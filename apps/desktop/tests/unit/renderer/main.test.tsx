@@ -1,7 +1,17 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test, vi } from "vite-plus/test"
 
-const { requests } = vi.hoisted(() => ({
+import { DEFAULT_DEVICE_SETTINGS } from "../../../src/device-settings"
+import type { DesktopRPC } from "../../../src/rpc"
+
+type Messages = {
+  [K in keyof DesktopRPC["webview"]["messages"]]: (
+    value: DesktopRPC["webview"]["messages"][K],
+  ) => void
+}
+
+const { requests, messages } = vi.hoisted(() => ({
+  messages: {} as Messages,
   requests: {
     refreshPanel: vi.fn(),
     oauthClientId: vi.fn().mockResolvedValue(""),
@@ -24,7 +34,8 @@ const { requests } = vi.hoisted(() => ({
 }))
 vi.mock("electrobun/view", () => ({
   Electroview: class {
-    static defineRPC() {
+    static defineRPC(options: { handlers: { messages: Messages } }) {
+      Object.assign(messages, options.handlers.messages)
       return { request: requests, send: { ready: vi.fn() } }
     }
   },
@@ -434,4 +445,103 @@ test("panel marks missing or stale metrics without replacing them with session c
   await screen.findByText("4.00 CU")
   expect(screen.getByText("CU rate").textContent).toContain("1.50 CU/hStale")
   expect(screen.getByText("Active").textContent).toContain("—Unavailable")
+})
+
+test("many active thresholds share a keyboard-accessible alerts region beside the current data", async () => {
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
+  requests.refreshPanel.mockResolvedValueOnce({
+    balance: {
+      balance: 4,
+      alerts: Array.from({ length: 40 }, (_, index) => ({
+        type: "lowBalance",
+        threshold: 5 + index,
+      })),
+    },
+    sessions: { sessions: [{ name: "One", endpoint: "one", hardware: "CPU" }] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  await screen.findByText("4.00 CU")
+  const alerts = screen.getByRole("region", { name: "Alerts" })
+  expect(alerts.tabIndex).toBe(0)
+  expect(within(alerts).getAllByText(/Balance below/)).toHaveLength(40)
+  expect(screen.getByText("One")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Open Dashboard" })).toBeTruthy()
+})
+
+test.each([
+  ["zh-CN", "授权失效，请重新登录", "登录"],
+  ["en", "Authorization expired. Sign in again.", "Sign in"],
+] as const)(
+  "authorization alerts use stable codes and hide cached data in %s",
+  async (language, warning, action) => {
+    requests.oauthSignedIn.mockResolvedValueOnce(true)
+    requests.deviceSettings.mockResolvedValueOnce({ ...DEFAULT_DEVICE_SETTINGS, language })
+    requests.refreshPanel.mockResolvedValueOnce({
+      balance: { balance: 4, alerts: [{ type: "lowBalance", threshold: 5 }] },
+      sessions: { sessions: [{ name: "Old notebook", endpoint: "old", hardware: "CPU" }] },
+    })
+    document.body.innerHTML = '<div id="root"></div>'
+    vi.resetModules()
+    await import("../../../src/renderer/main")
+    await screen.findByText("Old notebook")
+    act(() =>
+      messages.refreshed({
+        balance: {
+          balance: 4,
+          errorCode: "signInRequired",
+          error: "Changed RPC wording",
+          alerts: [
+            { type: "lowBalance", threshold: 5 },
+            { type: "authorizationInvalid", threshold: null },
+          ],
+        },
+      }),
+    )
+    expect(screen.getByRole("status").textContent).toBe(warning)
+    expect(screen.getByRole("button", { name: action })).toBeTruthy()
+    expect(screen.queryByText("4.00 CU")).toBeNull()
+    expect(screen.queryByText("Old notebook")).toBeNull()
+    expect(screen.queryByText(/Changed RPC wording/)).toBeNull()
+    expect(screen.queryByText(/5 CU/)).toBeNull()
+  },
+)
+
+test("a reused panel accepts only the new account's alerts after Dashboard sign-out and sign-in", async () => {
+  const old = Promise.withResolvers<DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]>()
+  requests.oauthSignedIn.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+  requests.oauthIdentity
+    .mockResolvedValueOnce({ id: "a", email: "old@example.com" })
+    .mockResolvedValueOnce({ id: "b", email: "new@example.com" })
+  requests.refreshPanel.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
+    balance: { balance: 8, alerts: [{ type: "lowBalance", threshold: 15 }] },
+    sessions: { sessions: [] },
+  })
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
+  fireEvent.click(await screen.findByRole("button", { name: "Account" }))
+  await screen.findByText("old@example.com")
+  const prior = {
+    balance: { balance: 1, alerts: [{ type: "lowBalance", threshold: 5 }] },
+    sessions: { sessions: [{ name: "Previous", endpoint: "host", hardware: "CPU" }] },
+  } satisfies DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]
+  act(() => messages.refreshed({ balance: { error: "Changed", errorCode: "signedOut" } }))
+  act(() => messages.refreshed(prior))
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+  expect(screen.queryByText("old@example.com")).toBeNull()
+  act(() => messages.accountReset({ preservePage: true }))
+  await screen.findByText("Balance below 15 CU")
+  await act(async () => old.resolve(prior))
+  expect(screen.queryByText("Balance below 5 CU")).toBeNull()
+  expect(screen.queryByText("Previous")).toBeNull()
+  act(() =>
+    messages.refreshed({
+      balance: { balance: 18, alerts: [{ type: "highRate", threshold: 10 }] },
+    }),
+  )
+  expect(screen.getByText("Rate above 10 CU/hour")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Account" }))
+  expect(await screen.findByText("new@example.com")).toBeTruthy()
 })

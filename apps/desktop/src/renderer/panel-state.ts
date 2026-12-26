@@ -2,10 +2,21 @@ import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState } from "react"
 
 import { authState, legacyErrorCode, type ErrorInfo } from "../errors"
-import { refreshCancelled, type DesktopRPC } from "../rpc"
+import { normalizeSessions, refreshCancelled, type BalanceStatus, type DesktopRPC } from "../rpc"
 
 type PanelRPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type Refreshed = DesktopRPC["webview"]["messages"]["refreshed"]
+
+function hasFreshMetrics(value?: BalanceStatus) {
+  if (!value || value.error || value.errorCode) return false
+  return (
+    (Number.isFinite(value.balance) && !value.balanceError && !value.balanceErrorCode) ||
+    (Number.isFinite(value.rate) && !value.rateError && !value.rateErrorCode) ||
+    (Number.isFinite(value.assignmentsCount) &&
+      !value.assignmentsError &&
+      !value.assignmentsErrorCode)
+  )
+}
 
 export function usePanelState(
   rpc: PanelRPC,
@@ -83,11 +94,18 @@ export function usePanelState(
     error: string | null
   }>({ list: null, updatedAt: null, error: null })
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  function resetData(nextBalance: BalanceStatus | null = null) {
+    setBalance(nextBalance)
+    setSessions({ list: null, updatedAt: null, error: null })
+    setSessionsLoaded(false)
+  }
   useEffect(() => {
     let active = true
-    const current = generation.current
+    const requestGeneration = generation.current
+    let subscriptionGeneration = requestGeneration
     const apply = (value: Refreshed) => {
-      if (!active || current !== generation.current || refreshCancelled(value)) return
+      if (!active || subscriptionGeneration !== generation.current || refreshCancelled(value))
+        return
       const { balance: result, sessions: list } = value
       const balanceAuth = authState(result)
       const sessionAuth = authState(list)
@@ -96,31 +114,35 @@ export function usePanelState(
         setAuthError({})
         setSignedIn(false)
         setIdentity(null)
-        setBalance(null)
-        setSessions({ list: null, updatedAt: null, error: null })
-        setSessionsLoaded(false)
+        resetData()
         return
       }
       if (balanceAuth === "required" || sessionAuth === "required") {
         const failure = sessionAuth === "required" ? list : result
         const code = failure?.errorCode ?? (failure?.error && legacyErrorCode(failure.error))
+        subscriptionGeneration = ++generation.current
         authorizationRequired.current = true
+        setRefreshing(false)
         setSignedIn(false)
         setIdentity(null)
         setAuthError({ errorCode: code === "permissionDenied" ? code : "signInRequired" })
         const alerts = result?.alerts?.filter((alert) => alert.type === "authorizationInvalid")
-        setBalance(alerts?.length ? { alerts } : null)
-        setSessions({ list: null, updatedAt: null, error: null })
-        setSessionsLoaded(false)
+        resetData(alerts?.length ? { alerts } : null)
         return
       }
-      if (authorizationRequired.current) return
-      if (
-        (result && "balance" in result && !result.error) ||
-        (list && "sessions" in list && !list.error)
-      ) {
+      const metricsReady = hasFreshMetrics(result)
+      const sessionsReady =
+        list &&
+        "sessions" in list &&
+        !list.error &&
+        !list.errorCode &&
+        normalizeSessions(list.sessions) !== null
+      if (authorizationRequired.current && !(metricsReady && sessionsReady)) return
+      if (metricsReady || sessionsReady) {
         verifiedByRefresh.current = true
-        if (keychainFailed.current) {
+        if (authorizationRequired.current || keychainFailed.current) {
+          authorizationRequired.current = false
+          keychainFailed.current = false
           setSignedIn(true)
           setAuthError({})
         }
@@ -139,9 +161,11 @@ export function usePanelState(
     setRefreshed(apply)
     void rpc.request
       .refreshPanel({ manual: retry > 0 })
-      .then(apply)
+      .then((value) => {
+        if (requestGeneration === generation.current) apply(value)
+      })
       .catch(() => {
-        if (active && current === generation.current) {
+        if (active && requestGeneration === generation.current) {
           setBalance((previous) => ({ ...previous, error: "Unable to refresh. Try again." }))
           setSessionsLoaded(true)
           setSessions((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
@@ -170,11 +194,7 @@ export function usePanelState(
   function signIn(switching = false) {
     const current = ++generation.current
     setSigningIn(true)
-    if (!switching) {
-      setBalance(null)
-      setSessions({ list: null, updatedAt: null, error: null })
-      setSessionsLoaded(false)
-    }
+    if (!switching) resetData()
     setAuthError({})
     const request = switching ? rpc.request.switchAccount : rpc.request.signIn
     void request(undefined, { maxRequestTime: Infinity })
@@ -185,11 +205,7 @@ export function usePanelState(
           if (switching) refresh()
         } else {
           authorizationRequired.current = false
-          if (switching) {
-            setBalance(null)
-            setSessions({ list: null, updatedAt: null, error: null })
-            setSessionsLoaded(false)
-          }
+          if (switching) resetData()
           setIdentity(null)
           setIdentityVersion((value) => value + 1)
           setSignedIn(true)
@@ -220,16 +236,14 @@ export function usePanelState(
       })
       .catch(() => {
         setSigningIn(false)
-        setAuthError({ error: "Unable to cancel sign-in. Try again." })
+        setAuthError({ errorCode: "cancelSignInFailed" })
       })
   }
   function signOut() {
     generation.current++
     setSigningIn(false)
     setIdentity(null)
-    setBalance(null)
-    setSessions({ list: null, updatedAt: null, error: null })
-    setSessionsLoaded(false)
+    resetData()
     void rpc.request
       .signOut()
       .then(() => {

@@ -410,7 +410,7 @@ test("cancel failure clears switching controls and preserves the original accoun
   fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
   expect(await within(account).findByText(/Switching account/)).toBeTruthy()
   fireEvent.click(within(account).getByRole("button", { name: "Cancel" }))
-  await waitFor(() => expect(cancelSignIn).toHaveBeenCalledOnce())
+  await screen.findAllByText("Unable to cancel sign-in. Try again.")
   expect(within(account).getByText("a@example.com")).toBeTruthy()
   expect(within(account).queryByText(/Switching account/)).toBeNull()
   expect(within(account).getByRole("button", { name: "Switch account" })).toBeTruthy()
@@ -2405,7 +2405,13 @@ test("clearing Alerts discards a manual refresh that finishes after a newer refr
 test("a cancelled startup refresh cannot replace a newer account snapshot", async () => {
   let push!: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void
   const pending = Promise.withResolvers<RefreshResponse>()
-  const rpc = dashboardRpc({ refreshPanel: () => pending.promise })
+  const started = Promise.withResolvers<void>()
+  const rpc = dashboardRpc({
+    refreshPanel: () => {
+      started.resolve()
+      return pending.promise
+    },
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -2415,7 +2421,8 @@ test("a cancelled startup refresh cannot replace a newer account snapshot", asyn
       }}
     />,
   )
-  await screen.findByLabelText("Loading dashboard")
+  await act(() => started.promise)
+  expect(screen.getByLabelText("Loading dashboard")).toBeTruthy()
   act(() => push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
   await act(async () =>
     pending.resolve({

@@ -64,6 +64,7 @@ export const errorMessages = {
   signOutInProgress: ["Sign out is in progress.", "正在退出登录。"],
   signOutFailed: ["Unable to sign out. Try again.", "无法退出登录，请重试。"],
   signInCancelled: ["Sign in cancelled.", "登录已取消。"],
+  cancelSignInFailed: ["Unable to cancel sign-in. Try again.", "无法取消登录，请重试。"],
   launchAtLoginFailed: ["Unable to update launch at login.", "无法更新登录时启动设置。"],
   launchAtLoginUnsupported: [
     "Launch at login is only supported on macOS.",

@@ -492,6 +492,53 @@ test("a cancelled switch cannot revive an alert edit awaiting account verificati
   }
 })
 
+test("a refresh invalidated by alert cleanup stays cancelled after resuming the same account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-cleanup-switch-"))
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let first = true
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 9 }),
+      sessions: async () => {
+        if (first) {
+          first = false
+          started.resolve()
+          await release.promise
+        }
+        return { sessions: [], complete: true }
+      },
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const pending = desktop.refresh(true)
+    await started.promise
+    expect(await desktop.clearHistory("a", "alerts")).toBe(1)
+    await desktop.pauseAndSettle()
+    desktop.resume()
+    const resumed = await desktop.refresh()
+    expect(resumed.balance).toMatchObject({
+      balance: 9,
+      alerts: [{ type: "lowBalance", threshold: 20 }],
+    })
+    release.resolve()
+    expect((await pending).sessions).toEqual({
+      errorCode: "refreshCancelled",
+      error: expect.any(String),
+    })
+    expect((await desktop.refresh()).balance).toMatchObject({
+      alerts: [{ type: "lowBalance", threshold: 20 }],
+    })
+    expect((await desktop.alertEvents()).events).toEqual([])
+  } finally {
+    release.resolve()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test.each(["cancel", "signOut"])(
   "a switch interrupted by %s while a panel refresh settles respects the surviving account",
   async (action) => {

@@ -173,12 +173,18 @@ export function createDesktopRefresh(
   function collectionCancelled(current: number, collection: number) {
     return current !== generation || collection !== collectionGeneration
   }
-  function cancelledRefresh(current: number): {
+  function cancelledRefresh(
+    current: number,
+    collection: number,
+  ): {
     error: string
     errorCode: ErrorCode
     authState?: "signedOut" | "required"
   } {
-    if (paused === "signedOut" || (current !== generation && paused !== "switching"))
+    if (
+      collection === collectionGeneration &&
+      (paused === "signedOut" || (current !== generation && paused !== "switching"))
+    )
       return { error: errorText("signedOut"), errorCode: "signedOut", authState: "signedOut" }
     return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" }
   }
@@ -187,14 +193,14 @@ export function createDesktopRefresh(
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
-      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current, collection)
       if (!identity.account) {
-        if (identity.errorCode === "refreshCancelled") return cancelledRefresh(current)
+        if (identity.errorCode === "refreshCancelled") return cancelledRefresh(current, collection)
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
         const verifyAccount = accountId && data.accountGuard?.(accountId)
-        if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
-        if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+        if ((verifyAccount && !(await verifyAccount())) || collectionCancelled(current, collection))
+          return cancelledRefresh(current, collection)
         bindDelivery(accountId)
         if (!accountId)
           return {
@@ -241,8 +247,8 @@ export function createDesktopRefresh(
       bindDelivery(identity.account.id)
       const verifyAccount = data.accountGuard?.(identity.account.id)
       const result = await data.balance()
-      if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
-      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+      if ((verifyAccount && !(await verifyAccount())) || collectionCancelled(current, collection))
+        return cancelledRefresh(current, collection)
       const now = new Date().toISOString()
       expireOnce(identity.account.id, collectedAccounts)
       const previous = cachedBalance(identity.account.id)
@@ -320,7 +326,7 @@ export function createDesktopRefresh(
       const current = generation
       const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
-      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current, collection)
       if (!identity.account)
         return {
           error: identity.error,
@@ -332,8 +338,8 @@ export function createDesktopRefresh(
       expireOnce(identity.account.id, collectedAccounts)
       const verifyAccount = data.accountGuard?.(identity.account.id)
       const result = await data.sessions()
-      if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
-      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+      if ((verifyAccount && !(await verifyAccount())) || collectionCancelled(current, collection))
+        return cancelledRefresh(current, collection)
       const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null
       if (sessions && (!("error" in result) || !result.error)) {
         const updatedAt = Date.now()
@@ -404,7 +410,7 @@ export function createDesktopRefresh(
     refresh: (manual = false) => {
       if (closed) return Promise.reject(new Error("Refresh closed"))
       if (!paused) return scheduler.refresh(manual)
-      const result = cancelledRefresh(generation)
+      const result = cancelledRefresh(generation, collectionGeneration)
       return Promise.resolve({ balance: result, sessions: result })
     },
     invalidate: () => scheduler.invalidate(),

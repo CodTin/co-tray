@@ -477,7 +477,7 @@ export function createDesktopRefresh(
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      const account = await localIdentity()
+      await localIdentity()
       if (closed || current !== generation) throw new Error("Runtime specs request cancelled")
       if (!data.runtimeSpecs)
         return {

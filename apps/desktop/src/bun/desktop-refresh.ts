@@ -529,12 +529,13 @@ export function createDesktopRefresh(
       scheduler.stop()
       scheduler.invalidate()
     },
-    pauseAndSettle: async () => {
+    pauseAndSettle: () => {
+      if (closed || paused) return
       paused = "switching"
       scheduler.stop()
       generation++
       scheduler.invalidate(false)
-      await scheduler.settle()
+      return scheduler.settle()
     },
     resume: () => {
       if (closed) return

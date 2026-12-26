@@ -392,8 +392,9 @@ export function createOAuthService(
         throw new Error("Service unavailable")
       signingIn = true
       loginAbort = new AbortController()
-      const current = generation
+      let current = generation
       let previousToken: string | undefined
+      let previousIdentity: string | undefined
       let verified: { token: string; identity: Identity } | undefined
       try {
         const loginSignal = AbortSignal.any([session.shutdown.signal, loginAbort.signal])
@@ -421,7 +422,9 @@ export function createOAuthService(
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
               const previous = await store.load()
               previousToken = previous
+              if (previous && store.saveIdentity) previousIdentity = await store.loadIdentity?.()
               if (signal.aborted || current !== generation) throw new Error("Sign in cancelled")
+              credentialLocked = true
               await store.save(restored.refresh_token ?? token)
               if (signal.aborted || current !== generation) {
                 if (previous) await store.save(previous)
@@ -438,25 +441,39 @@ export function createOAuthService(
         })
         if (current !== generation || closed) throw new Error("Sign in cancelled")
         invalidate()
+        current = generation
         session = makeSession()
-        if (verified) await saveVerifiedIdentity(generation, verified.token, verified.identity)
-      } finally {
-        try {
-          await writes
-          if (candidateCommitted && current === generation) {
-            const rollback = writes.then(async () => {
-              if (current !== generation) return
-              if (previousToken) await store.save(previousToken)
-              else await store.delete()
-            })
-            writes = rollback.catch(() => {})
-            await rollback
+        credentialLocked = false
+        if (verified) await saveVerifiedIdentity(current, verified.token, verified.identity)
+        await writes
+        if (current !== generation || loginAbort.signal.aborted)
+          throw new Error("Sign in cancelled")
+      } catch (error) {
+        await writes
+        if (candidateCommitted && current === generation) {
+          credentialLocked = true
+          invalidate()
+          const restoring = generation
+          const rollback = writes.then(async () => {
+            if (restoring !== generation) return
+            if (previousToken) await store.save(previousToken)
+            else await store.delete()
+            if (previousIdentity) await store.saveIdentity?.(previousIdentity)
+            else await store.deleteIdentity?.()
+          })
+          writes = rollback.catch(() => {})
+          await rollback
+          if (restoring === generation) {
+            session = makeSession()
+            credentialLocked = false
           }
-        } finally {
-          candidateCommitted = false
-          signingIn = false
-          loginAbort = undefined
         }
+        throw error
+      } finally {
+        if (current === generation) credentialLocked = false
+        candidateCommitted = false
+        signingIn = false
+        loginAbort = undefined
       }
     },
     async changeClientId(next: string) {
@@ -483,7 +500,8 @@ export function createOAuthService(
       const { account, token } = await session.identity()
       if (current !== generation || closed) throw new Error("Service unavailable")
       await saveVerifiedIdentity(current, token, account)
-      if (current !== generation || closed) throw new Error("Service unavailable")
+      if (current !== generation || closed || (candidateCommitted && loginAbort?.signal.aborted))
+        throw new Error("Service unavailable")
       return account
     },
     subscription: async () => {

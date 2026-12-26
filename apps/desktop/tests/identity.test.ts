@@ -5,6 +5,7 @@ import { get } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { accountRequests } from "../src/bun/account-rpc"
 import {
   createDesktopAuth,
   initialRefreshPaused,
@@ -12,6 +13,7 @@ import {
   loadStableRefreshToken,
 } from "../src/bun/desktop-auth"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+import { notificationRequests, type NotificationMessage } from "../src/bun/notifications"
 import { createOAuthService } from "../src/bun/oauth-service"
 import type { BalanceStatus } from "../src/rpc"
 
@@ -19,6 +21,7 @@ const idleRefresh = {
   invalidate: () => {},
   refresh: async () => ({ balance: {}, sessions: { sessions: [], updatedAt: 0 } }),
   pause: () => {},
+  pauseAndSettle: () => undefined,
   resume: () => {},
 }
 
@@ -518,6 +521,176 @@ test.each(["token exchange", "identity verification"])(
     }
   },
 )
+
+test.each([
+  "success",
+  "cancel",
+  "cancel with a queued identity read",
+  "sign out",
+  "cancel while signed out",
+])("signing in again drops pending alerts during identity storage on %s", async (outcome) => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-reauth-"))
+  const clientId = "example.apps.googleusercontent.com"
+  const permission = Promise.withResolvers<"authorized">()
+  const savingToken = Promise.withResolvers<void>()
+  const commitToken = Promise.withResolvers<void>()
+  const saving = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const queuedSave = Promise.withResolvers<void>()
+  const releaseQueued = Promise.withResolvers<void>()
+  const messages: NotificationMessage[] = []
+  const notifications = notificationRequests({
+    enabled: () => true,
+    save: () => {},
+    language: () => "en",
+    center: {
+      status: () => permission.promise,
+      request: async () => {},
+      send: async (message) => {
+        messages.push(message)
+      },
+    },
+  })
+  let token: string | undefined = "a"
+  let trust: string | undefined
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      if (value === "b") {
+        savingToken.resolve()
+        await commitToken.promise
+      }
+      token = value
+    },
+    delete: async () => {
+      token = undefined
+    },
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      if (token === "b" && trust === value && outcome === "cancel with a queued identity read") {
+        queuedSave.resolve()
+        await releaseQueued.promise
+      } else if (token === "b") {
+        saving.resolve()
+        await release.promise
+      }
+      trust = value
+    },
+    deleteIdentity: async () => {
+      trust = undefined
+    },
+  }
+  const original = globalThis.fetch
+  let balance = 100
+  let expired = true
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com")) {
+        const params = init?.body as URLSearchParams
+        return Response.json({
+          access_token: params.get("refresh_token") ?? "b",
+          ...(params.has("code") ? { refresh_token: "b" } : {}),
+          expires_in: 3600,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      }
+      const id = new Headers(init?.headers).get("Authorization")?.slice(7)
+      if (url.includes("userinfo"))
+        return Response.json({ sub: id, email: `${id}@example.com`, email_verified: true })
+      if (url.includes("ccu-info"))
+        return Response.json({ currentBalance: id === "a" && expired ? 10 : balance })
+      return Response.json({ assignments: [] }, { status: id === "a" && expired ? 401 : 200 })
+    },
+    { preconnect: original.preconnect },
+  )
+  const oauth = createOAuthService(clientId, store, completeAuthorization)
+  const desktop = createDesktopRefresh(
+    oauth,
+    join(dir, "history.sqlite"),
+    undefined,
+    false,
+    undefined,
+    notifications.deliverAlert,
+  )
+  const auth = createDesktopAuth({
+    clientId,
+    hasClientSecret: true,
+    configDir: dir,
+    configFile: join(dir, "client"),
+    oauth,
+    refresh: desktop,
+    loadRefreshToken: store.load,
+    saveClientSecret: async () => {},
+    deleteClientSecret: async () => {},
+    onSignedOut: () => {},
+  })
+  try {
+    expect((await desktop.refresh()).balance).toMatchObject({ authState: "required" })
+    const history = await desktop.alertEvents()
+    expect(history.accountId).toBe("a")
+    expect(history.events).toHaveLength(2)
+    const signedOut = outcome === "cancel while signed out"
+    if (signedOut) await auth.signOut()
+    const login = auth.signIn({ clientId })
+    await savingToken.promise
+    expect(await oauth.balance()).not.toHaveProperty("balance")
+    commitToken.resolve()
+    await saving.promise
+    expect(await oauth.balance()).toMatchObject({ balance: 100 })
+    const queued =
+      outcome === "cancel with a queued identity read"
+        ? accountRequests(oauth, desktop).oauthIdentity()
+        : undefined
+    if (queued) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      release.resolve()
+      await queuedSave.promise
+    }
+    const interrupted = outcome.startsWith("cancel")
+      ? auth.cancelSignIn()
+      : outcome === "sign out"
+        ? auth.signOut()
+        : undefined
+    permission.resolve("authorized")
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(messages).toEqual([])
+    expect((await desktop.refresh()).balance).toMatchObject({
+      errorCode: outcome === "sign out" || signedOut ? "signedOut" : "refreshCancelled",
+    })
+    expired = false
+    release.resolve()
+    releaseQueued.resolve()
+    await interrupted
+    if (queued) expect(await queued).toBeNull()
+    if (interrupted) expect(await login).toMatchObject({ errorCode: "signInCancelled" })
+    else expect(await login).toEqual({})
+    if (outcome === "sign out" || signedOut) {
+      expect((await desktop.refresh()).balance).toMatchObject({ authState: "signedOut" })
+      expect(await auth.oauthSignedIn()).toBe(false)
+      expect(await oauth.trustedIdentity()).toBeUndefined()
+      return
+    }
+    expect((await oauth.trustedIdentity())?.id).toBe(interrupted ? "a" : "b")
+    await desktop.refresh()
+    expect(await desktop.alertEvents()).toEqual(
+      interrupted ? history : { accountId: "b", events: [] },
+    )
+    balance = 10
+    await desktop.refresh()
+    expect(messages).toEqual([{ title: "CoTray", body: "Balance below 20 CU" }])
+  } finally {
+    commitToken.resolve()
+    release.resolve()
+    releaseQueued.resolve()
+    await auth.cancelSignIn()
+    desktop.close()
+    oauth.stop()
+    globalThis.fetch = original
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("successful sign-in makes the verified account available after an immediate offline restart", async () => {
   let token: string | undefined

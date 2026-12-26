@@ -2572,6 +2572,36 @@ test("a late permission read cannot undo a newly authorized notification switch"
   expect(section.getByText("Allowed")).toBeTruthy()
 })
 
+test("a failed first read leaves the notification switch unresolved until Settings confirms it", async () => {
+  let offline = true
+  const rpc = dashboardRpc({
+    deviceSettings: async () => {
+      throw new Error("offline")
+    },
+    notificationSettings: async () => {
+      if (offline) throw new Error("offline")
+      return { enabled: true, permission: "authorized" }
+    },
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const section = within(screen.getByRole("region", { name: "Notifications" }))
+  await section.findByText("Unavailable")
+  const toggle = section.getByRole<HTMLInputElement>("checkbox", { name: "System notifications" })
+  expect(toggle.disabled).toBe(true)
+  expect(toggle.indeterminate).toBe(true)
+  offline = false
+  fireEvent.focus(window)
+  await section.findByText("Allowed")
+  expect(toggle.indeterminate).toBe(false)
+  expect(toggle.checked).toBe(true)
+  offline = true
+  fireEvent.focus(window)
+  await section.findByText("Unavailable")
+  expect(toggle.indeterminate).toBe(false)
+  expect(toggle.checked).toBe(true)
+})
+
 test("notification failures stay local, preserve confirmed settings and allow recovery", async () => {
   let unavailable = true
   const rpc = dashboardRpc({

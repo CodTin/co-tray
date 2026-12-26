@@ -6,6 +6,7 @@ import {
   DEFAULT_DEVICE_SETTINGS,
   historyRetentionPeriods,
   normalizeHistoryRetentionDays,
+  usesChinese,
   type DeviceLanguage,
   type HistoryRetentionDays,
   type DeviceSettings,
@@ -275,9 +276,7 @@ export function Dashboard({
   const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
     DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
   )
-  const zh =
-    language === "zh-CN" ||
-    (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
+  const zh = usesChinese(language, navigator.language)
   const t = (text: TranslationKey) => translateDashboard(text, zh)
   function applyDeviceSettings(settings: DeviceSettings) {
     setLanguage(settings.language)

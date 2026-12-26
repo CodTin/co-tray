@@ -46,6 +46,12 @@ export function normalizeDeviceLanguage(value: unknown): DeviceLanguage {
     : DEFAULT_DEVICE_SETTINGS.language
 }
 
+export function usesChinese(language: DeviceLanguage, systemLocale?: string) {
+  if (language !== "system") return language === "zh-CN"
+  const locale = systemLocale ?? Intl.DateTimeFormat().resolvedOptions().locale
+  return locale.toLowerCase().startsWith("zh")
+}
+
 export function normalizeDeviceTheme(value: unknown): DeviceTheme {
   return typeof value === "string" && deviceThemes.includes(value as DeviceTheme)
     ? (value as DeviceTheme)

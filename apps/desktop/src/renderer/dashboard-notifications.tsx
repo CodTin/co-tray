@@ -6,6 +6,7 @@ import type { DesktopRPC, NotificationSettings } from "../rpc"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
+type NotificationState = Omit<NotificationSettings, "enabled"> & { enabled: boolean | undefined }
 const labels: Record<NotificationSettings["permission"], TranslationKey> = {
   authorized: "notificationAuthorized",
   provisional: "notificationProvisional",
@@ -17,7 +18,7 @@ const labels: Record<NotificationSettings["permission"], TranslationKey> = {
 
 export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) {
   const t = (key: TranslationKey) => translateDashboard(key, zh)
-  const [state, setState] = useState<NotificationSettings>()
+  const [state, setState] = useState<NotificationState>()
   const [saving, setSaving] = useState(false)
   const latestRequest = useRef<Promise<NotificationSettings> | null>(null)
 
@@ -34,7 +35,7 @@ export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) 
         () => {
           if (latestRequest.current === read)
             setState((previous) => ({
-              enabled: previous?.enabled ?? false,
+              enabled: previous?.enabled,
               permission: "unavailable",
             }))
         },
@@ -72,7 +73,10 @@ export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) 
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
-          checked={state?.enabled ?? false}
+          ref={(input) => {
+            if (input) input.indeterminate = state?.enabled === undefined
+          }}
+          checked={state?.enabled === true}
           disabled={!state?.enabled && !canEnable}
           aria-disabled={saving || undefined}
           onChange={(event) => void change(event.target.checked)}

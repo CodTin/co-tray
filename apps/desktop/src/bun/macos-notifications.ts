@@ -3,6 +3,8 @@ import { dirname, join } from "node:path"
 
 import type { NotificationCenter, NotificationMessage } from "./notifications"
 
+type Action = "status" | "request" | NotificationMessage
+
 function openBridge() {
   if (process.platform !== "darwin") throw new Error("macOS required")
   const path = join(dirname(process.execPath), "../Resources/app/native/notifications.dylib")
@@ -17,7 +19,7 @@ function openBridge() {
     returns: "void",
     threadsafe: true,
   })
-  return async (action: "status" | "request" | NotificationMessage) => {
+  return async (action: Action) => {
     const id = ++token
     const { promise, resolve } = Promise.withResolvers<number>()
     const timer = setTimeout(() => resolve(-1), action === "request" ? 120_000 : 5_000)
@@ -46,19 +48,21 @@ function openBridge() {
 let bridge: ReturnType<typeof openBridge> | undefined
 const statuses = ["notDetermined", "denied", "authorized", "provisional"] as const
 
+function call(action: Action) {
+  bridge ??= openBridge()
+  return bridge(action)
+}
+
 export const macOSNotificationCenter: Required<NotificationCenter> = {
   async status() {
-    const call = (bridge ??= openBridge())
     const status = statuses[await call("status")]
     if (!status) throw new Error("Unknown notification status")
     return status
   },
   async request() {
-    const call = (bridge ??= openBridge())
     await call("request")
   },
   async send(message) {
-    const call = (bridge ??= openBridge())
     await call(message)
   },
 }

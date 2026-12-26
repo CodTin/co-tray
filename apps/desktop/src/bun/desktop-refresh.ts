@@ -347,18 +347,17 @@ export function createDesktopRefresh(
           : metrics.outcome === "failure" || sessionError
             ? "failure"
             : "success"
+      const updated: BalanceStatus = { ...balance }
+      if (sessionAuth) updated.authState = "required"
       try {
         alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
-        if (alerts) {
-          const updated = { ...balance, alerts: alerts.active(metrics.accountId) }
-          lastBalance = updated
-          onUpdate({ balance: updated })
-          return { balance: updated, sessions }
-        }
+        if (alerts) updated.alerts = alerts.active(metrics.accountId)
       } catch {
         console.error("Unable to save collection alert.")
       }
-      return { balance, sessions }
+      lastBalance = updated
+      onUpdate({ balance: updated })
+      return { balance: updated, sessions }
     },
   )
   return {

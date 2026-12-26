@@ -27,7 +27,7 @@ catalog:
   "@commitlint/cli": "^20"
   "@commitlint/config-conventional": "^20"
   "@vitest/coverage-v8": 5.1.2
-  "oxc-parser": "0.161.0"
+  "oxc-parser": "0.164.0"
   "@csstools/css-tokenizer": "^4.0.3"
   "parse5": "^8.1.1"
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4001

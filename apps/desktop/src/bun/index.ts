@@ -84,6 +84,10 @@ function clearTrayMetrics() {
   latestBalance = undefined
   updateTrayDisplay()
 }
+function resetAccountWindows() {
+  if (panel) rpc.send.accountReset({ preservePage: true })
+  if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
+}
 function broadcastDeviceSettings() {
   if (panel) rpc.send.deviceSettings(deviceSettings)
   if (dashboard) dashboardRpc.send.deviceSettings(deviceSettings)
@@ -118,6 +122,10 @@ const oauth = createOAuthService(
   },
   async (url) => {
     if (!openExternal(url)) throw new CodedError("browserStart", "Unable to open browser")
+  },
+  () => {
+    clearTrayMetrics()
+    resetAccountWindows()
   },
 )
 const nativeCenter = process.platform === "darwin" ? macOSNotificationCenter : undefined
@@ -192,10 +200,7 @@ const auth = createDesktopAuth({
     if (dashboard) dashboardRpc.send.accountReset({})
   },
   onAccountSwitch: clearTrayMetrics,
-  onAccountChanged: () => {
-    if (panel) rpc.send.accountReset({ preservePage: true })
-    if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
-  },
+  onAccountChanged: resetAccountWindows,
 })
 let initializing: Promise<void> | undefined
 function initializeBundled() {

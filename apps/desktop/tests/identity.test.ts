@@ -522,6 +522,268 @@ test.each(["token exchange", "identity verification"])(
   },
 )
 
+function sharedCredentials(expiresIn = 3600) {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-shared-credential-"))
+  const path = join(dir, "history.sqlite")
+  let token = "a"
+  let trust: string | undefined
+  const store = {
+    load: async () => token,
+    save: async (value: string) => {
+      token = value
+    },
+    delete: async () => {},
+    loadIdentity: async () => trust,
+    saveIdentity: async (value: string) => {
+      trust = value
+    },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes("oauth2.googleapis.com"))
+        return Response.json({
+          access_token:
+            init?.body instanceof URLSearchParams ? init.body.get("refresh_token") : null,
+          expires_in: expiresIn,
+          scope:
+            "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
+        })
+      const id = new Headers(init?.headers).get("Authorization")?.slice(7)
+      if (url.includes("userinfo"))
+        return Response.json({ sub: id, email: `${id}@example.com`, email_verified: true })
+      if (url.includes("subscription"))
+        return Response.json({
+          tier: id === "a" ? "SUBSCRIPTION_TIER_FREE" : "SUBSCRIPTION_TIER_PRO",
+        })
+      if (url.includes("ccu-info")) return Response.json({ currentBalance: id === "a" ? 100 : 9 })
+      return Response.json({ assignments: [] })
+    },
+    { preconnect: original.preconnect },
+  )
+  let resets = 0
+  const first = createOAuthService(
+    "client",
+    store,
+    async () => {},
+    () => {
+      resets++
+    },
+  )
+  const second = createOAuthService("client", store, async () => {})
+  return {
+    first,
+    second,
+    path,
+    store,
+    get resets() {
+      return resets
+    },
+    close() {
+      first.stop()
+      second.stop()
+      globalThis.fetch = original
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+test.each([1, 3600])(
+  "two running instances isolate alerts and history when a shared credential changes (expiry %i)",
+  async (expiresIn) => {
+    const fixture = sharedCredentials(expiresIn)
+    const { first, second, path, store } = fixture
+    const delivered: unknown[] = []
+    const desktop = createDesktopRefresh(first, path, undefined, false, undefined, (event) =>
+      delivered.push(event),
+    )
+    const other = createDesktopRefresh(second, path)
+    const rpc = accountRequests(first, desktop)
+    try {
+      const rules = { thresholds: [{ value: 42, enabled: true }], zeroEnabled: false }
+      await desktop.setAlertRules("a", rules)
+      expect(await first.subscription()).toBe("SUBSCRIPTION_TIER_FREE")
+      expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
+      await store.save("b")
+      await other.setAlertRules("b", { thresholds: [], zeroEnabled: false })
+      expect((await desktop.refresh()).balance).toMatchObject({ balance: 9 })
+      expect(delivered).toEqual([])
+      expect(await desktop.alertEvents()).toEqual({ accountId: "b", events: [] })
+      expect(await first.subscription()).toBe("SUBSCRIPTION_TIER_PRO")
+      expect(fixture.resets).toBe(1)
+      expect(await rpc.setAlertRules({ accountId: "a", rules })).toEqual({
+        errorCode: "alertsCancelled",
+      })
+      expect(await rpc.clearHistory({ accountId: "a", scope: "alerts" })).toEqual({
+        ok: false,
+        errorCode: "historyCleanupCancelled",
+      })
+      expect((await other.queryHistory()).balances.map((entry) => entry.balance)).toEqual([9])
+      await store.save("a")
+      expect((await desktop.queryHistory()).balances.map((entry) => entry.balance)).toEqual([100])
+      expect(await desktop.alertEvents()).toEqual({ accountId: "a", events: [] })
+    } finally {
+      desktop.close()
+      other.close()
+      fixture.close()
+    }
+  },
+)
+
+test("a late identity failure cannot record an auth alert for a replacement credential", async () => {
+  const fixture = sharedCredentials()
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const send = globalThis.fetch
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      if (
+        (input instanceof Request ? input.url : input.toString()).includes("userinfo") &&
+        new Headers(init?.headers).get("Authorization") === "Bearer a"
+      ) {
+        started.resolve()
+        await release.promise
+        return new Response(null, { status: 401 })
+      }
+      return send(input, init)
+    },
+    { preconnect: send.preconnect },
+  )
+  const desktop = createDesktopRefresh(fixture.first, fixture.path)
+  try {
+    const pending = desktop.refresh()
+    await started.promise
+    await fixture.store.save("b")
+    await fixture.second.identity()
+    release.resolve()
+    expect((await pending).balance).toMatchObject({ errorCode: "refreshCancelled" })
+    expect(await desktop.alertEvents()).toEqual({ accountId: "b", events: [] })
+    expect((await desktop.queryHistory()).samples).toEqual([])
+  } finally {
+    release.resolve()
+    desktop.close()
+    fixture.close()
+  }
+})
+
+test("a shared credential change discards pending samples and session data before storage", async () => {
+  const fixture = sharedCredentials()
+  const balanceStarted = Promise.withResolvers<void>()
+  const sessionsStarted = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const desktop = createDesktopRefresh(
+    {
+      ...fixture.first,
+      balance: async () => {
+        balanceStarted.resolve()
+        await release.promise
+        return { balance: 4 }
+      },
+      sessions: async () => {
+        sessionsStarted.resolve()
+        await release.promise
+        return { sessions: [{ name: "A", endpoint: "a", hardware: "CPU" }], complete: true }
+      },
+    },
+    fixture.path,
+  )
+  try {
+    const pending = desktop.refresh()
+    await Promise.all([balanceStarted.promise, sessionsStarted.promise])
+    await fixture.store.save("b")
+    release.resolve()
+    expect(await pending).toMatchObject({
+      balance: { errorCode: "refreshCancelled" },
+      sessions: { errorCode: "refreshCancelled" },
+    })
+    await fixture.store.save("a")
+    expect(await desktop.queryHistory()).toMatchObject({ balances: [], samples: [], sessions: [] })
+    expect(await desktop.alertEvents()).toEqual({ accountId: "a", events: [] })
+  } finally {
+    release.resolve()
+    desktop.close()
+    fixture.close()
+  }
+})
+
+test("a failed session request after a shared credential change never reuses the old account's sessions", async () => {
+  const fixture = sharedCredentials()
+  let failed = false
+  const desktop = createDesktopRefresh(
+    {
+      ...fixture.first,
+      sessions: async () =>
+        failed
+          ? { error: "offline" }
+          : { sessions: [{ name: "A", endpoint: "a", hardware: "CPU" }], complete: true },
+    },
+    fixture.path,
+  )
+  try {
+    expect((await desktop.refresh()).sessions).toMatchObject({ sessions: [{ endpoint: "a" }] })
+    await fixture.store.save("b")
+    failed = true
+    expect((await desktop.refresh()).sessions).toEqual({ error: "offline" })
+  } finally {
+    desktop.close()
+    fixture.close()
+  }
+})
+
+test.each(["stay on B", "return to A"])(
+  "a shared credential change during a permission read drops the old alert (%s)",
+  async (action) => {
+    const fixture = sharedCredentials()
+    const permission = Promise.withResolvers<"authorized">()
+    const started = Promise.withResolvers<void>()
+    const messages: NotificationMessage[] = []
+    const notifications = notificationRequests({
+      enabled: () => true,
+      save: () => {},
+      center: {
+        status: () => {
+          started.resolve()
+          return permission.promise
+        },
+        request: async () => {},
+        send: async (message) => {
+          messages.push(message)
+        },
+      },
+    })
+    const desktop = createDesktopRefresh(
+      { ...fixture.first, balance: async () => ({ balance: 10 }) },
+      fixture.path,
+      undefined,
+      false,
+      undefined,
+      notifications.deliverAlert,
+    )
+    try {
+      await desktop.refresh()
+      await started.promise
+      await fixture.store.save("b")
+      if (action === "return to A") {
+        expect(await desktop.alertEvents()).toEqual({ accountId: "b", events: [] })
+        await fixture.store.save("a")
+        expect(await desktop.alertAccount()).toBe("a")
+      }
+      permission.resolve("authorized")
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(messages).toEqual([])
+      if (action === "stay on B")
+        expect(await desktop.alertEvents()).toEqual({ accountId: "b", events: [] })
+      await fixture.store.save("a")
+      expect((await desktop.alertEvents()).events).toHaveLength(1)
+    } finally {
+      permission.resolve("authorized")
+      desktop.close()
+      fixture.close()
+    }
+  },
+)
+
 test.each([
   "success",
   "cancel",

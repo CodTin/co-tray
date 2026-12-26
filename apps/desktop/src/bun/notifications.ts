@@ -61,13 +61,18 @@ export function notificationRequests({ enabled, save, language, center }: Option
     }
     return notificationSettings()
   }
-  function deliverAlert({ type, threshold }: AlertEvent, isCurrent: () => boolean) {
+  function deliverAlert(
+    { type, threshold }: AlertEvent,
+    isCurrent: () => boolean,
+    verifyAccount?: () => Promise<boolean>,
+  ) {
     if (!center?.send || !enabled()) return
     if (threshold !== null && !Number.isFinite(threshold)) return
     const current = deliveryRevision
     void notificationSettings()
-      .then(({ permission }) => {
+      .then(async ({ permission }) => {
         if (permission !== "authorized" && permission !== "provisional") return
+        if (verifyAccount && (!isCurrent() || !(await verifyAccount()))) return
         const zh = usesChinese(language?.() ?? "system")
         const body = alertSummary({ type, threshold }, zh)
         if (!body || current !== deliveryRevision || !enabled() || !isCurrent()) return

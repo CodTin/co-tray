@@ -3,6 +3,7 @@ import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../er
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
   normalizeSessions,
+  refreshCancelled,
   type BalanceStatus,
   type AlertEvent,
   type AlertRules,
@@ -28,12 +29,17 @@ export function createDesktopRefresh(
     balance: () => Promise<BalanceStatus>
     identity: () => Promise<{ id: string; email: string }>
     trustedIdentity?: () => Promise<{ id: string; email: string } | undefined>
+    accountGuard?: (accountId: string) => () => Promise<boolean>
   },
   path: string,
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
-  onAlert?: (event: AlertEvent, isCurrent: () => boolean) => void,
+  onAlert?: (
+    event: AlertEvent,
+    isCurrent: () => boolean,
+    verifyAccount?: () => Promise<boolean>,
+  ) => void,
 ) {
   const history = createHistory(path)
   let alerts: ReturnType<typeof createAlerts> | undefined
@@ -58,6 +64,7 @@ export function createDesktopRefresh(
       onAlert(
         event,
         () => !closed && !paused && current === generation && delivery?.unsubscribe === unsubscribe,
+        data.accountGuard?.(accountId),
       )
     })
     delivery = { accountId, unsubscribe }
@@ -97,11 +104,16 @@ export function createDesktopRefresh(
   async function verifiedIdentity(current: number) {
     try {
       const account = await data.identity()
-      if (current === generation) verifiedAccountId = account.id
+      if (current === generation && verifiedAccountId !== account.id) {
+        lastSessions = undefined
+        verifiedAccountId = account.id
+      }
       return current === generation
         ? { account }
         : { error: "Signed out.", errorCode: "signedOut" as const, authState: "signedOut" as const }
     } catch (error) {
+      if (error instanceof AccountOperationCancelled)
+        return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" as const }
       const errorCode = current === generation ? identityErrorCode(error) : "signedOut"
       return {
         error: errorText(errorCode),
@@ -134,6 +146,7 @@ export function createDesktopRefresh(
     try {
       return await data.identity()
     } catch (error) {
+      if (error instanceof AccountOperationCancelled) throw error
       const account = await data.trustedIdentity?.()
       if (!account) throw error
       return account
@@ -176,8 +189,11 @@ export function createDesktopRefresh(
       const identity = await verifiedIdentity(current)
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       if (!identity.account) {
+        if (identity.errorCode === "refreshCancelled") return cancelledRefresh(current)
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
+        const verifyAccount = accountId && data.accountGuard?.(accountId)
+        if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
         if (collectionCancelled(current, collection)) return cancelledRefresh(current)
         bindDelivery(accountId)
         if (!accountId)
@@ -223,7 +239,9 @@ export function createDesktopRefresh(
         return lastBalance
       }
       bindDelivery(identity.account.id)
+      const verifyAccount = data.accountGuard?.(identity.account.id)
       const result = await data.balance()
+      if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const now = new Date().toISOString()
       expireOnce(identity.account.id, collectedAccounts)
@@ -312,7 +330,9 @@ export function createDesktopRefresh(
             : {}),
         }
       expireOnce(identity.account.id, collectedAccounts)
+      const verifyAccount = data.accountGuard?.(identity.account.id)
       const result = await data.sessions()
+      if (verifyAccount && !(await verifyAccount())) return cancelledRefresh(current)
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null
       if (sessions && (!("error" in result) || !result.error)) {
@@ -349,7 +369,11 @@ export function createDesktopRefresh(
     ({ balance, sessions }) => {
       const metrics = balanceOutcomes.get(balance)
       const sessionAccount = sessionAccounts.get(sessions)
-      if (!metrics || (sessionAccount && sessionAccount !== metrics.accountId))
+      if (
+        !metrics ||
+        refreshCancelled({ balance, sessions }) ||
+        (sessionAccount && sessionAccount !== metrics.accountId)
+      )
         return { balance, sessions }
       const sessionError = "error" in sessions && !!sessions.error
       const sessionAuth =
@@ -487,7 +511,7 @@ export function createDesktopRefresh(
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      await localIdentity()
+      const account = await localIdentity()
       if (closed || current !== generation) throw new Error("Runtime specs request cancelled")
       if (!data.runtimeSpecs)
         return {
@@ -496,7 +520,9 @@ export function createDesktopRefresh(
           error: "Runtime specs are unavailable.",
           errorCode: "runtimeSpecsUnavailable",
         }
+      const verifyAccount = data.accountGuard?.(account.id)
       const result = await data.runtimeSpecs()
+      if (verifyAccount && !(await verifyAccount())) throw new AccountOperationCancelled()
       if (closed || current !== generation)
         return {
           listed: false,

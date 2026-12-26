@@ -32,7 +32,7 @@ import {
 import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
-import { loadDeviceSettings, saveDeviceSettings } from "./settings"
+import { loadDeviceSettings, saveDeviceSettings, setDeviceSettingsRequest } from "./settings"
 
 declare global {
   var coTrayBundledOAuth: { clientId: string; clientSecret: string } | undefined
@@ -312,7 +312,7 @@ const makeRPC = () =>
           persistDeviceSettings({ refreshInterval: normalizeRefreshInterval(milliseconds) })
             .refreshInterval,
         deviceSettings: () => deviceSettings,
-        setDeviceSettings: (patch) => persistDeviceSettings(patch),
+        setDeviceSettings: setDeviceSettingsRequest(persistDeviceSettings),
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),

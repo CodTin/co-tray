@@ -1,6 +1,7 @@
 import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState } from "react"
 
+import { errorText, type ErrorCode } from "../errors"
 import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
@@ -19,10 +20,13 @@ export function AlertsPage({
   const [pending, setPending] = useState(false)
   const [threshold, setThreshold] = useState("")
   const [rateLimit, setRateLimit] = useState("")
-  const [events, setEvents] = useState<AlertEvent[] | null>(null)
+  const [history, setHistory] = useState<{ accountId: string; events: AlertEvent[] }>()
+  const eventAccount = history?.accountId
+  const events = history?.events
   const [historyError, setHistoryError] = useState(false)
   const [historyPending, setHistoryPending] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmClear, setConfirmClear] = useState<string>()
+  const [clearError, setClearError] = useState<ErrorCode>()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const historyVersion = useRef(0)
   useEffect(() => {
@@ -38,8 +42,11 @@ export function AlertsPage({
       .alertEvents()
       .then((result) => {
         if (!active || version !== historyVersion.current) return
-        if (result.events) setEvents(result.events)
-        else setHistoryError(true)
+        if (result.events) {
+          setConfirmClear((id) => (id === result.accountId ? id : undefined))
+          setHistory(result)
+          setHistoryError(false)
+        } else setHistoryError(true)
       })
       .catch(() => {
         if (active && version === historyVersion.current) setHistoryError(true)
@@ -49,24 +56,32 @@ export function AlertsPage({
     }
   }, [rpc, refreshKey])
   async function updateHistory(action: "read" | "clear") {
+    if (!eventAccount || (action === "clear" && confirmClear !== eventAccount)) return
     historyVersion.current++
     setHistoryPending(true)
     setHistoryError(false)
+    setClearError(undefined)
     try {
       const result =
         action === "read"
           ? await rpc.request.markAlertHistoryRead()
-          : await rpc.request.clearAlertHistory()
-      if (result.errorCode) {
-        setHistoryError(true)
+          : await rpc.request.clearHistory({ accountId: eventAccount, scope: "alerts" })
+      if ("errorCode" in result && result.errorCode) {
+        if (action === "clear") setClearError(result.errorCode)
+        else setHistoryError(true)
         return
       }
-      setEvents((previous) =>
-        action === "clear" ? [] : (previous?.map((event) => ({ ...event, read: true })) ?? null),
-      )
-      setConfirmClear(false)
+      historyVersion.current++
+      setHistory((previous) => {
+        if (previous?.accountId !== eventAccount) return previous
+        const events =
+          action === "clear" ? [] : previous.events.map((event) => ({ ...event, read: true }))
+        return { accountId: eventAccount, events }
+      })
+      setConfirmClear(undefined)
     } catch {
-      setHistoryError(true)
+      if (action === "clear") setClearError("historyCleanupFailed")
+      else setHistoryError(true)
     } finally {
       setHistoryPending(false)
     }
@@ -246,7 +261,7 @@ export function AlertsPage({
           {zh ? "无法加载或更新提醒历史。" : "Unable to load or update alert history."}
         </p>
       )}
-      {events === null ? (
+      {!events ? (
         <p>{zh ? "加载中…" : "Loading…"}</p>
       ) : (
         <>
@@ -259,8 +274,11 @@ export function AlertsPage({
           </button>{" "}
           <button
             type="button"
-            disabled={historyPending || events.length === 0}
-            onClick={() => setConfirmClear(true)}
+            disabled={historyPending || !eventAccount || events.length === 0}
+            onClick={() => {
+              setClearError(undefined)
+              setConfirmClear(eventAccount)
+            }}
           >
             {zh ? "清空历史" : "Clear history"}
           </button>
@@ -325,14 +343,19 @@ export function AlertsPage({
           )}
         </>
       )}
-      {confirmClear && (
+      {confirmClear && confirmClear === eventAccount && (
         <dialog
           ref={dialogRef}
           aria-label={zh ? "确认清空提醒历史" : "Confirm clear alert history"}
-          onCancel={() => setConfirmClear(false)}
+          onCancel={() => setConfirmClear(undefined)}
         >
           <p>{zh ? "清空当前账号的所有提醒历史？" : "Clear all alert history for this account?"}</p>
-          <button type="button" disabled={historyPending} onClick={() => setConfirmClear(false)}>
+          {clearError && <p role="alert">{errorText(clearError, zh)}</p>}
+          <button
+            type="button"
+            disabled={historyPending}
+            onClick={() => setConfirmClear(undefined)}
+          >
             {zh ? "取消" : "Cancel"}
           </button>{" "}
           <button

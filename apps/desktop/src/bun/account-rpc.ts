@@ -1,6 +1,8 @@
-import type { AlertRules, HistoryResponse, RuntimeSpecsResult } from "../rpc"
+import type { HistoryRetentionDays } from "../device-settings"
+import type { AlertRules, HistoryCleanupScope, HistoryResponse, RuntimeSpecsResult } from "../rpc"
 import type { createDesktopRefresh } from "./desktop-refresh"
 import type { HistoryRange } from "./history"
+import { HistoryCleanupCancelled } from "./history-errors"
 import type { createOAuthService } from "./oauth-service"
 
 export function accountRequests(
@@ -10,11 +12,14 @@ export function accountRequests(
       Pick<
         ReturnType<typeof createDesktopRefresh>,
         | "queryRuntimeSpecs"
+        | "queryHistoryUsage"
+        | "historyRetention"
+        | "setHistoryRetention"
+        | "clearHistory"
         | "alertRules"
         | "setAlertRules"
         | "alertEvents"
         | "markAlertHistoryRead"
-        | "clearAlertHistory"
       >
     >,
 ) {
@@ -24,7 +29,7 @@ export function accountRequests(
     alertEvents: async () => {
       try {
         if (!refresh.alertEvents) throw new Error()
-        return { events: await refresh.alertEvents() }
+        return await refresh.alertEvents()
       } catch {
         return { errorCode: "alertsFailed" as const }
       }
@@ -33,15 +38,6 @@ export function accountRequests(
       try {
         if (!refresh.markAlertHistoryRead) throw new Error()
         await refresh.markAlertHistoryRead()
-        return {}
-      } catch {
-        return { errorCode: "alertsFailed" as const }
-      }
-    },
-    clearAlertHistory: async () => {
-      try {
-        if (!refresh.clearAlertHistory) throw new Error()
-        await refresh.clearAlertHistory()
         return {}
       } catch {
         return { errorCode: "alertsFailed" as const }
@@ -68,6 +64,61 @@ export function accountRequests(
         return await refresh.queryHistory(range)
       } catch {
         return { balances: [], samples: [], sessions: [], errorCode: "historyFailed" }
+      }
+    },
+    historyUsage: async () => {
+      try {
+        if (!refresh.queryHistoryUsage) throw new Error("History usage unavailable")
+        return { bytes: refresh.queryHistoryUsage() }
+      } catch {
+        return { errorCode: "historyUsageFailed" as const }
+      }
+    },
+    historyRetention: async ({ accountId }: { accountId: string }) => {
+      try {
+        if (!refresh.historyRetention) throw new Error()
+        return { days: await refresh.historyRetention(accountId) }
+      } catch {
+        return { errorCode: "historyFailed" as const }
+      }
+    },
+    setHistoryRetention: async ({
+      accountId,
+      days,
+    }: {
+      accountId: string
+      days: HistoryRetentionDays
+    }) => {
+      try {
+        if (!refresh.setHistoryRetention) throw new Error()
+        return { days: await refresh.setHistoryRetention(accountId, days) }
+      } catch (error) {
+        return {
+          errorCode:
+            error instanceof HistoryCleanupCancelled
+              ? ("historyCleanupCancelled" as const)
+              : ("settingsSaveFailed" as const),
+        }
+      }
+    },
+    clearHistory: async ({
+      accountId,
+      scope,
+    }: {
+      accountId: string
+      scope: HistoryCleanupScope
+    }) => {
+      try {
+        if (!refresh.clearHistory) throw new Error("History cleanup unavailable")
+        return { ok: true as const, removed: await refresh.clearHistory(accountId, scope) }
+      } catch (error) {
+        return {
+          ok: false as const,
+          errorCode:
+            error instanceof HistoryCleanupCancelled
+              ? ("historyCleanupCancelled" as const)
+              : ("historyCleanupFailed" as const),
+        }
       }
     },
     runtimeSpecs: async (): Promise<RuntimeSpecsResult> => {

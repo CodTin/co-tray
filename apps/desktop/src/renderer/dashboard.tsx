@@ -4,7 +4,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { APP_VERSION, PROJECT_URL } from "../app-info"
 import {
   DEFAULT_DEVICE_SETTINGS,
+  historyRetentionPeriods,
+  normalizeHistoryRetentionDays,
   type DeviceLanguage,
+  type HistoryRetentionDays,
   type DeviceSettings,
   type DeviceTheme,
   type TrayDisplayMode,
@@ -22,6 +25,7 @@ import {
   type BalanceStatus,
   type HardwareDistribution,
   type DesktopRPC,
+  type HistoryCleanupScope,
   type HistoryResponse,
   type HistorySample,
   type LaunchAtLoginState,
@@ -145,6 +149,19 @@ function balanceSampleIsValid(sample: HistorySample) {
     Number.isFinite(sample.balance) &&
     Number.isFinite(Date.parse(sample.collected_at))
   )
+}
+
+function formatDatabaseSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B"
+  const units = ["B", "KB", "MB", "GB"]
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const rounded = value >= 10 || unit === 0 ? Math.round(value) : Number(value.toFixed(1))
+  return `${rounded} ${units[unit]}`
 }
 
 function BalanceTrend({
@@ -341,8 +358,23 @@ export function Dashboard({
     supported: true,
   })
   const [launchAtLoginBusy, setLaunchAtLoginBusy] = useState(false)
+  const [historyUsageBytes, setHistoryUsageBytes] = useState<number | null>(null)
+  const [historyUsageError, setHistoryUsageError] = useState(false)
+  const [historyRetentionDays, setHistoryRetentionDays] = useState<HistoryRetentionDays | null>(
+    null,
+  )
+  const [retentionBusy, setRetentionBusy] = useState(false)
+  const [retentionError, setRetentionError] = useState<ErrorCode | null>(null)
+  const dataAccountId = signedIn && !signingIn && !signingOut ? identity?.id : undefined
+  const [cleanupScope, setCleanupScope] = useState<HistoryCleanupScope | null>(null)
+  const [cleanupAccount, setCleanupAccount] = useState<AccountIdentity | null>(null)
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  const [cleanupError, setCleanupError] = useState<ErrorCode | null>(null)
   const generation = useRef(0)
+  const historyGeneration = useRef(0)
   const authOperation = useRef(0)
+  const refreshInProgress = useRef(false)
+  const refreshCompletions = useRef(0)
   useEffect(() => {
     let active = true
     if (typeof rpc.request.refreshInterval === "function")
@@ -370,23 +402,35 @@ export function Dashboard({
       active = false
     }
   }, [rpc])
+  function resetHistoryRetention() {
+    setHistoryRetentionDays(null)
+    setRetentionBusy(false)
+    setRetentionError(null)
+  }
   function resetAccount(preservePage = false) {
     generation.current++
+    historyGeneration.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
     setSessionHistoryState({ rows: null, error: undefined })
     setSessionFilters(emptyFilters)
     setIdentity(null)
+    resetHistoryRetention()
     setSubscription(null)
     setSubscriptionLoaded(false)
     setAccountGeneration((value) => value + 1)
     setSignedIn(false)
     setRefreshing(false)
+    refreshInProgress.current = false
     if (!preservePage) setPage("Overview")
     setNavigationIntent(null)
     setSignInError(null)
     setTrend(null)
     setTrendState("loading")
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
   }
   function navigate(intent: DashboardNavigationIntent) {
     setNavigationIntent(intent)
@@ -418,11 +462,18 @@ export function Dashboard({
   useEffect(() => {
     let active = true
     const current = generation.current
+    const historyCurrent = historyGeneration.current
     const unsubscribe = subscribe(
       (value) => {
         if (value.refreshing !== undefined) {
           setRefreshing(value.refreshing)
-          if (!value.refreshing) setAlertRefresh((value) => value + 1)
+          if (value.refreshing) refreshInProgress.current = true
+          else if (refreshInProgress.current) {
+            refreshInProgress.current = false
+            refreshCompletions.current++
+            setAlertRefresh((value) => value + 1)
+            setHistoryRetry((value) => value + 1)
+          }
         }
         if (value.balance) {
           if (authState(value.balance) === "signedOut") {
@@ -453,7 +504,11 @@ export function Dashboard({
         setSignedIn(signed)
         if (!signed) return
         const result = await rpc.request.refreshPanel({ manual: false })
-        if (active && current === generation.current) {
+        if (
+          active &&
+          current === generation.current &&
+          historyCurrent === historyGeneration.current
+        ) {
           if (authState(result.balance) === "signedOut") resetAccount()
           else {
             setBalance((previous) => preserveCached(previous, result.balance))
@@ -462,7 +517,11 @@ export function Dashboard({
         }
       })
       .catch(() => {
-        if (active && current === generation.current)
+        if (
+          active &&
+          current === generation.current &&
+          historyCurrent === historyGeneration.current
+        )
           setBalance({ error: "Unable to refresh. Try again.", errorCode: "refreshFailed" })
       })
     return () => {
@@ -502,6 +561,58 @@ export function Dashboard({
       active = false
     }
   }, [signedIn, accountGeneration, rpc])
+
+  useEffect(() => {
+    if (
+      page !== "Settings" ||
+      !dataAccountId ||
+      historyRetentionDays !== null ||
+      typeof rpc.request.historyRetention !== "function"
+    )
+      return
+    let active = true
+    void rpc.request.historyRetention({ accountId: dataAccountId }).then(
+      (result) => {
+        if (!active) return
+        if ("days" in result) {
+          setHistoryRetentionDays(result.days)
+          setRetentionError(null)
+        } else setRetentionError(result.errorCode)
+      },
+      () => {
+        if (active) setRetentionError("historyFailed")
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [page, dataAccountId, accountGeneration, historyRetentionDays, rpc])
+
+  useEffect(() => {
+    if (page !== "Settings" || typeof rpc.request.historyUsage !== "function") return
+    let active = true
+    void rpc.request.historyUsage().then(
+      (result) => {
+        if (!active) return
+        if ("bytes" in result) {
+          setHistoryUsageBytes(result.bytes)
+          setHistoryUsageError(false)
+        } else {
+          setHistoryUsageBytes(null)
+          setHistoryUsageError(true)
+        }
+      },
+      () => {
+        if (active) {
+          setHistoryUsageBytes(null)
+          setHistoryUsageError(true)
+        }
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [page, accountGeneration, historyRetry, rpc])
 
   useEffect(() => {
     if (page !== "Sessions" || !signedIn || pageContent?.Sessions) return
@@ -544,6 +655,7 @@ export function Dashboard({
   }, [
     page,
     signedIn,
+    accountGeneration,
     historyRetry,
     rpc,
     pageContent,
@@ -575,34 +687,38 @@ export function Dashboard({
       active = false
       clearTimeout(timer)
     }
-  }, [page, signedIn, historyRetry, rpc, pageContent])
+  }, [page, signedIn, accountGeneration, historyRetry, rpc, pageContent])
 
   async function refresh() {
     const current = generation.current
+    const historyCurrent = historyGeneration.current
+    const completions = refreshCompletions.current
     setRefreshing(true)
     try {
       const result = await rpc.request.refreshPanel({ manual: true })
-      if (current === generation.current && authState(result.balance) === "signedOut") {
+      if (current !== generation.current || historyCurrent !== historyGeneration.current) return
+      if (authState(result.balance) === "signedOut") {
         resetAccount()
         return
       }
       if (current === generation.current) {
         setBalance((previous) => preserveCached(previous, result.balance))
         applySessions(result.sessions)
-        setHistoryRetry((value) => value + 1)
+        if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
       }
     } catch {
-      if (current === generation.current)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
         setBalance((previous) =>
           preserveCached(previous, {
             error: "Unable to refresh. Try again.",
             errorCode: "refreshFailed",
           }),
         )
-      if (current === generation.current)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
         setSessionState((previous) => ({ ...previous, error: "Unable to refresh sessions." }))
     } finally {
-      if (current === generation.current) setRefreshing(false)
+      if (current === generation.current && historyCurrent === historyGeneration.current)
+        setRefreshing(false)
     }
   }
 
@@ -632,13 +748,54 @@ export function Dashboard({
     if (patch.trayDisplayMode) setTrayDisplayMode(patch.trayDisplayMode)
     if (typeof rpc.request.setDeviceSettings !== "function") return
     try {
-      applyDeviceSettings(await rpc.request.setDeviceSettings(patch))
+      const result = await rpc.request.setDeviceSettings(patch)
+      if ("errorCode" in result) throw new Error(result.errorCode)
+      applyDeviceSettings(result)
       setDeviceSettingsError(false)
     } catch {
       setLanguage(previous.language)
       setTheme(previous.theme)
       setTrayDisplayMode(previous.trayDisplayMode)
       setDeviceSettingsError(true)
+    }
+  }
+
+  async function changeHistoryRetention(value: string) {
+    if (!dataAccountId || !identity || historyRetentionDays === null || retentionBusy) return
+    const next = normalizeHistoryRetentionDays(Number(value))
+    const shortening = next !== 0 && (historyRetentionDays === 0 || next < historyRetentionDays)
+    if (
+      shortening &&
+      !window.confirm(
+        t("historyRetentionWarning")
+          .replace("{days}", String(next))
+          .replace("{account}", identity.email),
+      )
+    )
+      return
+    const current = generation.current
+    const operation = authOperation.current
+    const stillCurrent = () => generation.current === current && authOperation.current === operation
+    setRetentionBusy(true)
+    setRetentionError(null)
+    try {
+      const result = await rpc.request.setHistoryRetention({ accountId: dataAccountId, days: next })
+      if (!stillCurrent()) return
+      if ("errorCode" in result) {
+        setRetentionError(result.errorCode)
+        return
+      }
+      setHistoryRetentionDays(result.days)
+      if (shortening) {
+        setSessionHistoryState({ rows: null, error: undefined })
+        setTrend(null)
+        setTrendState("loading")
+      }
+      setHistoryRetry((value) => value + 1)
+    } catch {
+      if (stillCurrent()) setRetentionError("settingsSaveFailed")
+    } finally {
+      if (stillCurrent()) setRetentionBusy(false)
     }
   }
 
@@ -662,8 +819,80 @@ export function Dashboard({
     }
   }
 
+  function openCleanup(scope: HistoryCleanupScope) {
+    if (signedIn !== true || !identity || switchingAccount || cleanupBusy) return
+    setCleanupAccount(identity)
+    setCleanupScope(scope)
+    setCleanupError(null)
+  }
+
+  function closeCleanup() {
+    if (cleanupBusy) return
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupError(null)
+  }
+
+  async function confirmCleanup() {
+    const account = cleanupAccount
+    const scope = cleanupScope
+    const operation = authOperation.current
+    const accountGenerationAtStart = generation.current
+    if (!account || !scope || signedIn !== true || switchingAccount) {
+      closeCleanup()
+      return
+    }
+    setCleanupBusy(true)
+    setCleanupError(null)
+    try {
+      const result = await rpc.request.clearHistory({ accountId: account.id, scope })
+      if (
+        authOperation.current !== operation ||
+        generation.current !== accountGenerationAtStart ||
+        identity?.id !== account.id
+      ) {
+        return
+      }
+      if (!result.ok) {
+        setCleanupError(result.errorCode)
+        return
+      }
+      setCleanupScope(null)
+      setCleanupAccount(null)
+      historyGeneration.current++
+      refreshInProgress.current = false
+      setRefreshing(false)
+      if (scope === "sessions" || scope === "all") {
+        setSessionHistoryState({ rows: null, error: undefined })
+        setSessionState((previous) => ({
+          ...previous,
+          rows:
+            previous.rows?.map(
+              ({
+                firstObservedAt: _firstObservedAt,
+                lastObservedAt: _lastObservedAt,
+                ...session
+              }) => session,
+            ) ?? null,
+        }))
+      }
+      if (scope === "balanceRate" || scope === "all") {
+        setTrend(null)
+        setTrendState("loading")
+      }
+      setHistoryRetry((value) => value + 1)
+    } catch {
+      if (authOperation.current === operation && generation.current === accountGenerationAtStart)
+        setCleanupError("historyCleanupFailed")
+    } finally {
+      if (authOperation.current === operation && generation.current === accountGenerationAtStart)
+        setCleanupBusy(false)
+    }
+  }
+
   async function signIn() {
     const current = ++authOperation.current
+    resetHistoryRetention()
     setSigningIn(true)
     setSwitchingAccount(false)
     setSignInError(null)
@@ -684,6 +913,11 @@ export function Dashboard({
 
   async function switchAccount() {
     const current = ++authOperation.current
+    resetHistoryRetention()
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
     setSigningIn(true)
     setSwitchingAccount(true)
     setSignInError(null)
@@ -723,6 +957,11 @@ export function Dashboard({
   async function signOut() {
     if (signingOut) return
     authOperation.current++
+    resetHistoryRetention()
+    setCleanupScope(null)
+    setCleanupAccount(null)
+    setCleanupBusy(false)
+    setCleanupError(null)
     setSigningOut(true)
     setSignInError(null)
     try {
@@ -1112,6 +1351,110 @@ export function Dashboard({
                     {t("data")}
                   </h2>
                   <p>{t("dataSettings")}</p>
+                  <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
+                  {retentionError && <p role="alert">{displayError(undefined, retentionError)}</p>}
+                  <label className="mt-3 block max-w-md">
+                    {t("historyRetention")}{" "}
+                    <select
+                      aria-label={t("historyRetention")}
+                      disabled={!dataAccountId || historyRetentionDays === null || retentionBusy}
+                      value={historyRetentionDays ?? ""}
+                      onChange={(event) => void changeHistoryRetention(event.target.value)}
+                    >
+                      {historyRetentionDays === null && (
+                        <option value="">
+                          {!dataAccountId || retentionError
+                            ? t("unavailable")
+                            : t("loadingRetention")}
+                        </option>
+                      )}
+                      {historyRetentionPeriods.map((days) => (
+                        <option key={days} value={days}>
+                          {days === 0
+                            ? t("historyRetentionForever")
+                            : t("historyRetentionDays").replace("{days}", String(days))}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <dl className="mt-3 grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                    <dt>{t("databaseSize")}</dt>
+                    <dd>
+                      {historyUsageBytes !== null
+                        ? formatDatabaseSize(historyUsageBytes)
+                        : historyUsageError
+                          ? t("unableToReadDatabaseSize")
+                          : t("loadingDatabaseSize")}
+                    </dd>
+                  </dl>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("balanceRate")}
+                    >
+                      {t("clearBalanceRateHistory")}
+                    </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("sessions")}
+                    >
+                      {t("clearSessionHistory")}
+                    </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("alerts")}
+                    >
+                      {t("clearAlertHistory")}
+                    </button>
+                    <button
+                      disabled={signedIn !== true || !identity || cleanupBusy}
+                      onClick={() => openCleanup("all")}
+                    >
+                      {t("clearAllHistory")}
+                    </button>
+                  </div>
+                  {cleanupScope !== null && (
+                    <dialog
+                      open
+                      aria-labelledby="clear-history-confirmation"
+                      onCancel={(event) => {
+                        event.preventDefault()
+                        closeCleanup()
+                      }}
+                      className="rounded-lg p-5 shadow-xl backdrop:bg-[#0008] dark:bg-[#1f2130]"
+                    >
+                      <h3 id="clear-history-confirmation" className="mb-3 text-lg font-semibold">
+                        {t("confirmClearHistory")}
+                      </h3>
+                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+                        <dt>{t("confirmClearHistoryAccount")}</dt>
+                        <dd>{cleanupAccount?.email ?? t("unknown")}</dd>
+                        <dt>{t("confirmClearHistoryScope")}</dt>
+                        <dd>
+                          {cleanupScope === "sessions"
+                            ? t("sessionHistory")
+                            : cleanupScope === "alerts"
+                              ? t("alertHistory")
+                              : cleanupScope === "all"
+                                ? t("allHistory")
+                                : t("balanceRateHistory")}
+                        </dd>
+                      </dl>
+                      {cleanupError && (
+                        <p role="alert" className="mt-2">
+                          {displayError(undefined, cleanupError)}
+                        </p>
+                      )}
+                      <div className="mt-4 flex justify-end gap-2">
+                        <button disabled={cleanupBusy} onClick={closeCleanup}>
+                          {t("cancel")}
+                        </button>
+                        <button disabled={cleanupBusy} onClick={() => void confirmCleanup()}>
+                          {t("confirm")}
+                        </button>
+                      </div>
+                    </dialog>
+                  )}
                 </section>
                 <section
                   aria-labelledby="settings-about"

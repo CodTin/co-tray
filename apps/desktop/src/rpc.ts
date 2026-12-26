@@ -1,4 +1,4 @@
-import type { DeviceSettings, DeviceSettingsPatch } from "./device-settings"
+import type { DeviceSettings, DeviceSettingsPatch, HistoryRetentionDays } from "./device-settings"
 import type { ErrorCode } from "./errors"
 import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
@@ -152,6 +152,16 @@ export type HistoryResponse = {
   errorCode?: ErrorCode
 }
 
+export type HistoryCleanupScope = "balanceRate" | "sessions" | "alerts" | "all"
+
+export type HistoryUsageResponse = { bytes: number } | { errorCode: ErrorCode }
+
+export type HistoryRetentionResponse = { days: HistoryRetentionDays } | { errorCode: ErrorCode }
+
+export type HistoryCleanupResponse =
+  | { ok: true; removed: number }
+  | { ok: false; errorCode: ErrorCode }
+
 export function normalizeSessions(value: unknown): Session[] | null {
   if (Array.isArray(value)) return value as Session[]
   if (value !== null && typeof value === "object" && Object.keys(value).length === 0) return []
@@ -169,10 +179,24 @@ export type DesktopRPC = {
         params: { start?: string; end?: string } | undefined
         response: HistoryResponse
       }
+      historyUsage: { params: undefined; response: HistoryUsageResponse }
+      historyRetention: { params: { accountId: string }; response: HistoryRetentionResponse }
+      setHistoryRetention: {
+        params: { accountId: string; days: HistoryRetentionDays }
+        response: HistoryRetentionResponse
+      }
+      clearHistory: {
+        params: { accountId: string; scope: HistoryCleanupScope }
+        response: HistoryCleanupResponse
+      }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
-      alertEvents: { params: undefined; response: { events?: AlertEvent[]; errorCode?: ErrorCode } }
+      alertEvents: {
+        params: undefined
+        response:
+          | { accountId: string; events: AlertEvent[] }
+          | { errorCode: ErrorCode; events?: never }
+      }
       markAlertHistoryRead: { params: undefined; response: { errorCode?: ErrorCode } }
-      clearAlertHistory: { params: undefined; response: { errorCode?: ErrorCode } }
       alertRules: { params: undefined; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       setAlertRules: { params: AlertRules; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       oauthSignedIn: { params: undefined; response: boolean }
@@ -207,7 +231,10 @@ export type DesktopRPC = {
         response: RefreshInterval
       }
       deviceSettings: { params: undefined; response: DeviceSettings }
-      setDeviceSettings: { params: DeviceSettingsPatch; response: DeviceSettings }
+      setDeviceSettings: {
+        params: DeviceSettingsPatch
+        response: DeviceSettings | { errorCode: "settingsSaveFailed" }
+      }
     }
     messages: { ready: string }
   }

@@ -88,6 +88,7 @@ export function usePanelState(
       sessions: list,
     }: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => {
       if (!active || current !== generation.current) return
+      if (result?.errorCode === "refreshCancelled" || list?.errorCode === "refreshCancelled") return
       if (result?.error === "Signed out." || list?.error === "Signed out.") {
         generation.current++
         setSignedIn(false)

@@ -14,6 +14,11 @@ export type AlertEvent = {
 }
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
+export function clearAlertEvents(db: Database, accountId: string) {
+  if (!accountId) throw new Error("Account is required")
+  return db.run("DELETE FROM alert_events WHERE account_id = ?", [accountId]).changes
+}
+
 export function createAlerts(path: string, now = () => new Date()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   try {
@@ -34,11 +39,14 @@ export function createAlerts(path: string, now = () => new Date()) {
   db.run(
     `CREATE TABLE IF NOT EXISTS alert_failures (account_id TEXT PRIMARY KEY, count INTEGER NOT NULL)`,
   )
-  function prune(at: Date) {
+  function prune(accountId: string, at: Date) {
+    if (!accountId) throw new Error("Account is required")
     const cutoff = new Date(at.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
-    db.run("DELETE FROM alert_events WHERE occurred_at <= ?", [cutoff])
+    db.run("DELETE FROM alert_events WHERE account_id = ? AND occurred_at <= ?", [
+      accountId,
+      cutoff,
+    ])
   }
-  prune(now())
   const listeners = new Map<string, Set<(event: AlertEvent) => void>>()
   let pending: { accountId: string; event: AlertEvent }[] | undefined
   function deliver(accountId: string, event: AlertEvent) {
@@ -84,7 +92,7 @@ export function createAlerts(path: string, now = () => new Date()) {
     if (!accountId || !key) throw new Error("Account and rule are required")
     let created: AlertEvent | undefined
     const changed = db.transaction(() => {
-      prune(now())
+      prune(accountId, now())
       const previous = db
         .query("SELECT active FROM alert_states WHERE account_id = ? AND rule_key = ?")
         .get(accountId, key) as { active: number } | null
@@ -124,7 +132,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       db.run("UPDATE alert_events SET read = 1 WHERE account_id = ?", [accountId])
     },
     clearEvents(accountId: string) {
-      db.run("DELETE FROM alert_events WHERE account_id = ?", [accountId])
+      clearAlertEvents(db, accountId)
     },
     active(accountId: string) {
       const current = rules(accountId)
@@ -264,7 +272,7 @@ export function createAlerts(path: string, now = () => new Date()) {
       })
     },
     events(accountId: string, at = now()): AlertEvent[] {
-      prune(at)
+      prune(accountId, at)
       const rows = db
         .query(
           "SELECT id, type, value, threshold, occurred_at, read FROM alert_events WHERE account_id = ? ORDER BY occurred_at, id",

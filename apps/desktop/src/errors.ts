@@ -1,5 +1,6 @@
 export const errorMessages = {
   refreshFailed: ["Unable to refresh. Try again.", "无法刷新，请重试。"],
+  refreshCancelled: ["Refresh cancelled.", "刷新已取消。"],
   signInFailed: ["Unable to sign in. Try again.", "无法登录，请重试。"],
   signInRequired: ["Sign in required. Please sign in again.", "需要登录，请重新登录。"],
   signedOut: ["Signed out.", "已退出登录。"],
@@ -38,6 +39,9 @@ export const errorMessages = {
   rateUnavailable: ["CU rate unavailable.", "CU 费率不可用。"],
   assignmentsUnavailable: ["Assignment count unavailable.", "活跃分配数不可用。"],
   historyFailed: ["Unable to load history.", "无法加载历史记录。"],
+  historyUsageFailed: ["Unable to read database usage.", "无法读取数据库占用。"],
+  historyCleanupFailed: ["Unable to clear history.", "无法清理历史记录。"],
+  historyCleanupCancelled: ["History cleanup was cancelled.", "历史清理已取消。"],
   alertsFailed: ["Unable to load or save alert rules.", "无法加载或保存提醒规则。"],
   runtimeSpecsNetwork: [
     "Unable to contact Colab for runtime specs. Check your network.",

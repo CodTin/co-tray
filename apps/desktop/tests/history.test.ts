@@ -4,10 +4,292 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { createAlerts } from "../src/bun/alerts"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopRefresh as createVerifiedDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createHistory } from "../src/bun/history"
 import { CodedError } from "../src/errors"
+
+test("cleanup discards a session collection already in flight", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-inflight-"))
+  let release!: (result: {
+    sessions: { endpoint: string; name: string; hardware: string }[]
+  }) => void
+  let started!: () => void
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: () =>
+        new Promise((resolve) => {
+          release = resolve
+          started()
+        }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const pending = desktop.refresh()
+    await waiting
+    await desktop.clearHistory("a", "sessions")
+    release({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] })
+    const result = await pending
+    expect(result.sessions.errorCode).toBe("refreshCancelled")
+    expect(result.balance.errorCode).not.toBe("signedOut")
+    expect((await desktop.queryHistory()).sessions).toEqual([])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each(["sessions", "all"] as const)(
+  "clearing %s removes observation times from cached active sessions",
+  async (scope) => {
+    const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-active-"))
+    let fail = false
+    const desktop = createVerifiedDesktopRefresh(
+      {
+        identity: async () => ({ id: "a", email: "a@example.com" }),
+        balance: async () => ({ balance: 1 }),
+        sessions: async () =>
+          fail
+            ? { error: "offline" }
+            : { sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] },
+      },
+      join(dir, "history.sqlite"),
+    )
+    try {
+      const first = await desktop.refresh()
+      expect(first.sessions.sessions?.[0]?.firstObservedAt).toBeDefined()
+      await desktop.clearHistory("a", scope)
+      fail = true
+      const after = await desktop.refresh()
+      expect(after.sessions.sessions?.[0]?.firstObservedAt).toBeUndefined()
+      expect(after.sessions.sessions?.[0]?.lastObservedAt).toBeUndefined()
+    } finally {
+      desktop.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+test("an unavailable window cannot turn a committed cleanup into an RPC failure", async () => {
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-clear-window-"))
+  const data = {
+    identity: async () => ({ id: "a", email: "a@example.com" }),
+    subscription: async () => null,
+    balance: async () => ({ balance: 1 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  let connected = true
+  const desktop = createVerifiedDesktopRefresh(data, join(dir, "history.sqlite"), () => {
+    if (!connected) throw new Error("window closed")
+  })
+  try {
+    const requests = accountRequests(data, desktop)
+    await desktop.refresh()
+    connected = false
+    expect(await requests.clearHistory({ accountId: "a", scope: "all" })).toMatchObject({
+      ok: true,
+    })
+    expect((await requests.history()).samples).toEqual([])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("failed retention cleanup rolls back and keeps the previous period", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-failure-"))
+  const path = join(dir, "history.sqlite")
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  const db = new Database(path)
+  try {
+    await desktop.refresh()
+    db.run(
+      "INSERT INTO balance_history (account_id, collected_at, balance) VALUES ('a', '2020-01-01T00:00:00.000Z', 5)",
+    )
+    db.run(
+      "UPDATE metric_samples SET collected_at = '2020-01-01T00:00:00.000Z' WHERE account_id = 'a'",
+    )
+    db.run(
+      "CREATE TRIGGER reject_retention BEFORE DELETE ON metric_samples BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    const { accountRequests } = await import("../src/bun/account-rpc")
+    const requests = accountRequests(
+      {
+        identity: async () => ({ id: "a", email: "a@example.com" }),
+        subscription: async () => null,
+      },
+      desktop,
+    )
+    expect(await requests.setHistoryRetention({ accountId: "a", days: 30 })).toEqual({
+      errorCode: "settingsSaveFailed",
+    })
+    expect(await requests.historyRetention({ accountId: "a" })).toEqual({ days: 0 })
+    expect((await requests.history()).balances.map(({ balance }) => balance)).toEqual([5, 1])
+  } finally {
+    db.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an automatic retention failure does not stop new balance or session collection", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-monitoring-"))
+  const path = join(dir, "history.sqlite")
+  const desktop = createDesktopRefresh(
+    {
+      balance: async () => ({ balance: 3 }),
+      sessions: async () => ({ sessions: [{ endpoint: "one", name: "one", hardware: "CPU" }] }),
+    },
+    path,
+  )
+  const db = new Database(path)
+  try {
+    await desktop.setHistoryRetention("test-account", 30)
+    db.run(
+      "INSERT INTO balance_history (account_id, collected_at, balance) VALUES ('test-account', '2020-01-01T00:00:00.000Z', 1)",
+    )
+    db.run(
+      "CREATE TRIGGER reject_expiry BEFORE DELETE ON balance_history BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    expect(await desktop.refresh()).toMatchObject({
+      balance: { balance: 3 },
+      sessions: { sessions: [{ endpoint: "one" }] },
+    })
+    db.run("DROP TRIGGER reject_expiry")
+    expect(await desktop.queryHistory()).toMatchObject({
+      balances: [{ balance: 3 }],
+      sessions: [{ endpoint: "one" }],
+    })
+  } finally {
+    db.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("all history cleanup is atomic and preserves alert rules and other accounts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-all-cleanup-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  const alerts = createAlerts(path)
+  const db = new Database(path)
+  try {
+    const now = new Date().toISOString()
+    history.recordSample(1, 1, now, "a")
+    history.recordSample(2, 2, now, "b")
+    alerts.observeBalance("a", 1, now)
+    alerts.observeBalance("b", 1, now)
+    db.run(
+      "CREATE TRIGGER reject_alert_delete BEFORE DELETE ON alert_events BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    expect(() => history.clear("a", "all")).toThrow()
+    expect(history.query("a").samples).toHaveLength(1)
+    expect(alerts.events("a")).toHaveLength(2)
+    db.run("DROP TRIGGER reject_alert_delete")
+    history.clear("a", "all")
+    history.clear("a", "all")
+    expect(history.query("a").samples).toEqual([])
+    expect(alerts.events("a")).toEqual([])
+    expect(history.query("b").samples).toHaveLength(1)
+    expect(alerts.events("b")).toHaveLength(2)
+    alerts.observeBalance("a", 1, now)
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.rules("a").thresholds).toHaveLength(2)
+  } finally {
+    db.close()
+    alerts.close()
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("Data alert and all cleanup survive restart and collection continues", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-data-alerts-"))
+  const path = join(dir, "history.sqlite")
+  let account = "a"
+  const data = {
+    identity: async () => ({ id: account, email: `${account}@example.com` }),
+    balance: async () => ({ balance: 1, rate: 1 }),
+    sessions: async () => ({ sessions: [{ endpoint: account, name: account, hardware: "CPU" }] }),
+  }
+  let desktop = createVerifiedDesktopRefresh(data, path)
+  try {
+    await desktop.setHistoryRetention("a", 90)
+    await desktop.refresh()
+    account = "b"
+    desktop.invalidate()
+    await desktop.refresh()
+    account = "a"
+    desktop.invalidate()
+    await desktop.clearHistory("a", "alerts")
+    expect((await desktop.alertEvents()).events).toEqual([])
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    await desktop.clearHistory("a", "all")
+    desktop.close()
+    desktop = createVerifiedDesktopRefresh(data, path)
+    expect(await desktop.historyRetention("a")).toBe(90)
+    expect((await desktop.queryHistory()).samples).toEqual([])
+    expect((await desktop.alertEvents()).events).toEqual([])
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect((await desktop.alertEvents()).events).toEqual([])
+    account = "b"
+    desktop.invalidate()
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect((await desktop.alertEvents()).events.length).toBeGreaterThan(0)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("in-flight all-history cleanup cannot delete after account switch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-data-switch-"))
+  let block = false
+  let release!: (identity: { id: string; email: string }) => void
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: () =>
+        block
+          ? new Promise((resolve) => {
+              release = resolve
+            })
+          : Promise.resolve({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    block = true
+    const pending = desktop.clearHistory("a", "all")
+    desktop.invalidate()
+    release({ id: "a", email: "a@example.com" })
+    await expect(pending).rejects.toThrow()
+    block = false
+    expect((await desktop.queryHistory()).samples).toHaveLength(1)
+    expect((await desktop.alertEvents()).events.length).toBeGreaterThan(0)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("history retains the last known session name when CLI names are unavailable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-name-"))
@@ -60,6 +342,111 @@ test("history records an identity failure only for the already verified account"
     await desktop.refresh()
     offline = false
     expect((await desktop.queryHistory()).samples).toHaveLength(2)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history usage and cleanup preserve other accounts and unowned rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-cleanup-"))
+  const path = join(dir, "history.sqlite")
+  const history = createHistory(path)
+  try {
+    history.recordBalance(1, "2025-01-01T00:00:00.000Z", "account-a")
+    history.recordBalance(2, "2025-01-01T00:00:00.000Z", "account-b")
+    history.recordSample(1, 0.5, "2025-01-01T00:00:00.000Z", "account-a")
+    history.recordSample(2, 1.5, "2025-01-01T00:00:00.000Z", "account-b")
+    history.recordSessions(
+      [{ endpoint: "a", name: "A", hardware: "CPU" }],
+      true,
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "b", name: "B", hardware: "GPU" }],
+      true,
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      "account-b",
+    )
+    const db = new Database(path)
+    db.run("INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, NULL)", [
+      "2025-01-01T00:00:00.000Z",
+      99,
+    ])
+    db.run(
+      `INSERT INTO session_history
+        (account_id, endpoint, name, hardware, first_observed_at, last_observed_at, status)
+        VALUES (NULL, ?, ?, ?, ?, ?, 'Last seen')`,
+      ["unknown", "Unknown", "CPU", "2025-01-01T00:00:00.000Z", "2025-01-01T00:00:00.000Z"],
+    )
+    db.close()
+
+    const size = history.databaseSize()
+    expect(size).toBeGreaterThan(0)
+    expect(history.clear("account-a", "balanceRate")).toBeGreaterThan(0)
+    expect(history.databaseSize()).toBe(size)
+    expect(history.query("account-a").balances).toEqual([])
+    expect(history.query("account-a").samples).toEqual([])
+    expect(history.query("account-a").sessions).toHaveLength(1)
+    expect(history.query("account-b").balances).toHaveLength(1)
+    expect(history.query("account-b").samples).toHaveLength(1)
+    expect(history.query("account-b").sessions).toHaveLength(1)
+
+    expect(history.clear("account-a", "sessions")).toBeGreaterThan(0)
+    expect(history.query("account-a").sessions).toEqual([])
+    expect(history.query("account-b").sessions).toHaveLength(1)
+    history.close()
+
+    const remaining = new Database(path, { readonly: true })
+    expect(
+      (
+        remaining
+          .query("SELECT COUNT(*) AS count FROM balance_history WHERE account_id IS NULL")
+          .get() as {
+          count: number
+        }
+      ).count,
+    ).toBe(1)
+    expect(
+      (
+        remaining
+          .query("SELECT COUNT(*) AS count FROM session_history WHERE account_id IS NULL")
+          .get() as {
+          count: number
+        }
+      ).count,
+    ).toBe(1)
+    remaining.close()
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("cleanup rejects a changed account before deleting history", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-cleanup-account-"))
+  const path = join(dir, "history.sqlite")
+  let accountId = "account-a"
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: accountId, email: `${accountId}@example.com` }),
+      balance: async () => ({ balance: 1 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  try {
+    await desktop.refresh()
+    accountId = "account-b"
+    await expect(desktop.clearHistory("account-a", "balanceRate")).rejects.toThrow()
+    desktop.close()
+    const history = createHistory(path)
+    try {
+      expect(history.query("account-a").balances).toHaveLength(1)
+    } finally {
+      history.close()
+    }
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })
@@ -784,6 +1171,203 @@ test("history isolates accounts sharing a session endpoint across restarts", () 
   }
 })
 
+test("history cleanup keeps exact cutoff records and protects other accounts and unowned rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-boundary-"))
+  const path = join(dir, "history.sqlite")
+  const now = Date.parse("2026-02-01T00:00:00.000Z")
+  const cutoff = "2026-01-02T00:00:00.000Z"
+  const old = "2026-01-01T23:59:59.999Z"
+  const history = createHistory(path)
+  try {
+    history.recordBalance(1, old, "account-a")
+    history.recordBalance(2, cutoff, "account-a")
+    history.recordBalance(3, old, "account-b")
+    const unowned = new Database(path)
+    unowned.run(
+      "INSERT INTO balance_history (collected_at, balance, account_id) VALUES (?, ?, NULL)",
+      [old, 4],
+    )
+    unowned.close()
+    history.recordSample(1, 0.5, old, "account-a")
+    history.recordSample(2, 0.6, cutoff, "account-a")
+    history.recordSample(3, 0.7, old, "account-b")
+    history.recordSessions(
+      [{ endpoint: "old", name: "old", hardware: "CPU" }],
+      false,
+      Date.parse(old),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "cutoff", name: "cutoff", hardware: "CPU" }],
+      false,
+      Date.parse(cutoff),
+      "account-a",
+    )
+    history.recordSessions(
+      [{ endpoint: "other", name: "other", hardware: "CPU" }],
+      false,
+      Date.parse(old),
+      "account-b",
+    )
+    history.cleanupExpired("account-a", 30, now)
+
+    expect(history.query("account-a")).toMatchObject({
+      balances: [{ collected_at: cutoff, balance: 2 }],
+      samples: [{ collected_at: cutoff, balance: 2, rate: 0.6 }],
+      sessions: [{ endpoint: "cutoff" }],
+    })
+    expect(history.query("account-b")).toMatchObject({
+      balances: [{ collected_at: old, balance: 3 }],
+      samples: [{ collected_at: old, balance: 3, rate: 0.7 }],
+      sessions: [{ endpoint: "other" }],
+    })
+    expect(history.query("account-a").balances).not.toContainEqual({ balance: 1 })
+    const db = new Database(path, { readonly: true })
+    expect(
+      db.query("SELECT count(*) AS count FROM balance_history WHERE account_id IS NULL").get(),
+    ).toEqual({ count: 1 })
+    expect(
+      db
+        .query("SELECT count(*) AS count FROM session_observations WHERE account_id = 'account-a'")
+        .get(),
+    ).toEqual({ count: 1 })
+    db.close()
+  } finally {
+    history.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("shortening retention never expires a different account on switch or restart", async () => {
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-accounts-"))
+  const path = join(dir, "history.sqlite")
+  const old = new Date(Date.now() - 31 * 86400000).toISOString()
+  let id = "a"
+  const data = {
+    identity: async () => ({ id, email: id + "@example.com" }),
+    subscription: async () => null,
+    balance: async () => ({ balance: 3 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  const seed = createHistory(path)
+  seed.recordBalance(1, old, "a")
+  seed.recordBalance(2, old, "b")
+  seed.close()
+  let desktop = createVerifiedDesktopRefresh(data, path)
+  try {
+    const requests = accountRequests(data, desktop)
+    await desktop.refresh()
+    expect(await requests.setHistoryRetention({ accountId: "a", days: 30 })).toEqual({ days: 30 })
+    expect((await requests.history()).balances.map(({ balance }) => balance)).toEqual([3])
+    desktop.invalidate()
+    id = "b"
+    await desktop.refresh()
+    expect((await requests.history()).balances.map(({ balance }) => balance)).toEqual([2, 3])
+    expect(await requests.historyRetention({ accountId: "b" })).toEqual({ days: 0 })
+    desktop.close()
+    desktop = createVerifiedDesktopRefresh(data, path)
+    const restarted = accountRequests(data, desktop)
+    expect(await restarted.historyRetention({ accountId: "b" })).toEqual({ days: 0 })
+    expect((await restarted.history()).balances.map(({ balance }) => balance)).toEqual([2, 3])
+    desktop.invalidate()
+    id = "a"
+    expect(await restarted.historyRetention({ accountId: "a" })).toEqual({ days: 30 })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("retention cannot change if the account switches during verification", async () => {
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-switch-"))
+  const path = join(dir, "history.sqlite")
+  const account = { id: "a", email: "a@example.com" }
+  const pending = Promise.withResolvers<typeof account>()
+  let blocked = true
+  const data = {
+    identity: async () => (blocked ? pending.promise : account),
+    subscription: async () => null,
+    balance: async () => ({ balance: 3 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  const seed = createHistory(path)
+  seed.recordBalance(1, "2020-01-01T00:00:00.000Z", "a")
+  seed.close()
+  const desktop = createVerifiedDesktopRefresh(data, path)
+  try {
+    const requests = accountRequests(data, desktop)
+    const change = requests.setHistoryRetention({ accountId: "a", days: 30 })
+    desktop.invalidate()
+    pending.resolve(account)
+    expect(await change).toEqual({ errorCode: "historyCleanupCancelled" })
+    blocked = false
+    expect(await requests.setHistoryRetention({ accountId: "b", days: 30 })).toEqual({
+      errorCode: "historyCleanupCancelled",
+    })
+    expect(await requests.historyRetention({ accountId: "a" })).toEqual({ days: 0 })
+    expect((await requests.history()).balances.map(({ balance }) => balance)).toEqual([1])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("retention cleanup runs after restart and collection continues", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-restart-"))
+  const path = join(dir, "history.sqlite")
+  const now = Date.now()
+  const old = new Date(now - 31 * 86400000).toISOString()
+  const recent = new Date(now - 29 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.setRetentionDays("account", 30)
+  seed.recordBalance(1, old, "account")
+  seed.recordBalance(2, recent, "account")
+  seed.close()
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "account", email: "account@example.com" }),
+      balance: async () => ({ balance: 3 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  try {
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([2, 3])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("shortening retention immediately cleans the currently verified account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-change-"))
+  const path = join(dir, "history.sqlite")
+  const old = new Date(Date.now() - 31 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.recordBalance(1, old, "account")
+  seed.close()
+  const desktop = createVerifiedDesktopRefresh(
+    {
+      identity: async () => ({ id: "account", email: "account@example.com" }),
+      balance: async () => ({ balance: 2 }),
+      sessions: async () => ({ sessions: [] }),
+    },
+    path,
+  )
+  try {
+    await desktop.refresh()
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([1, 2])
+    expect(await desktop.setHistoryRetention("account", 30)).toBe(30)
+    expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([2])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("refresh records only verified accounts and isolates their history", async () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-verified-"))
   const path = join(dir, "history.sqlite")
@@ -928,6 +1512,39 @@ test("history RPC uses the verified account for matching endpoints", async () =>
       balances: [{ balance: 1 }],
       sessions: [{ hardware: "a" }],
     })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history RPC applies retention only to the verified account", async () => {
+  const { accountRequests } = await import("../src/bun/account-rpc")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-retention-rpc-"))
+  const path = join(dir, "history.sqlite")
+  const old = new Date(Date.now() - 31 * 86400000).toISOString()
+  const seed = createHistory(path)
+  seed.setRetentionDays("account-a", 30)
+  seed.recordBalance(1, old, "account-a")
+  seed.recordBalance(2, old, "account-b")
+  seed.close()
+  let id = "account-a"
+  const data = {
+    identity: async () => ({ id, email: `${id}@example.com` }),
+    balance: async () => ({ balance: 3 }),
+    sessions: async () => ({ sessions: [] }),
+  }
+  const desktop = createVerifiedDesktopRefresh(data, path)
+  try {
+    const requests = accountRequests(data, desktop)
+    expect(await requests.history()).toMatchObject({ balances: [] })
+    const db = new Database(path, { readonly: true })
+    expect(
+      db
+        .query("SELECT count(*) AS count FROM balance_history WHERE account_id = 'account-b'")
+        .get(),
+    ).toEqual({ count: 1 })
+    db.close()
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

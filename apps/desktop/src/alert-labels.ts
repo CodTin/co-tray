@@ -1,4 +1,4 @@
-import type { AlertEvent, AlertKind } from "../rpc"
+import type { AlertEvent, AlertKind } from "./rpc"
 
 export const alertLabels = {
   lowBalance: ["Low balance", "低余额"],
@@ -16,7 +16,7 @@ export function alertValue(type: AlertKind, value: number | null, zh: boolean) {
   return String(value)
 }
 
-export function panelAlertLabel(
+export function alertSummary(
   { type, threshold }: Pick<AlertEvent, "type" | "threshold">,
   zh: boolean,
 ) {

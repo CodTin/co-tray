@@ -1,9 +1,9 @@
 import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState } from "react"
 
+import { alertLabels, alertValue } from "../alert-labels"
 import { errorText, type ErrorCode } from "../errors"
 import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
-import { alertLabels, alertValue } from "./alert-labels"
 
 type RPC = {
   request: Pick<

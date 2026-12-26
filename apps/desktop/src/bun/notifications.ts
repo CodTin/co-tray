@@ -1,18 +1,25 @@
-import type { NotificationSettings } from "../rpc"
+import { alertSummary } from "../alert-labels"
+import type { DeviceLanguage } from "../device-settings"
+import type { AlertEvent, NotificationSettings } from "../rpc"
+
+export type NotificationMessage = { title: string; body: string }
 
 export type NotificationCenter = {
   status: () => Promise<Exclude<NotificationSettings["permission"], "unavailable" | "unsupported">>
   request: () => Promise<void>
+  send?: (message: NotificationMessage) => Promise<void>
 }
 
 type Options = {
   enabled: () => boolean
   save: (enabled: boolean) => void
+  language?: () => DeviceLanguage
   center: NotificationCenter | undefined
 }
 
-export function notificationRequests({ enabled, save, center }: Options) {
+export function notificationRequests({ enabled, save, language, center }: Options) {
   let revision = 0
+  let deliveryRevision = 0
   let authorization: Promise<void> | undefined
   async function notificationSettings(): Promise<NotificationSettings> {
     if (!center) return { enabled: enabled(), permission: "unsupported" }
@@ -35,6 +42,7 @@ export function notificationRequests({ enabled, save, center }: Options) {
     if (current?.permission === "unavailable") return current
     try {
       save(next)
+      deliveryRevision++
     } catch {
       return { ...(await notificationSettings()), errorCode: "settingsSaveFailed" }
     }
@@ -50,5 +58,22 @@ export function notificationRequests({ enabled, save, center }: Options) {
     }
     return notificationSettings()
   }
-  return { notificationSettings, setNotificationsEnabled }
+  function deliverAlert({ type, threshold }: AlertEvent, isCurrent: () => boolean) {
+    if (!center?.send || !enabled()) return
+    if (threshold !== null && !Number.isFinite(threshold)) return
+    const current = deliveryRevision
+    void notificationSettings()
+      .then(({ permission }) => {
+        if (permission !== "authorized" && permission !== "provisional") return
+        const locale = language?.() ?? "system"
+        const zh =
+          locale === "zh-CN" ||
+          (locale === "system" && Intl.DateTimeFormat().resolvedOptions().locale.startsWith("zh"))
+        const body = alertSummary({ type, threshold }, zh)
+        if (!body || current !== deliveryRevision || !enabled() || !isCurrent()) return
+        return center.send?.({ title: "CoTray", body })
+      })
+      .catch(() => {})
+  }
+  return { notificationSettings, setNotificationsEnabled, deliverAlert }
 }

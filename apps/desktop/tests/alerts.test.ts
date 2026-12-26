@@ -8,8 +8,13 @@ import { accountRequests } from "../src/bun/account-rpc"
 import { createColabData } from "../src/bun/colab-data"
 import { createDesktopAuth } from "../src/bun/desktop-auth"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
-import { notificationRequests } from "../src/bun/notifications"
+import {
+  notificationRequests,
+  type NotificationCenter,
+  type NotificationMessage,
+} from "../src/bun/notifications"
 import { createOAuthService } from "../src/bun/oauth-service"
+import type { DeviceLanguage } from "../src/device-settings"
 import type { AlertEvent, DesktopRPC } from "../src/rpc"
 
 function colabFixture(identity = async () => ({ id: "a", email: "a@example.com" })) {
@@ -50,6 +55,260 @@ function colabFixture(identity = async () => ({ id: "a", email: "a@example.com" 
     },
   }
 }
+
+function deliveryFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-notification-alerts-"))
+  const messages: NotificationMessage[] = []
+  const device = { enabled: true, language: "en" as DeviceLanguage, prompts: 0 }
+  const center: Required<NotificationCenter> = {
+    status: async () => "authorized",
+    request: async () => {
+      device.prompts++
+    },
+    send: async (message) => {
+      messages.push(message)
+    },
+  }
+  const notifications = notificationRequests({
+    enabled: () => device.enabled,
+    save: (enabled) => {
+      device.enabled = enabled
+    },
+    language: () => device.language,
+    center,
+  })
+  const state = { id: "private-id", balance: 4, rate: 0, offline: false, trusted: true }
+  const current = () => ({ id: state.id, email: "private@example.com" })
+  const data = {
+    identity: async () => {
+      if (state.offline) throw new CodedError("signInRequired", "private-token")
+      return current()
+    },
+    trustedIdentity: async () => (state.trusted ? current() : undefined),
+    subscription: async () => null,
+    balance: async () => ({ balance: state.balance, rate: state.rate }),
+    sessions: async () => ({ sessions: [], complete: true }),
+  }
+  const start = () =>
+    createDesktopRefresh(
+      data,
+      join(dir, "history.sqlite"),
+      undefined,
+      true,
+      undefined,
+      notifications.deliverAlert,
+    )
+  const desktop = start()
+  const rpc = accountRequests(data, desktop)
+  return { dir, desktop, start, rpc, state, messages, device, center, notifications }
+}
+
+test("startup delivers each committed threshold once, including after recovery and history cleanup", async () => {
+  const { dir, desktop: initial, start, state, messages } = deliveryFixture()
+  let desktop = initial
+  try {
+    desktop.resume()
+    await Promise.all([desktop.refresh(), desktop.refresh(true)])
+    await desktop.refresh()
+    expect(messages).toEqual([
+      { title: "CoTray", body: "Balance below 20 CU" },
+      { title: "CoTray", body: "Balance below 5 CU" },
+    ])
+    await desktop.clearHistory("private-id", "alerts")
+    desktop.close()
+    desktop = start()
+    desktop.resume()
+    await desktop.refresh()
+    expect(messages).toHaveLength(2)
+    state.balance = 100
+    await desktop.refresh()
+    state.balance = 10
+    await desktop.refresh()
+    expect(messages.slice(2)).toEqual([{ title: "CoTray", body: "Balance below 20 CU" }])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("only credential-bound authorization loss and collection failures reach the device", async () => {
+  const { dir, desktop, rpc, state, device, messages } = deliveryFixture()
+  try {
+    device.language = "zh-CN"
+    state.offline = true
+    state.trusted = false
+    desktop.resume()
+    await desktop.refresh()
+    expect(messages).toEqual([])
+    state.trusted = true
+    await desktop.setAlertRules(state.id, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+      rateEnabled: true,
+      rateLimit: 2,
+      thresholds: [],
+    })
+    await desktop.refresh()
+    await desktop.refresh()
+    await desktop.refresh()
+    expect(messages).toEqual([
+      { title: "CoTray", body: "授权失效，请重新登录" },
+      { title: "CoTray", body: "连续 3 次采集失败" },
+    ])
+    state.offline = false
+    state.rate = 3
+    state.balance = 0
+    await desktop.refresh()
+    expect(messages.slice(2)).toEqual([
+      { title: "CoTray", body: "余额已耗尽" },
+      { title: "CoTray", body: "费率高于 2 CU/小时" },
+    ])
+    expect((await rpc.alertEvents()).events).toHaveLength(4)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each(["switch", "cancel", "sign out", "lose identity", "disable and re-enable", "quit"])(
+  "an outstanding permission check cannot send an old alert after %s",
+  async (action) => {
+    const { dir, desktop, state, messages, center, notifications } = deliveryFixture()
+    const check = Promise.withResolvers<"authorized">()
+    try {
+      state.balance = 10
+      center.status = () => check.promise
+      desktop.resume()
+      await desktop.refresh()
+      center.status = async () => "authorized"
+      if (action === "switch" || action === "cancel") {
+        await desktop.pauseAndSettle()
+        if (action === "switch") {
+          state.id = "other"
+          desktop.invalidate()
+        }
+        desktop.resume()
+      } else if (action === "sign out") {
+        desktop.pause()
+        desktop.resume()
+      } else if (action === "lose identity") {
+        state.offline = true
+        state.trusted = false
+        await desktop.refresh()
+        state.offline = false
+      } else if (action === "disable and re-enable") {
+        await notifications.setNotificationsEnabled({ enabled: false })
+        await notifications.setNotificationsEnabled({ enabled: true })
+      } else {
+        desktop.close()
+      }
+      check.resolve("authorized")
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(messages).toEqual([])
+      if (action === "quit") return
+      state.balance = 4
+      await desktop.refresh()
+      expect(messages.map(({ body }) => body)).toEqual(
+        action === "switch"
+          ? ["Balance below 20 CU", "Balance below 5 CU"]
+          : ["Balance below 5 CU"],
+      )
+    } finally {
+      desktop.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+test.each(["disabled", "notDetermined", "denied", "lookup failed", "send failed", "send rejected"])(
+  "%s leaves panel and unread history intact without prompting or replaying the alert",
+  async (failure) => {
+    const { dir, desktop, state, messages, center, device, rpc, notifications } = deliveryFixture()
+    try {
+      state.balance = 10
+      desktop.resume()
+      await desktop.refresh()
+      expect(messages).toHaveLength(1)
+      if (failure === "disabled") await notifications.setNotificationsEnabled({ enabled: false })
+      if (failure === "notDetermined") center.status = async () => "notDetermined"
+      if (failure === "denied") center.status = async () => "denied"
+      if (failure === "lookup failed")
+        center.status = async () => {
+          throw new Error("private lookup error")
+        }
+      const send = center.send
+      if (failure === "send failed")
+        center.send = () => {
+          throw new Error("private send error")
+        }
+      if (failure === "send rejected")
+        center.send = async () => {
+          throw new Error("private send error")
+        }
+      state.balance = 4
+      expect((await desktop.refresh()).balance).toMatchObject({
+        balance: 4,
+        alerts: [
+          { type: "lowBalance", threshold: 20 },
+          { type: "lowBalance", threshold: 5 },
+        ],
+      })
+      expect((await rpc.alertEvents()).events).toMatchObject([
+        { type: "lowBalance", threshold: 20, read: false },
+        { type: "lowBalance", threshold: 5, read: false },
+      ])
+      center.status = async () => "authorized"
+      center.send = send
+      await notifications.setNotificationsEnabled({ enabled: true })
+      await desktop.refresh()
+      expect(device.prompts).toBe(0)
+      expect(messages).toEqual([{ title: "CoTray", body: "Balance below 20 CU" }])
+    } finally {
+      desktop.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
+
+test("repeating the enabled preference keeps an authorized delivery in flight", async () => {
+  const { dir, desktop, state, center, messages, notifications } = deliveryFixture()
+  const check = Promise.withResolvers<"authorized">()
+  try {
+    state.balance = 10
+    center.status = () => check.promise
+    desktop.resume()
+    await desktop.refresh()
+    center.status = async () => "authorized"
+    await notifications.setNotificationsEnabled({ enabled: true })
+    check.resolve("authorized")
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(messages).toEqual([{ title: "CoTray", body: "Balance below 20 CU" }])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("quiet delivery follows the device language without another permission request", async () => {
+  const { dir, desktop, state, messages, center, device } = deliveryFixture()
+  try {
+    center.status = async () => "provisional"
+    state.balance = 10
+    desktop.resume()
+    await desktop.refresh()
+    device.language = "zh-CN"
+    state.balance = 4
+    await desktop.refresh()
+    expect(messages).toEqual([
+      { title: "CoTray", body: "Balance below 20 CU" },
+      { title: "CoTray", body: "余额低于 5 CU" },
+    ])
+    expect(device.prompts).toBe(0)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("overlapping opt-ins prompt once and denial leaves panel alerts and history intact", async () => {
   const { desktop, rpc, response, close } = colabFixture()

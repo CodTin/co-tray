@@ -430,6 +430,8 @@ test("Data settings confirms account and scope before clearing history", async (
   fireEvent.click(screen.getByRole("button", { name: "Settings" }))
   const data = await screen.findByRole("region", { name: "Data" })
   expect(await within(data).findByText("2 KB")).toBeTruthy()
+  expect(within(data).getByText("Database size (all accounts)")).toBeTruthy()
+  expect(within(data).getByText(/Clearing history only affects the current account/)).toBeTruthy()
   await screen.findAllByText("a@example.com")
   fireEvent.click(within(data).getByRole("button", { name: "Clear balance and CU rate history" }))
   const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
@@ -487,6 +489,7 @@ test.each(["Clear alert history", "Clear all history"])(
       historyUsage: async () => (cleared ? { bytes: 2048 } : oldSize),
       alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
       alertEvents: async () => ({
+        accountId: "a",
         events: cleared
           ? []
           : [
@@ -542,7 +545,9 @@ test("Data settings cancel does not clear and cleanup failure stays visible", as
       { name: "Confirm" },
     ),
   )
-  expect(await screen.findByText("Unable to clear history.")).toBeTruthy()
+  expect(
+    await within(screen.getByRole("dialog")).findByText("Unable to clear history."),
+  ).toBeTruthy()
 })
 
 test("account switch closes an open cleanup confirmation", async () => {
@@ -2455,7 +2460,7 @@ test("scheduled refresh updates the visible alert history", async () => {
   const rpc = dashboardRpc({
     deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "en" }),
     alertRules: async () => ({ rules: { thresholds: [], zeroEnabled: true } }),
-    alertEvents: async () => ({ events }),
+    alertEvents: async () => ({ accountId: "a", events }),
   })
   render(
     <Dashboard

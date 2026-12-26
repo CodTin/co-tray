@@ -190,9 +190,13 @@ export type DesktopRPC = {
         response: HistoryCleanupResponse
       }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
-      alertEvents: { params: undefined; response: { events?: AlertEvent[]; errorCode?: ErrorCode } }
+      alertEvents: {
+        params: undefined
+        response:
+          | { accountId: string; events: AlertEvent[] }
+          | { errorCode: ErrorCode; events?: never }
+      }
       markAlertHistoryRead: { params: undefined; response: { errorCode?: ErrorCode } }
-      clearAlertHistory: { params: undefined; response: { errorCode?: ErrorCode } }
       alertRules: { params: undefined; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       setAlertRules: { params: AlertRules; response: { rules?: AlertRules; errorCode?: ErrorCode } }
       oauthSignedIn: { params: undefined; response: boolean }

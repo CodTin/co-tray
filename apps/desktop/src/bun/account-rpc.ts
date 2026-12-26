@@ -20,7 +20,6 @@ export function accountRequests(
         | "setAlertRules"
         | "alertEvents"
         | "markAlertHistoryRead"
-        | "clearAlertHistory"
       >
     >,
 ) {
@@ -30,7 +29,7 @@ export function accountRequests(
     alertEvents: async () => {
       try {
         if (!refresh.alertEvents) throw new Error()
-        return { events: await refresh.alertEvents() }
+        return await refresh.alertEvents()
       } catch {
         return { errorCode: "alertsFailed" as const }
       }
@@ -39,15 +38,6 @@ export function accountRequests(
       try {
         if (!refresh.markAlertHistoryRead) throw new Error()
         await refresh.markAlertHistoryRead()
-        return {}
-      } catch {
-        return { errorCode: "alertsFailed" as const }
-      }
-    },
-    clearAlertHistory: async () => {
-      try {
-        if (!refresh.clearAlertHistory) throw new Error()
-        await refresh.clearAlertHistory()
         return {}
       } catch {
         return { errorCode: "alertsFailed" as const }

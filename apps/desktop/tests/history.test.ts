@@ -237,21 +237,21 @@ test("Data alert and all cleanup survive restart and collection continues", asyn
     account = "a"
     desktop.invalidate()
     await desktop.clearHistory("a", "alerts")
-    expect(await desktop.alertEvents()).toEqual([])
+    expect((await desktop.alertEvents()).events).toEqual([])
     expect((await desktop.queryHistory()).samples).toHaveLength(1)
     await desktop.clearHistory("a", "all")
     desktop.close()
     desktop = createVerifiedDesktopRefresh(data, path)
     expect(await desktop.historyRetention("a")).toBe(90)
     expect((await desktop.queryHistory()).samples).toEqual([])
-    expect(await desktop.alertEvents()).toEqual([])
+    expect((await desktop.alertEvents()).events).toEqual([])
     await desktop.refresh()
     expect((await desktop.queryHistory()).samples).toHaveLength(1)
-    expect(await desktop.alertEvents()).toEqual([])
+    expect((await desktop.alertEvents()).events).toEqual([])
     account = "b"
     desktop.invalidate()
     expect((await desktop.queryHistory()).samples).toHaveLength(1)
-    expect((await desktop.alertEvents()).length).toBeGreaterThan(0)
+    expect((await desktop.alertEvents()).events.length).toBeGreaterThan(0)
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })
@@ -284,7 +284,7 @@ test("in-flight all-history cleanup cannot delete after account switch", async (
     await expect(pending).rejects.toThrow()
     block = false
     expect((await desktop.queryHistory()).samples).toHaveLength(1)
-    expect((await desktop.alertEvents()).length).toBeGreaterThan(0)
+    expect((await desktop.alertEvents()).events.length).toBeGreaterThan(0)
   } finally {
     desktop.close()
     rmSync(dir, { recursive: true, force: true })

@@ -1413,11 +1413,6 @@ export function Dashboard({
                       {t("clearAllHistory")}
                     </button>
                   </div>
-                  {cleanupError && (
-                    <p role="alert" className="mt-2">
-                      {displayError(undefined, cleanupError)}
-                    </p>
-                  )}
                   {cleanupScope !== null && (
                     <dialog
                       open
@@ -1445,6 +1440,11 @@ export function Dashboard({
                                 : t("balanceRateHistory")}
                         </dd>
                       </dl>
+                      {cleanupError && (
+                        <p role="alert" className="mt-2">
+                          {displayError(undefined, cleanupError)}
+                        </p>
+                      )}
                       <div className="mt-4 flex justify-end gap-2">
                         <button disabled={cleanupBusy} onClick={closeCleanup}>
                           {t("cancel")}

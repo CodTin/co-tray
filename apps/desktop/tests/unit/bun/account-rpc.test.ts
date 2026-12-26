@@ -131,10 +131,13 @@ test("alert history operations return stable error codes on failure", async () =
       queryHistory: async () => ({ balances: [], samples: [], sessions: [] }),
       alertEvents: fail,
       markAlertHistoryRead: fail,
-      clearAlertHistory: fail,
+      clearHistory: fail,
     },
   )
   expect(await requests.alertEvents()).toEqual({ errorCode: "alertsFailed" })
   expect(await requests.markAlertHistoryRead()).toEqual({ errorCode: "alertsFailed" })
-  expect(await requests.clearAlertHistory()).toEqual({ errorCode: "alertsFailed" })
+  expect(await requests.clearHistory({ accountId: "a", scope: "alerts" })).toEqual({
+    ok: false,
+    errorCode: "historyCleanupFailed",
+  })
 })

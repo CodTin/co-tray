@@ -5,7 +5,9 @@ import { createRoot } from "react-dom/client"
 import "./tailwind.css"
 import "./theme.css"
 import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../device-settings"
+import { errorText } from "../errors"
 import { normalizeSessions, type DesktopRPC } from "../rpc"
+import { panelAlertLabel } from "./alert-labels"
 import { Dashboard } from "./dashboard"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { usePanelState } from "./panel-state"
@@ -66,6 +68,7 @@ if (location.search === "?dashboard") {
   }
   root.render(<Dashboard rpc={rpc} subscribe={subscribe} />)
 } else {
+  let accountVersion = 0
   let onRefreshed:
     | ((value: Partial<Awaited<ReturnType<typeof rpc.request.refreshPanel>>>) => void)
     | undefined
@@ -74,6 +77,7 @@ if (location.search === "?dashboard") {
     handlers: {
       messages: {
         refreshed: (value) => onRefreshed?.(value),
+        accountReset: () => root.render(<Panel key={++accountVersion} />),
         deviceSettings: (value) => onDeviceSettings?.(value),
       },
     },
@@ -112,6 +116,7 @@ if (location.search === "?dashboard") {
       signedIn,
       signingIn,
       authError,
+      authErrorCode,
       sessions,
       sessionsLoaded,
       refresh,
@@ -139,6 +144,8 @@ if (location.search === "?dashboard") {
       )
     }
     const accountVisible = accountOpen || signedIn === false || signingIn
+    const authAlert =
+      signedIn === false && balance?.alerts?.find((alert) => alert.type === "authorizationInvalid")
     return (
       <main className="panel flex h-screen flex-col overflow-hidden rounded-[14px] bg-[#f5f6f8] px-4 font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[13px] leading-[normal] text-[#212329] [font-variant-numeric:tabular-nums] scheme-light-dark shadow-[inset_0_0_0_1px_#1518291a] dark:bg-[#202127] dark:text-[#f6f6f7] dark:shadow-[inset_0_0_0_1px_#ffffff1a] [@media(max-height:350px)]:overflow-y-auto [@media(max-width:220px)]:overflow-y-auto">
         <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto [&>img]:w-4.75 dark:[&>img]:invert">
@@ -216,34 +223,16 @@ if (location.search === "?dashboard") {
                 {text("signOut")}
               </button>
             )}
-            {authError && <p>{authError}</p>}
+            {authAlert && <output className="block">{panelAlertLabel(authAlert, zh)}</output>}
+            {authErrorCode
+              ? (!authAlert || authErrorCode !== "signInRequired") && (
+                  <p>{errorText(authErrorCode, zh)}</p>
+                )
+              : authError && <p>{authError}</p>}
           </section>
         )}
         {signedIn && !accountOpen && !signingIn && (
           <>
-            {balance?.alerts?.map((alert) => (
-              <output key={`${alert.type}:${alert.threshold}`} className="block">
-                {alert.type === "authorizationInvalid"
-                  ? zh
-                    ? "授权失效，请重新登录"
-                    : "Authorization expired. Sign in again."
-                  : alert.type === "collectionFailure"
-                    ? zh
-                      ? "连续 3 次采集失败"
-                      : "Collection failed 3 times in a row"
-                    : alert.type === "highRate"
-                      ? zh
-                        ? `费率高于 ${alert.threshold} CU/小时`
-                        : `Rate above ${alert.threshold} CU/hour`
-                      : alert.type === "zeroBalance"
-                        ? zh
-                          ? "余额已耗尽"
-                          : "Balance exhausted"
-                        : zh
-                          ? `余额低于 ${alert.threshold} CU`
-                          : `Balance below ${alert.threshold} CU`}
-              </output>
-            ))}
             <div className="stats grid shrink-0 grid-cols-[48%_26%_26%] border-y border-[#1518291a] py-3 text-xs text-[#62646d] dark:border-[#ffffff1a] dark:text-[#b3b5bf] [&_small]:mt-0.75 [&_small]:block [&_strong]:mt-1 [&_strong]:block [&_strong]:text-2xl [&_strong]:font-semibold [&_strong]:tracking-[-0.8px] [&_strong]:wrap-anywhere [&_strong]:text-[#212329] dark:[&_strong]:text-[#f6f6f7] [&>div]:min-w-0 [&>div+div]:border-l [&>div+div]:border-[#1518291a] [&>div+div]:text-center dark:[&>div+div]:border-[#ffffff1a] [&>div:not(:first-child)_strong]:text-xl [&>div:not(:first-child)_strong]:font-[550] [@media(max-height:350px)]:grid-cols-1 [@media(max-height:350px)]:gap-1.5 [@media(max-height:350px)]:[&>div+div]:border-0 [@media(max-height:350px)]:[&>div+div]:text-left [@media(max-width:220px)]:grid-cols-1 [@media(max-width:220px)]:gap-1.5 [@media(max-width:220px)]:[&>div+div]:border-0 [@media(max-width:220px)]:[&>div+div]:text-left">
               <div>
                 {text("balance")}
@@ -303,9 +292,17 @@ if (location.search === "?dashboard") {
               </div>
             </div>
             <div
-              className="notices max-h-36.25 shrink-0 overflow-auto text-xs wrap-anywhere [&_p]:mt-1 [&_p]:text-[#925000] dark:[&_p]:text-[#ffc064]"
+              className="notices max-h-36.25 shrink-0 overflow-auto text-xs wrap-anywhere has-[output]:max-h-16 [&_p]:mt-1 [&_p]:text-[#925000] dark:[&_p]:text-[#ffc064]"
               aria-live="polite"
+              role={balance?.alerts?.length ? "region" : undefined}
+              aria-label={balance?.alerts?.length ? text("alerts") : undefined}
+              tabIndex={balance?.alerts?.length ? 0 : undefined}
             >
+              {balance?.alerts?.map((alert) => (
+                <output key={`${alert.type}:${alert.threshold}`} className="block">
+                  {panelAlertLabel(alert, zh)}
+                </output>
+              ))}
               {balance && balance.balance === undefined && <p>{text("balanceUnknown")}</p>}
               {balance?.balanceError && !balance.error && (
                 <p>

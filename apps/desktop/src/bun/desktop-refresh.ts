@@ -4,6 +4,7 @@ import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-inter
 import {
   normalizeSessions,
   type BalanceStatus,
+  type AlertEvent,
   type AlertRules,
   type DesktopRPC,
   type HistoryCleanupScope,
@@ -11,7 +12,7 @@ import {
   type Session,
 } from "../rpc"
 import { AccountOperationCancelled } from "./account-errors"
-import { createAlerts, type AlertEvent } from "./alerts"
+import { createAlerts } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -347,18 +348,17 @@ export function createDesktopRefresh(
           : metrics.outcome === "failure" || sessionError
             ? "failure"
             : "success"
+      const updated: BalanceStatus = { ...balance }
+      if (sessionAuth) updated.authState = "required"
       try {
         alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
-        if (alerts) {
-          const updated = { ...balance, alerts: alerts.active(metrics.accountId) }
-          lastBalance = updated
-          onUpdate({ balance: updated })
-          return { balance: updated, sessions }
-        }
+        if (alerts) updated.alerts = alerts.active(metrics.accountId)
       } catch {
         console.error("Unable to save collection alert.")
       }
-      return { balance, sessions }
+      lastBalance = updated
+      onUpdate({ balance: updated })
+      return { balance: updated, sessions }
     },
   )
   return {

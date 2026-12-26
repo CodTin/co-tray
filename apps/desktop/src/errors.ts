@@ -108,7 +108,17 @@ export function errorText(code: ErrorCode, zh = false, status?: number): string 
       : `Runtime specs request failed (Colab API HTTP ${status}).`
   return errorMessages[code][zh ? 1 : 0]
 }
+export function authState(value?: ErrorInfo & { authState?: "required" | "signedOut" }) {
+  if (!value) return undefined
+  if (value.authState) return value.authState
+  const code = value.errorCode ?? (value.error ? legacyErrorCode(value.error) : undefined)
+  if (code === "signedOut") return "signedOut"
+  if (code === "signInRequired" || code === "permissionDenied") return "required"
+  return undefined
+}
+
 export function legacyErrorCode(message: string): ErrorCode | undefined {
+  if (message === "Sign in required.") return "signInRequired"
   if (
     message ===
     "Google authorization succeeded, but token exchange failed. Check your OAuth client configuration and retry."

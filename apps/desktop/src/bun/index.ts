@@ -105,6 +105,7 @@ const oauth = createOAuthService(
   clientId,
   {
     load: () => loadStableRefreshToken(configFile, loadReadyRefreshToken),
+    retry: () => keychain.retry(),
     save: keychain.save,
     delete: keychain.delete,
     loadIdentity: () => loadStableRefreshToken(configFile, keychain.loadIdentity),
@@ -341,15 +342,11 @@ const makeRPC = () =>
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),
-        switchAccount: () => {
-          keychain.retry()
-          return auth.switchAccount()
-        },
         signIn: createBundledSignIn(async (credentials) => {
-          keychain.retry()
           const current = signInGeneration
           if (!credentialsReady) {
             try {
+              keychain.retry()
               await initializeBundled()
             } catch {
               return {
@@ -366,7 +363,6 @@ const makeRPC = () =>
         signOut: async () => {
           signInGeneration++
           await initializing?.catch(() => {})
-          keychain.retry()
           await auth.signOut()
         },
         cancelSignIn: async () => {

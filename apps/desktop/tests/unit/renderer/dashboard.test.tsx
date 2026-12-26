@@ -650,6 +650,7 @@ test("successful account switch refreshes identity and subscription", async () =
     oauthSubscription: subscription,
     switchAccount: async () => ({}),
   })
+  const refreshPanel = vi.spyOn(rpc.request, "refreshPanel")
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   openPage("Settings")
   await screen.findAllByText("a@example.com")
@@ -657,6 +658,7 @@ test("successful account switch refreshes identity and subscription", async () =
   expect(within(account).getByText("a@example.com")).toBeTruthy()
   fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
   expect(await screen.findAllByText("b@example.com")).not.toHaveLength(0)
+  expect(refreshPanel).toHaveBeenNthCalledWith(2, { manual: false })
   expect(within(screen.getByRole("region", { name: "Account" })).getByText("Pro+")).toBeTruthy()
   expect(screen.queryAllByText("a@example.com")).toHaveLength(0)
 })
@@ -1305,6 +1307,7 @@ test("expired authorization offers sign in and recovers after login", async () =
   fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
   expect(await screen.findByText("8.00 CU")).toBeTruthy()
   expect(signIn).toHaveBeenCalled()
+  expect(refreshPanel).toHaveBeenNthCalledWith(2, { manual: false })
 })
 
 test("history pages offer a date filter and explain when history is empty", async () => {

@@ -692,13 +692,13 @@ export function Dashboard({
     }
   }, [page, signedIn, accountGeneration, historyRetry, rpc, pageContent])
 
-  async function refresh() {
+  async function refresh(manual = false) {
     const current = generation.current
     const historyCurrent = historyGeneration.current
     const completions = refreshCompletions.current
     setRefreshing(true)
     try {
-      const result = await rpc.request.refreshPanel({ manual: true })
+      const result = await rpc.request.refreshPanel({ manual })
       if (refreshCancelled(result)) return
       if (current !== generation.current || historyCurrent !== historyGeneration.current) return
       if (authState(result.balance) === "signedOut") {
@@ -988,7 +988,7 @@ export function Dashboard({
 
   useDashboardShortcuts({
     setPage: selectPage,
-    refresh,
+    refresh: () => refresh(true),
     refreshing,
     closeDashboard: () => rpc.request.closeDashboard(),
     quitApp: () => rpc.request.quitApp(),
@@ -1033,7 +1033,7 @@ export function Dashboard({
           <button
             disabled={refreshing}
             aria-label={`${t("retry")} ${label}`}
-            onClick={() => void refresh()}
+            onClick={() => void refresh(true)}
           >
             {t("retry")}
           </button>
@@ -1179,7 +1179,7 @@ export function Dashboard({
                 </span>
               )}
               {refreshing && <output>{t("refreshing")}</output>}
-              <button disabled={refreshing} onClick={() => void refresh()}>
+              <button disabled={refreshing} onClick={() => void refresh(true)}>
                 {t("refresh")}
               </button>
             </header>

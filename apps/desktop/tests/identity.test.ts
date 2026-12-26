@@ -544,14 +544,16 @@ function sharedCredentials(expiresIn = 3600) {
   globalThis.fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : input.toString()
-      if (url.includes("oauth2.googleapis.com"))
+      if (url.includes("oauth2.googleapis.com")) {
+        const form = init?.body as URLSearchParams
         return Response.json({
-          access_token:
-            init?.body instanceof URLSearchParams ? init.body.get("refresh_token") : null,
+          access_token: form.has("code") ? "b" : form.get("refresh_token"),
+          ...(form.has("code") ? { refresh_token: "b" } : {}),
           expires_in: expiresIn,
           scope:
             "https://www.googleapis.com/auth/colaboratory https://www.googleapis.com/auth/userinfo.email",
         })
+      }
       const id = new Headers(init?.headers).get("Authorization")?.slice(7)
       if (url.includes("userinfo"))
         return Response.json({ sub: id, email: `${id}@example.com`, email_verified: true })
@@ -661,6 +663,112 @@ test.each([-128, -25293, -25308])(
       expect((await desktop.refresh(true)).balance).toMatchObject({ balance: 100 })
       expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
       expect(reads.filter((key) => key === "refresh-token")).toHaveLength(2)
+    } finally {
+      desktop.close()
+      service.stop()
+      fixture.close()
+    }
+  },
+)
+
+test("a cancelled browser login leaves denied Keychain access paused until login actually succeeds", async () => {
+  const fixture = sharedCredentials()
+  const items = new Map<KeychainAccount, string>([["refresh-token", "a"]])
+  let reads = 0
+  const keychain = createKeychainAccess({
+    revision: () => undefined,
+    read: (key) => {
+      if (++reads === 1) throw new CodedError("keychainAccess", "Denied", -25293)
+      return items.get(key)
+    },
+    write: (key, value) => {
+      items.set(key, value)
+    },
+    remove: (key) => {
+      items.delete(key)
+    },
+  })
+  const opened = Promise.withResolvers<void>()
+  let cancel = true
+  const service = createOAuthService("client", keychain, async (url) => {
+    if (cancel) opened.resolve()
+    else await completeAuthorization(url)
+  })
+  const desktop = createDesktopRefresh({ ...service, keychain }, fixture.path)
+  try {
+    await rejects(keychain.load())
+    const login = service.signIn()
+    await opened.promise
+    service.cancelSignIn()
+    await rejects(login)
+    expect((await desktop.refresh()).balance).toMatchObject({ errorCode: "keychainAccess" })
+    expect(reads).toBe(1)
+    cancel = false
+    await service.signIn()
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 9 })
+  } finally {
+    desktop.close()
+    service.stop()
+    fixture.close()
+  }
+})
+
+test.each(["retry", "second denial", "replaced", "sign out"])(
+  "cancelling a switch when Keychain denies the new identity allows safe recovery on %s",
+  async (action) => {
+    const fixture = sharedCredentials()
+    const items = new Map<KeychainAccount, string>([["refresh-token", "a"]])
+    let calls = 0
+    let denyRestore = action === "second denial"
+    const keychain = createKeychainAccess({
+      revision: () => undefined,
+      read: (key) => {
+        calls++
+        return items.get(key)
+      },
+      write: (key, value) => {
+        calls++
+        if (key === "verified-identity" && items.get("refresh-token") === "b") {
+          service.cancelSignIn()
+          throw new CodedError("keychainSave", "Denied", -25293)
+        }
+        if (key === "refresh-token" && value === "a" && denyRestore)
+          throw new CodedError("keychainSave", "Denied", -25293)
+        items.set(key, value)
+      },
+      remove: (key) => {
+        calls++
+        items.delete(key)
+      },
+    })
+    const service = createOAuthService("client", keychain, completeAuthorization)
+    const desktop = createDesktopRefresh({ ...service, keychain }, fixture.path)
+    try {
+      expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
+      await rejects(service.signIn())
+      expect(keychain.denied).toBe(true)
+      const before = calls
+      expect((await desktop.refresh()).balance).toMatchObject({ errorCode: "keychainAccess" })
+      expect(await service.trustedIdentity()).toBeUndefined()
+      expect(calls).toBe(before)
+      if (action === "sign out") {
+        await service.signOut()
+        await desktop.refresh(true)
+        expect(items.size).toBe(0)
+        return
+      }
+      if (denyRestore) {
+        expect((await desktop.refresh(true)).balance).toMatchObject({ errorCode: "keychainSave" })
+        denyRestore = false
+        expect((await desktop.refresh()).balance).toMatchObject({ errorCode: "keychainAccess" })
+      }
+      if (action === "replaced") items.set("refresh-token", "c")
+      const expected = action === "replaced" ? "c" : "a"
+      expect((await desktop.refresh(true)).balance).toMatchObject({
+        balance: expected === "a" ? 100 : 9,
+      })
+      expect(items.get("refresh-token")).toBe(expected)
+      expect((await service.trustedIdentity())?.id).toBe(expected)
     } finally {
       desktop.close()
       service.stop()

@@ -112,6 +112,7 @@ if (location.search === "?dashboard") {
       setAccountOpen,
       refreshing,
       signedIn,
+      canRetryKeychain,
       signingIn,
       authError,
       authErrorCode,
@@ -149,7 +150,7 @@ if (location.search === "?dashboard") {
         <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto [&>img]:w-4.75 dark:[&>img]:invert">
           <img src="./gpu.svg" alt="" />
           <strong>CoTray</strong>
-          {(signedIn || authErrorCode === "keychainAccess") && (
+          {(signedIn || canRetryKeychain) && (
             <button
               aria-label={text("refresh")}
               title={text("refresh")}

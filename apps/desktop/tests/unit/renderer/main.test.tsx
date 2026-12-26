@@ -90,6 +90,33 @@ test("retrying Keychain access restores the saved account without starting Googl
   expect(requests.refreshPanel).toHaveBeenCalledTimes(2)
 })
 
+test.each(["cancel", "timeout", "rejection", "cancel failure"])(
+  "a Keychain retry remains available after sign-in ends with %s",
+  async (outcome) => {
+    requests.oauthSignedIn.mockRejectedValueOnce(new Error("Keychain denied"))
+    const denied = { errorCode: "keychainAccess" }
+    requests.refreshPanel.mockResolvedValue({ balance: denied, sessions: denied })
+    const login = Promise.withResolvers<object>()
+    requests.signIn.mockReturnValueOnce(login.promise)
+    await mountPanel()
+    await screen.findByText(/Unable to access Keychain/)
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    if (outcome === "timeout") login.resolve({ errorCode: "browserTimeout" })
+    else if (outcome === "rejection") login.reject(new Error("offline"))
+    else {
+      if (outcome === "cancel failure")
+        requests.cancelSignIn.mockRejectedValueOnce(new Error("offline"))
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    }
+    await screen.findByRole("button", { name: "Sign in" })
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy()
+    expect(requests.refreshPanel.mock.calls).toEqual([[{ manual: false }], [{ manual: false }]])
+    act(() => messages.refreshed({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+    expect(await screen.findByText("8.00 CU")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+  },
+)
+
 test("retry refreshes sessions after a collection failure", async () => {
   requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockImplementation(async ({ manual }: { manual: boolean }) =>
@@ -358,6 +385,7 @@ test("cancel ignores a late sign-in result and restores retry", async () => {
   finish({})
   await waitFor(() => expect(requests.cancelSignIn).toHaveBeenCalled())
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull()
 })
 
 test.each([

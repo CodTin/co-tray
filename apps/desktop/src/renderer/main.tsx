@@ -4,10 +4,10 @@ import { createRoot } from "react-dom/client"
 
 import "./tailwind.css"
 import "./theme.css"
+import { alertSummary } from "../alert-labels"
 import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../device-settings"
 import { errorText } from "../errors"
 import { normalizeSessions, type DesktopRPC } from "../rpc"
-import { panelAlertLabel } from "./alert-labels"
 import { Dashboard } from "./dashboard"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { usePanelState } from "./panel-state"
@@ -223,7 +223,7 @@ if (location.search === "?dashboard") {
                 {text("signOut")}
               </button>
             )}
-            {authAlert && <output className="block">{panelAlertLabel(authAlert, zh)}</output>}
+            {authAlert && <output className="block">{alertSummary(authAlert, zh)}</output>}
             {authErrorCode
               ? (!authAlert || authErrorCode !== "signInRequired") && (
                   <p>{errorText(authErrorCode, zh)}</p>
@@ -300,7 +300,7 @@ if (location.search === "?dashboard") {
             >
               {balance?.alerts?.map((alert) => (
                 <output key={`${alert.type}:${alert.threshold}`} className="block">
-                  {panelAlertLabel(alert, zh)}
+                  {alertSummary(alert, zh)}
                 </output>
               ))}
               {balance && balance.balance === undefined && <p>{text("balanceUnknown")}</p>}

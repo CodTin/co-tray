@@ -33,6 +33,7 @@ export function createDesktopRefresh(
   onUpdate: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void = () => {},
   initiallyPaused = false,
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
+  onAlert?: (event: AlertEvent, isCurrent: () => boolean) => void,
 ) {
   const history = createHistory(path)
   let alerts: ReturnType<typeof createAlerts> | undefined
@@ -47,6 +48,21 @@ export function createDesktopRefresh(
   let closed = false
   let paused: "signedOut" | "switching" | undefined = initiallyPaused ? "signedOut" : undefined
   let verifiedAccountId: string | undefined
+  let delivery: { accountId: string; unsubscribe: () => void } | undefined
+  function bindDelivery(accountId: string | undefined) {
+    if (delivery?.accountId === accountId) return
+    delivery?.unsubscribe()
+    delivery = undefined
+    if (!accountId || !alerts || !onAlert) return
+    const unsubscribe = alerts.subscribe(accountId, (event) => {
+      const current = generation
+      onAlert(
+        event,
+        () => !closed && !paused && current === generation && delivery?.unsubscribe === unsubscribe,
+      )
+    })
+    delivery = { accountId, unsubscribe }
+  }
   const balanceOutcomes = new WeakMap<
     object,
     { accountId: string; outcome: "success" | "failure" | "authInvalid" }
@@ -156,6 +172,7 @@ export function createDesktopRefresh(
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
         if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+        bindDelivery(accountId)
         if (!accountId)
           return {
             error: identity.error,
@@ -203,6 +220,7 @@ export function createDesktopRefresh(
         }
         return lastBalance
       }
+      bindDelivery(identity.account.id)
       const result = await data.balance()
       if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const now = new Date().toISOString()
@@ -325,6 +343,7 @@ export function createDesktopRefresh(
       generation++
       for (const unsubscribe of alertSubscriptions) unsubscribe()
       alertSubscriptions.clear()
+      bindDelivery(undefined)
       verifiedAccountId = undefined
       lastBalance = undefined
       balanceAccountId = undefined

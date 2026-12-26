@@ -2436,6 +2436,52 @@ test("a cancelled startup refresh cannot replace a newer account snapshot", asyn
   expect(screen.queryByText(/Changed wording/)).toBeNull()
 })
 
+test("signed-out Alerts explains how to access rules and history", async () => {
+  const rpc = dashboardRpc({ oauthSignedIn: async () => false })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Alerts")
+  expect(await screen.findByText("Sign in to view alert rules and history.")).toBeTruthy()
+})
+
+test("Alerts receives events when Dashboard joins a refresh already in progress", async () => {
+  let push!: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void
+  const pending = Promise.withResolvers<RefreshResponse>()
+  let events: AlertEvent[] = []
+  const rpc = dashboardRpc({
+    refreshPanel: () => pending.promise,
+    alertRules: async () => ({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+    alertEvents: async () => ({ accountId: "a", events }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  openPage("Alerts")
+  await screen.findByText("No alerts yet.")
+  events = [
+    {
+      id: 1,
+      type: "zeroBalance",
+      threshold: 0,
+      value: 0,
+      read: false,
+      occurredAt: "2026-01-01T00:00:00Z",
+    },
+  ]
+  const result = { balance: { balance: 0 }, sessions: { sessions: [] } }
+  await act(async () => {
+    push(result)
+    push({ refreshing: false })
+    pending.resolve(result)
+  })
+  expect(screen.getByRole("cell", { name: "Balance exhausted" })).toBeTruthy()
+})
+
 test("scheduled refresh updates the visible alert history", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
   let events: AlertEvent[] = []

@@ -213,7 +213,7 @@ export function createDesktopRefresh(
               : "failure",
         })
         try {
-          if (alerts) lastBalance.alerts = alerts.active(accountId)
+          if (alerts) lastBalance.alerts = alerts.active(accountId, lastBalance.balance)
           else delete lastBalance.alerts
         } catch {
           delete lastBalance.alerts
@@ -242,7 +242,7 @@ export function createDesktopRefresh(
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
       try {
-        if (alerts) next.alerts = alerts.active(identity.account.id)
+        if (alerts) next.alerts = alerts.active(identity.account.id, balance ?? previous.balance)
         else delete next.alerts
       } catch {
         delete next.alerts
@@ -371,7 +371,7 @@ export function createDesktopRefresh(
       if (sessionAuth) updated.authState = "required"
       try {
         alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
-        if (alerts) updated.alerts = alerts.active(metrics.accountId)
+        if (alerts) updated.alerts = alerts.active(metrics.accountId, updated.balance)
       } catch {
         console.error("Unable to save collection alert.")
       }

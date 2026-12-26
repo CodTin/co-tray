@@ -194,7 +194,7 @@ export function usePanelState(
   function signIn(switching = false) {
     const current = ++generation.current
     setSigningIn(true)
-    if (!switching) resetData()
+    if (!switching && !authorizationRequired.current) resetData()
     setAuthError({})
     const request = switching ? rpc.request.switchAccount : rpc.request.signIn
     void request(undefined, { maxRequestTime: Infinity })
@@ -202,7 +202,7 @@ export function usePanelState(
         if (current !== generation.current) return
         if (result?.error || result?.errorCode) {
           setAuthError(result)
-          if (switching) refresh()
+          if (switching || authorizationRequired.current) refresh()
         } else {
           authorizationRequired.current = false
           if (switching) resetData()
@@ -216,7 +216,7 @@ export function usePanelState(
       .catch(() => {
         if (current === generation.current) {
           setAuthError({ errorCode: "signInFailed" })
-          if (switching) refresh()
+          if (switching || authorizationRequired.current) refresh()
         }
       })
       .finally(() => {
@@ -226,17 +226,20 @@ export function usePanelState(
       })
   }
   function cancelSignIn() {
-    generation.current++
+    const current = ++generation.current
     setAuthError({})
     void rpc.request
       .cancelSignIn()
       .then(() => {
+        if (current !== generation.current) return
         setSigningIn(false)
-        if (signedIn) refresh()
+        if (signedIn || authorizationRequired.current) refresh()
       })
       .catch(() => {
+        if (current !== generation.current) return
         setSigningIn(false)
         setAuthError({ errorCode: "cancelSignInFailed" })
+        if (authorizationRequired.current) refresh()
       })
   }
   function signOut() {

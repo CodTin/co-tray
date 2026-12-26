@@ -182,6 +182,7 @@ const translations = {
   signInToManageAccount: ["Sign in to manage your account.", "登录后管理账号。"],
   project: ["Project", "项目"],
   signInToViewAccountMetrics: ["Sign in to view account metrics.", "登录后查看账号指标。"],
+  signInToViewAlerts: ["Sign in to view alert rules and history.", "登录后查看提醒规则和历史。"],
   signOut: ["Sign out", "退出登录"],
   signingOut: ["Signing out…", "正在退出登录…"],
   stale: ["Stale", "已过期"],

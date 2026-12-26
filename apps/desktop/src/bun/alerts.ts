@@ -7,6 +7,10 @@ import type { AlertEvent, AlertRules, BalanceStatus } from "../rpc"
 export type NewAlertEvent = Omit<AlertEvent, "id" | "read">
 
 const RATE_KEY_PREFIX = "rate:"
+function alertCutoff(at: Date) {
+  return new Date(at.getTime() - 30 * 86_400_000).toISOString()
+}
+
 function rateKey(limit: number) {
   return `${RATE_KEY_PREFIX}${limit}`
 }
@@ -41,13 +45,14 @@ export function createAlerts(path: string, now = () => new Date()) {
   )
   db.transaction(() => {
     const legacy = db
-      .query<{ account_id: string; rate_limit: number | null }, []>(
+      .query<{ account_id: string; rate_limit: number | null }, [string]>(
         `SELECT s.account_id, (SELECT threshold FROM alert_events
-          WHERE account_id = s.account_id AND type = 'highRate' ORDER BY id DESC LIMIT 1) AS rate_limit
+          WHERE account_id = s.account_id AND type = 'highRate' AND occurred_at > ?
+          ORDER BY id DESC LIMIT 1) AS rate_limit
         FROM alert_states s
         WHERE s.rule_key = 'rate' AND s.active = 1`,
       )
-      .all()
+      .all(alertCutoff(now()))
     for (const { account_id, rate_limit } of legacy) {
       if (rate_limit != null && Number.isFinite(rate_limit) && rate_limit >= 0)
         db.run(
@@ -59,10 +64,9 @@ export function createAlerts(path: string, now = () => new Date()) {
   })()
   function prune(accountId: string, at = now()) {
     if (!accountId) throw new Error("Account is required")
-    const cutoff = new Date(at.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
     db.run("DELETE FROM alert_events WHERE account_id = ? AND occurred_at <= ?", [
       accountId,
-      cutoff,
+      alertCutoff(at),
     ])
   }
   const listeners = new Map<string, Set<(event: AlertEvent) => void>>()
@@ -152,14 +156,19 @@ export function createAlerts(path: string, now = () => new Date()) {
     clearEvents(accountId: string) {
       clearAlertEvents(db, accountId)
     },
-    active(accountId: string) {
+    active(accountId: string, balance?: number) {
       const current = rules(accountId)
       const rows = db
         .query("SELECT rule_key FROM alert_states WHERE account_id = ? AND active = 1")
         .all(accountId) as { rule_key: string }[]
       const keys = new Set(rows.map((row) => row.rule_key))
       const result: NonNullable<BalanceStatus["alerts"]> = current.thresholds
-        .filter((rule) => rule.enabled && keys.has(`low:${rule.value}`))
+        .filter(
+          (rule) =>
+            rule.enabled &&
+            (balance === undefined || balance < rule.value) &&
+            keys.has(`low:${rule.value}`),
+        )
         .map((rule) => ({ type: "lowBalance", threshold: rule.value }))
       if (current.zeroEnabled && keys.has("zero"))
         result.push({ type: "zeroBalance", threshold: 0 })

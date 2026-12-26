@@ -811,6 +811,30 @@ test("cleared legacy history cannot prove the saved limit fired before upgrade",
   }
 })
 
+test.each([29, 30, 31])("legacy rate migration respects history age of %i days", (days) => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-cutoff-"))
+  const path = join(dir, "history.sqlite")
+  const now = new Date("2026-12-31T00:00:00Z")
+  let alerts = createAlerts(path, () => now)
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), rateEnabled: true, rateLimit: 5 })
+    alerts.transition("a", "rate", true, {
+      type: "highRate",
+      value: 6,
+      threshold: 5,
+      occurredAt: new Date(now.getTime() - days * 86_400_000).toISOString(),
+    })
+    alerts.close()
+    alerts = createAlerts(path, () => now)
+    expect(alerts.active("a")).toHaveLength(days === 29 ? 1 : 0)
+    alerts.observeRate("a", 7, now.toISOString())
+    expect(alerts.events("a").map((event) => event.value)).toEqual([days === 29 ? 6 : 7])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("upgrading never attributes an older rate alert to a newly saved limit", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-change-"))
   const path = join(dir, "history.sqlite")
@@ -872,6 +896,29 @@ test("new accounts enable authorization alerts and disable rate and failure aler
     })
   } finally {
     alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("reaching the threshold hides the panel warning without rearming delivery", async () => {
+  const { desktop, state, messages, dir } = deliveryFixture()
+  try {
+    desktop.resume()
+    await desktop.setAlertRules(state.id, {
+      thresholds: [{ value: 5, enabled: true }],
+      zeroEnabled: true,
+    })
+    const counts = []
+    for (const balance of [6, 4, 5, 4, 6, 4]) {
+      state.balance = balance
+      const snapshot = (await desktop.refresh()).balance
+      counts.push("alerts" in snapshot ? snapshot.alerts?.length : undefined)
+    }
+    expect(counts).toEqual([0, 1, 0, 1, 0, 1])
+    expect(messages).toHaveLength(2)
+    expect((await desktop.alertEvents()).events).toHaveLength(2)
+  } finally {
+    desktop.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

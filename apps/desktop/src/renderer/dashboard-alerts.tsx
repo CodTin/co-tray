@@ -17,6 +17,15 @@ type RPC = {
   >
 }
 
+function AlertSkeleton({ label }: { label: string }) {
+  return (
+    <output
+      aria-label={label}
+      className="mt-2 block h-16 rounded-lg bg-[#282b4010] motion-safe:animate-pulse dark:bg-[#ffffff12]"
+    />
+  )
+}
+
 export function AlertsPage({
   rpc,
   zh,
@@ -104,12 +113,14 @@ export function AlertsPage({
     }
   }
   useEffect(() => {
+    if (settings) return
     let active = true
     void rpc.request
       .alertRules()
       .then((result) => {
         if (!active) return
         if (result.rules) {
+          setError(undefined)
           setSettings(result)
           setRateLimit(result.rules.rateLimit == null ? "" : String(result.rules.rateLimit))
         } else setError(result.errorCode)
@@ -120,7 +131,7 @@ export function AlertsPage({
     return () => {
       active = false
     }
-  }, [rpc])
+  }, [rpc, refreshKey, settings])
   async function save(next: AlertRules) {
     if (!settings) return
     const accountId = settings.accountId
@@ -148,7 +159,7 @@ export function AlertsPage({
       <h2>{zh ? "规则" : "Rules"}</h2>
       {error && <p role="alert">{errorText(error, zh)}</p>}
       {!rules ? (
-        <p>{zh ? "加载中…" : "Loading…"}</p>
+        !error && <AlertSkeleton label={zh ? "正在加载提醒规则" : "Loading alert rules"} />
       ) : (
         <fieldset
           disabled={pending}
@@ -304,7 +315,7 @@ export function AlertsPage({
       </div>
       {historyError && <p role="alert">{errorText(historyError, zh)}</p>}
       {!events ? (
-        <p>{zh ? "加载中…" : "Loading…"}</p>
+        !historyError && <AlertSkeleton label={zh ? "正在加载提醒历史" : "Loading alert history"} />
       ) : events.length === 0 ? (
         <p>{zh ? "暂无提醒。" : "No alerts yet."}</p>
       ) : (

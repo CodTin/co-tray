@@ -22,6 +22,35 @@ function alertsRpc(overrides: Partial<Requests>): RPC {
 
 afterEach(cleanup)
 
+test("a refresh after a cancelled account switch restores both sections without losing edits", async () => {
+  let switching = true
+  const rpc = alertsRpc({
+    alertRules: async () =>
+      switching
+        ? { errorCode: "alertsFailed" }
+        : {
+            accountId: "a",
+            rules: { thresholds: [], zeroEnabled: true, rateLimit: 7 },
+          },
+    alertEvents: async () =>
+      switching ? { errorCode: "alertsFailed" } : { accountId: "a", events: [] },
+  })
+  const view = render(<AlertsPage rpc={rpc} zh={false} />)
+  expect(screen.getByLabelText("Loading alert rules")).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2))
+  expect(screen.queryByLabelText("Loading alert rules")).toBeNull()
+  expect(screen.queryByLabelText("Loading alert history")).toBeNull()
+  switching = false
+  view.rerender(<AlertsPage rpc={rpc} zh={false} refreshKey={1} />)
+  await screen.findByText("No alerts yet.")
+  const limit = await screen.findByDisplayValue("7")
+  expect(screen.queryByRole("alert")).toBeNull()
+  fireEvent.change(limit, { target: { value: "11" } })
+  view.rerender(<AlertsPage rpc={rpc} zh={false} refreshKey={2} />)
+  await screen.findByText("No alerts yet.")
+  expect(screen.getByDisplayValue("11")).toBeTruthy()
+})
+
 test("rules can add a threshold and independently disable exhaustion", async () => {
   const initial = {
     thresholds: [

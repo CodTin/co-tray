@@ -498,6 +498,7 @@ export function Dashboard({
         if (!active || current !== generation.current) return
         setSignedIn(signed)
         if (!signed) return
+        const completions = refreshCompletions.current
         const result = await rpc.request.refreshPanel({ manual: false })
         if (refreshCancelled(result)) return
         if (
@@ -509,6 +510,7 @@ export function Dashboard({
           else {
             setBalance((previous) => preserveCached(previous, result.balance))
             applySessions(result.sessions)
+            if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
           }
         }
       })
@@ -1603,15 +1605,22 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
-                ) : item === "Alerts" && signedIn ? (
-                  page === "Alerts" ? (
+                ) : item === "Alerts" ? (
+                  page !== "Alerts" ? null : signedIn === false ? (
+                    <p>{t("signInToViewAlerts")}</p>
+                  ) : signedIn === null ? (
+                    <output
+                      aria-label={t("loadingDashboard")}
+                      className="block h-24 rounded-lg bg-[#282b4010] motion-safe:animate-pulse dark:bg-[#ffffff12]"
+                    />
+                  ) : (
                     <AlertsPage
                       rpc={rpc}
                       zh={zh}
                       refreshKey={historyRetry + alertRefresh}
                       clearHistory={clearHistory}
                     />
-                  ) : null
+                  )
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))

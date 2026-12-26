@@ -1,4 +1,4 @@
-import type { DeviceSettings, DeviceSettingsPatch } from "./device-settings"
+import type { DeviceSettings, DeviceSettingsPatch, HistoryRetentionDays } from "./device-settings"
 import type { ErrorCode } from "./errors"
 import type { RefreshInterval } from "./refresh-interval"
 import type { HardwareEndpoint } from "./session-hardware"
@@ -83,6 +83,10 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_PRO_PLUS"
 
 export type BalanceStatus = {
+  alerts?: {
+    type: "lowBalance" | "zeroBalance" | "highRate" | "authorizationInvalid" | "collectionFailure"
+    threshold: number
+  }[]
   errorCode?: ErrorCode
   balanceErrorCode?: ErrorCode
   rateErrorCode?: ErrorCode
@@ -99,6 +103,23 @@ export type BalanceStatus = {
   assignmentsCount?: number
   assignmentsUpdatedAt?: string
   assignmentsError?: string
+}
+
+export type AlertRules = {
+  thresholds: { value: number; enabled: boolean }[]
+  zeroEnabled: boolean
+  authEnabled?: boolean
+  rateEnabled?: boolean
+  rateLimit?: number | null
+  failureEnabled?: boolean
+}
+export type AlertEvent = {
+  id: number
+  type: string
+  value: number | null
+  threshold: number | null
+  occurredAt: string
+  read: boolean
 }
 
 export type SessionResult =
@@ -131,6 +152,16 @@ export type HistoryResponse = {
   errorCode?: ErrorCode
 }
 
+export type HistoryCleanupScope = "balanceRate" | "sessions" | "alerts" | "all"
+
+export type HistoryUsageResponse = { bytes: number } | { errorCode: ErrorCode }
+
+export type HistoryRetentionResponse = { days: HistoryRetentionDays } | { errorCode: ErrorCode }
+
+export type HistoryCleanupResponse =
+  | { ok: true; removed: number }
+  | { ok: false; errorCode: ErrorCode }
+
 export function normalizeSessions(value: unknown): Session[] | null {
   if (Array.isArray(value)) return value as Session[]
   if (value !== null && typeof value === "object" && Object.keys(value).length === 0) return []
@@ -148,7 +179,32 @@ export type DesktopRPC = {
         params: { start?: string; end?: string } | undefined
         response: HistoryResponse
       }
+      historyUsage: { params: undefined; response: HistoryUsageResponse }
+      historyRetention: { params: { accountId: string }; response: HistoryRetentionResponse }
+      setHistoryRetention: {
+        params: { accountId: string; days: HistoryRetentionDays }
+        response: HistoryRetentionResponse
+      }
+      clearHistory: {
+        params: { accountId: string; scope: HistoryCleanupScope }
+        response: HistoryCleanupResponse
+      }
       runtimeSpecs: { params: undefined; response: RuntimeSpecsResult }
+      alertEvents: {
+        params: undefined
+        response:
+          | { accountId: string; events: AlertEvent[] }
+          | { errorCode: ErrorCode; events?: never }
+      }
+      markAlertHistoryRead: { params: { accountId: string }; response: { errorCode?: ErrorCode } }
+      alertRules: {
+        params: undefined
+        response: { accountId: string; rules: AlertRules } | { errorCode: ErrorCode; rules?: never }
+      }
+      setAlertRules: {
+        params: { accountId: string; rules: AlertRules }
+        response: { rules: AlertRules } | { errorCode: ErrorCode; rules?: never }
+      }
       oauthSignedIn: { params: undefined; response: boolean }
       signIn: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
       switchAccount: { params: undefined; response: { error?: string; errorCode?: ErrorCode } }
@@ -181,7 +237,10 @@ export type DesktopRPC = {
         response: RefreshInterval
       }
       deviceSettings: { params: undefined; response: DeviceSettings }
-      setDeviceSettings: { params: DeviceSettingsPatch; response: DeviceSettings }
+      setDeviceSettings: {
+        params: DeviceSettingsPatch
+        response: DeviceSettings | { errorCode: "settingsSaveFailed" }
+      }
     }
     messages: { ready: string }
   }

@@ -13,43 +13,99 @@ import { afterEach, expect, test, vi } from "vite-plus/test"
 import { DEFAULT_DEVICE_SETTINGS, type DeviceSettings } from "../../../src/device-settings"
 import { Dashboard } from "../../../src/renderer/dashboard"
 import { usePanelState } from "../../../src/renderer/panel-state"
-import type { DesktopRPC } from "../../../src/rpc"
+import type {
+  AlertEvent,
+  DesktopRPC,
+  HistoryCleanupResponse,
+  HistoryRetentionResponse,
+  RuntimeSpecsResult,
+  SubscriptionTier,
+} from "../../../src/rpc"
 
 afterEach(cleanup)
 
 type DashboardRPC = Parameters<typeof Dashboard>[0]["rpc"]
+type Requests = DashboardRPC["request"]
+type RefreshResponse = DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]
+type SwitchResponse = DesktopRPC["bun"]["requests"]["switchAccount"]["response"]
 
-function dashboardRpc(overrides: Record<string, unknown> = {}) {
-  return {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      deviceSettings: async () => DEFAULT_DEVICE_SETTINGS,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      ...overrides,
-    },
-  } as unknown as DashboardRPC
+function openPage(name: string) {
+  const sidebar = within(screen.getByRole("complementary"))
+  fireEvent.click(sidebar.getByRole("button", { name }))
 }
 
+function dashboardRpc(overrides: Partial<Requests> = {}) {
+  const request: Partial<Requests> = {
+    sidebarCollapsed: async () => false,
+    setSidebarCollapsed: async () => {},
+    deviceSettings: async () => DEFAULT_DEVICE_SETTINGS,
+    oauthSignedIn: async () => true,
+    refreshPanel: async () => ({
+      balance: { balance: 1 },
+      sessions: { complete: true, sessions: [] },
+    }),
+    ...overrides,
+  }
+  return { request } as DashboardRPC
+}
+
+test("automatic refresh reloads the visible overview history once", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({ history })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1))
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+})
+
+test.each(["Usage", "Sessions"])("automatic refresh reloads %s history once", async (page) => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({ history })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByRole("button", { name: page }))
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await waitFor(() => expect(history).toHaveBeenCalledTimes(3))
+})
+
 test("dashboard shows account avatar, email, and subscription in sidebar and overview", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      oauthIdentity: vi.fn().mockResolvedValue({
-        id: "user",
-        email: "user@example.com",
-        picture: "https://example.com/avatar.png",
-      }),
-      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_PRO_PLUS"),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: { balance: 1 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({
+      id: "user",
+      email: "user@example.com",
+      picture: "https://example.com/avatar.png",
+    }),
+    oauthSubscription: async () => "SUBSCRIPTION_TIER_PRO_PLUS",
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
   expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
@@ -58,14 +114,14 @@ test("dashboard shows account avatar, email, and subscription in sidebar and ove
 })
 
 test("Account settings shows subscription failure without blocking sign out", async () => {
-  const signOut = vi.fn().mockResolvedValue(undefined)
+  const signOut = vi.fn<Requests["signOut"]>().mockResolvedValue(undefined)
   const rpc = dashboardRpc({
-    oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
-    oauthSubscription: vi.fn().mockRejectedValue(new Error("offline")),
+    oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+    oauthSubscription: () => Promise.reject(new Error("offline")),
     signOut,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("user@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("user@example.com")).toBeTruthy()
@@ -75,22 +131,255 @@ test("Account settings shows subscription failure without blocking sign out", as
   expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
 })
 
-test("cancelling account switch keeps the original dashboard identity", async () => {
-  let finishSwitch!: (value: object) => void
-  const cancelSignIn = vi.fn().mockResolvedValue(undefined)
+test("Data settings confirms shortening retention and keeps the choice when cancelled", async () => {
+  const setHistoryRetention = vi
+    .fn<Requests["setHistoryRetention"]>()
+    .mockResolvedValue({ days: 30 })
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
   const rpc = dashboardRpc({
-    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
-    oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_FREE"),
-    switchAccount: vi.fn(
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async ({ accountId }) => ({
+      days: accountId === "a" ? 180 : 0,
+    }),
+    setHistoryRetention,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  const retention = within(data).getByRole("combobox", { name: "History retention" })
+  await waitFor(() => expect((retention as HTMLSelectElement).value).toBe("180"))
+
+  fireEvent.change(retention, { target: { value: "30" } })
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("a@example.com"))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("30 days"))
+  expect(setHistoryRetention).not.toHaveBeenCalled()
+  expect((retention as HTMLSelectElement).value).toBe("180")
+
+  confirm.mockReturnValue(true)
+  fireEvent.change(retention, { target: { value: "30" } })
+  await waitFor(() => expect((retention as HTMLSelectElement).value).toBe("30"))
+  expect(setHistoryRetention).toHaveBeenCalledWith({ accountId: "a", days: 30 })
+  confirm.mockRestore()
+})
+
+test("failed retention change keeps the previous value and shows a localized error", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async () => ({ days: 180 }),
+    setHistoryRetention: async () => ({ errorCode: "settingsSaveFailed" }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  const retention = within(data).getByRole("combobox", {
+    name: "History retention",
+  }) as HTMLSelectElement
+  await waitFor(() => expect(retention.value).toBe("180"))
+  fireEvent.change(retention, { target: { value: "30" } })
+  expect((await within(data).findByRole("alert")).textContent).toContain("Unable to save settings")
+  expect(retention.value).toBe("180")
+  confirm.mockRestore()
+})
+
+test("a pending retention change cannot overwrite the next account’s selection", async () => {
+  let saved!: (result: HistoryRetentionResponse) => void
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+  const rpc = dashboardRpc({
+    oauthIdentity: vi
+      .fn<Requests["oauthIdentity"]>()
+      .mockResolvedValueOnce({ id: "a", email: "a@example.com" })
+      .mockResolvedValue({ id: "b", email: "b@example.com" }),
+    historyRetention: async ({ accountId }) => ({
+      days: accountId === "a" ? 30 : 0,
+    }),
+    setHistoryRetention: () =>
+      new Promise<HistoryRetentionResponse>((resolve) => {
+        saved = resolve
+      }),
+    switchAccount: async () => ({}),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const first = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(first.value).toBe("30"))
+  fireEvent.change(first, { target: { value: "90" } })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(first.disabled).toBe(true)
+  fireEvent.click(screen.getByRole("button", { name: "Switch account" }))
+  await screen.findAllByText("b@example.com")
+  const second = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(second.value).toBe("0"))
+  await act(async () => saved({ days: 90 }))
+  expect(second.value).toBe("0")
+  expect(second.disabled).toBe(false)
+  confirm.mockRestore()
+})
+
+test("reopening Settings retries a failed retention read before enabling changes", async () => {
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: vi
+      .fn<Requests["historyRetention"]>()
+      .mockResolvedValueOnce({ errorCode: "historyFailed" })
+      .mockResolvedValue({ days: 90 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = screen.getByRole("region", { name: "Data" })
+  const control = within(data).getByRole("combobox", {
+    name: "History retention",
+  }) as HTMLSelectElement
+  expect((await within(data).findByRole("alert")).textContent).toContain("Unable to load history")
+  expect(control.disabled).toBe(true)
+  openPage("Overview")
+  openPage("Settings")
+  await waitFor(() => expect(control.value).toBe("90"))
+  expect(control.disabled).toBe(false)
+  expect(within(data).queryByRole("alert")).toBeNull()
+})
+
+test("shorter retention hides expired sessions while history reloads", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    historyRetention: async () => ({ days: 0 }),
+    setHistoryRetention: async () => ({ days: 30 }),
+    history: vi
+      .fn<Requests["history"]>()
+      .mockResolvedValueOnce({
+        balances: [],
+        samples: [],
+        sessions: [
+          {
+            endpoint: "runtime-old",
+            name: "old",
+            hardware: "CPU",
+            created_at: null,
+            created_at_source: null,
+            first_observed_at: "2020-01-01T00:00:00.000Z",
+            last_observed_at: "2020-01-01T01:00:00.000Z",
+            active: 0,
+            ended_at: "2020-01-01T01:00:00.000Z",
+            status: "Ended",
+          },
+        ],
+      })
+      .mockImplementation(() => new Promise(() => {})),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Sessions")
+  fireEvent.click(await screen.findByRole("tab", { name: "History" }))
+  await screen.findByText("old")
+  openPage("Settings")
+  const retention = screen.getByRole("combobox", { name: "History retention" }) as HTMLSelectElement
+  await waitFor(() => expect(retention.value).toBe("0"))
+  fireEvent.change(retention, { target: { value: "30" } })
+  await waitFor(() => expect(retention.value).toBe("30"))
+  openPage("Sessions")
+  expect(screen.queryByText("old")).toBeNull()
+  expect(screen.getByText("Loading session history…")).toBeTruthy()
+  confirm.mockRestore()
+})
+
+test("clearing session history removes observation times from active rows", async () => {
+  const observed = "2020-01-01T00:00:00.000Z"
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    refreshPanel: async () => ({
+      balance: { balance: 1 },
+      sessions: {
+        complete: true,
+        sessions: [
+          {
+            endpoint: "one",
+            name: "one",
+            hardware: "CPU",
+            firstObservedAt: observed,
+            lastObservedAt: observed,
+          },
+        ],
+      },
+    }),
+    clearHistory: async () => ({ ok: true, removed: 1 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Sessions")
+  expect(await screen.findAllByText(new Date(observed).toLocaleString())).toHaveLength(2)
+  openPage("Settings")
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
+      name: "Clear session history",
+    }),
+  )
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Confirm clear history" })).getByRole("button", {
+      name: "Confirm",
+    }),
+  )
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  openPage("Sessions")
+  expect(screen.queryByText(new Date(observed).toLocaleString())).toBeNull()
+  expect(screen.getAllByText("one")).toHaveLength(2)
+})
+
+test("cleanup ignores an older refresh response without signing out", async () => {
+  let finish!: (value: RefreshResponse) => void
+  const refreshPanel = vi
+    .fn<Requests["refreshPanel"]>()
+    .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { complete: true, sessions: [] } })
+    .mockImplementationOnce(
       () =>
-        new Promise<object>((resolve) => {
-          finishSwitch = resolve
+        new Promise((resolve) => {
+          finish = resolve
         }),
-    ),
+    )
+  const rpc = dashboardRpc({
+    refreshPanel,
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    clearHistory: async () => ({ ok: true, removed: 1 }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  openPage("Settings")
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Data" })).getByRole("button", {
+      name: "Clear session history",
+    }),
+  )
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Confirm clear history" })).getByRole("button", {
+      name: "Confirm",
+    }),
+  )
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  await act(async () =>
+    finish({
+      balance: { errorCode: "signedOut", authState: "signedOut" },
+      sessions: { error: "Signed out." },
+    }),
+  )
+  expect(screen.getAllByText("a@example.com").length).toBeGreaterThan(0)
+})
+
+test("cancelling account switch keeps the original dashboard identity", async () => {
+  let finishSwitch!: (value: SwitchResponse) => void
+  const cancelSignIn = vi.fn<Requests["cancelSignIn"]>().mockResolvedValue(undefined)
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    oauthSubscription: async () => "SUBSCRIPTION_TIER_FREE",
+    switchAccount: () =>
+      new Promise((resolve) => {
+        finishSwitch = resolve
+      }),
     cancelSignIn,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("a@example.com")).toBeTruthy()
@@ -106,15 +395,17 @@ test("cancelling account switch keeps the original dashboard identity", async ()
 })
 
 test("cancel failure clears switching controls and preserves the original account", async () => {
-  const cancelSignIn = vi.fn().mockRejectedValue(new Error("cancel failed"))
+  const cancelSignIn = vi
+    .fn<Requests["cancelSignIn"]>()
+    .mockRejectedValue(new Error("cancel failed"))
   const rpc = dashboardRpc({
-    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
-    oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_FREE"),
-    switchAccount: vi.fn(() => new Promise<object>(() => {})),
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    oauthSubscription: async () => "SUBSCRIPTION_TIER_FREE",
+    switchAccount: () => new Promise(() => {}),
     cancelSignIn,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const account = await screen.findByRole("region", { name: "Account" })
   fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
   expect(await within(account).findByText(/Switching account/)).toBeTruthy()
@@ -127,32 +418,239 @@ test("cancel failure clears switching controls and preserves the original accoun
 
 test("sign-out failure uses the localized stable error code", async () => {
   const rpc = dashboardRpc({
-    oauthIdentity: vi.fn().mockResolvedValue({ id: "a", email: "a@example.com" }),
-    signOut: vi.fn().mockRejectedValue(new Error("changed wording")),
+    oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+    signOut: () => Promise.reject(new Error("changed wording")),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const account = await screen.findByRole("region", { name: "Account" })
   fireEvent.click(within(account).getByRole("button", { name: "Sign out" }))
   expect((await screen.findAllByText("Unable to sign out. Try again.")).length).toBeGreaterThan(0)
 })
 
+test("Data settings confirms account and scope before clearing history", async () => {
+  const clearHistory = vi.fn<Requests["clearHistory"]>().mockResolvedValue({ ok: true, removed: 2 })
+  const historyUsage = vi
+    .fn<Requests["historyUsage"]>()
+    .mockResolvedValueOnce({ bytes: 2048 })
+    .mockResolvedValue({ bytes: 3072 })
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "account-a", email: "a@example.com" }),
+    historyUsage,
+    clearHistory,
+    history,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  expect(await within(data).findByText("2 KB")).toBeTruthy()
+  expect(within(data).getByText("Database size (all accounts)")).toBeTruthy()
+  expect(within(data).getByText(/Clearing history only affects the current account/)).toBeTruthy()
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear balance and CU rate history" }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  expect(within(dialog).getByText("a@example.com")).toBeTruthy()
+  expect(within(dialog).getByText("Balance and CU rate history")).toBeTruthy()
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }))
+  await waitFor(() =>
+    expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope: "balanceRate" }),
+  )
+  expect(await within(data).findByText("3 KB")).toBeTruthy()
+  expect(history).not.toHaveBeenCalled()
+})
+
+test.each([
+  ["Clear alert history", "Alert history", "alerts"],
+  ["Clear all history", "All history", "all"],
+])("Data confirms %s for the current account", async (button, scopeLabel, scope) => {
+  const clearHistory = vi.fn<Requests["clearHistory"]>().mockResolvedValue({ ok: true, removed: 1 })
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "account-a", email: "a@example.com" }),
+    historyUsage: async () => ({ bytes: 1024 }),
+    clearHistory,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: button }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  expect(within(dialog).getByText("a@example.com")).toBeTruthy()
+  expect(within(dialog).getByText(scopeLabel)).toBeTruthy()
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(data).getByRole("button", { name: button }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "Confirm clear history" })).getByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  await waitFor(() => expect(clearHistory).toHaveBeenCalledWith({ accountId: "account-a", scope }))
+})
+
+test.each(["Clear alert history", "Clear all history"])(
+  "%s refreshes Alerts and ignores a late database size from before cleanup",
+  async (button) => {
+    let resolveSize!: (result: { bytes: number }) => void
+    const oldSize = new Promise<{ bytes: number }>((resolve) => {
+      resolveSize = resolve
+    })
+    let cleared = false
+    const rpc = dashboardRpc({
+      oauthIdentity: async () => ({ id: "a", email: "a@example.com" }),
+      historyUsage: async () => (cleared ? { bytes: 2048 } : oldSize),
+      alertRules: async () => ({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+      alertEvents: async () => ({
+        accountId: "a",
+        events: cleared
+          ? []
+          : [
+              {
+                id: 1,
+                type: "lowBalance",
+                value: 4,
+                threshold: 5,
+                occurredAt: "2026-01-01T00:00:00.000Z",
+                read: false,
+              },
+            ],
+      }),
+      clearHistory: async () => {
+        cleared = true
+        return { ok: true, removed: 1 }
+      },
+    })
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    openPage("Alerts")
+    await screen.findByText("4 CU")
+    openPage("Settings")
+    const data = screen.getByRole("region", { name: "Data" })
+    fireEvent.click(within(data).getByRole("button", { name: button }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }))
+    await within(data).findByText("2 KB")
+    await act(async () => resolveSize({ bytes: 1024 }))
+    expect(within(data).getByText("2 KB")).toBeTruthy()
+    openPage("Alerts")
+    expect(await screen.findByText("No alerts yet.")).toBeTruthy()
+  },
+)
+
+test("Data settings cancel does not clear and cleanup failure stays visible", async () => {
+  const clearHistory = vi
+    .fn<Requests["clearHistory"]>()
+    .mockResolvedValue({ ok: false, errorCode: "historyCleanupFailed" })
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "account-a", email: "a@example.com" }),
+    historyUsage: async () => ({ bytes: 1024 }),
+    clearHistory,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  const dialog = await screen.findByRole("dialog", { name: "Confirm clear history" })
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+  expect(clearHistory).not.toHaveBeenCalled()
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  fireEvent.click(
+    await within(await screen.findByRole("dialog", { name: "Confirm clear history" })).findByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  expect(
+    await within(screen.getByRole("dialog")).findByText("Unable to clear history."),
+  ).toBeTruthy()
+})
+
+test("account switch closes an open cleanup confirmation", async () => {
+  let finishSwitch!: (value: SwitchResponse) => void
+  const clearHistory = vi.fn<Requests["clearHistory"]>().mockResolvedValue({ ok: true, removed: 1 })
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "account-a", email: "a@example.com" }),
+    historyUsage: async () => ({ bytes: 1024 }),
+    clearHistory,
+    switchAccount: () =>
+      new Promise((resolve) => {
+        finishSwitch = resolve
+      }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear session history" }))
+  expect(await screen.findByRole("dialog", { name: "Confirm clear history" })).toBeTruthy()
+  const account = await screen.findByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  expect(screen.queryByRole("dialog", { name: "Confirm clear history" })).toBeNull()
+  expect(clearHistory).not.toHaveBeenCalled()
+  finishSwitch({ error: "Sign in cancelled.", errorCode: "signInCancelled" })
+  await waitFor(() =>
+    expect(within(account).getByRole("button", { name: "Switch account" })).toBeTruthy(),
+  )
+})
+
+test("a stale cleanup result cannot close a new confirmation after a cancelled switch", async () => {
+  let finishCleanup!: (value: HistoryCleanupResponse) => void
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "account-a", email: "a@example.com" }),
+    historyUsage: async () => ({ bytes: 1024 }),
+    clearHistory: () =>
+      new Promise((resolve) => {
+        finishCleanup = resolve
+      }),
+    switchAccount: async () => ({ errorCode: "signInCancelled" }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  openPage("Settings")
+  const data = await screen.findByRole("region", { name: "Data" })
+  await screen.findAllByText("a@example.com")
+  fireEvent.click(within(data).getByRole("button", { name: "Clear all history" }))
+  fireEvent.click(
+    within(await screen.findByRole("dialog", { name: "Confirm clear history" })).getByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  )
+  const account = screen.getByRole("region", { name: "Account" })
+  fireEvent.click(within(account).getByRole("button", { name: "Switch account" }))
+  await waitFor(() =>
+    expect(
+      (within(account).getByRole("button", { name: "Switch account" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  )
+  fireEvent.click(within(data).getByRole("button", { name: "Clear alert history" }))
+  expect(await screen.findByText("Alert history")).toBeTruthy()
+  finishCleanup({ ok: true, removed: 1 })
+  await waitFor(() =>
+    expect(screen.getByRole("dialog", { name: "Confirm clear history" })).toBeTruthy(),
+  )
+})
+
 test("successful account switch refreshes identity and subscription", async () => {
   const identity = vi
-    .fn()
+    .fn<Requests["oauthIdentity"]>()
     .mockResolvedValueOnce({ id: "a", email: "a@example.com" })
     .mockResolvedValue({ id: "b", email: "b@example.com" })
   const subscription = vi
-    .fn()
+    .fn<Requests["oauthSubscription"]>()
     .mockResolvedValueOnce("SUBSCRIPTION_TIER_FREE")
     .mockResolvedValue("SUBSCRIPTION_TIER_PRO_PLUS")
   const rpc = dashboardRpc({
     oauthIdentity: identity,
     oauthSubscription: subscription,
-    switchAccount: vi.fn().mockResolvedValue({}),
+    switchAccount: async () => ({}),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   await screen.findAllByText("a@example.com")
   const account = await screen.findByRole("region", { name: "Account" })
   expect(within(account).getByText("a@example.com")).toBeTruthy()
@@ -163,19 +661,21 @@ test("successful account switch refreshes identity and subscription", async () =
 })
 
 test("Resources renders every returned spec by category, shape, and eligibility", async () => {
-  const specs = [
-    ["VARIANT_CPU", "NONE", "SHAPE_STANDARD", true],
-    ["VARIANT_CPU", "NONE", "SHAPE_HIGHMEM", true],
-    ["VARIANT_GPU", "T4", "SHAPE_STANDARD", true],
-    ["VARIANT_GPU", "T4", "SHAPE_HIGHMEM", false],
-    ["VARIANT_GPU", "L4", "SHAPE_STANDARD", undefined],
-    ["VARIANT_GPU", "A100", "SHAPE_STANDARD", true],
-    ["VARIANT_GPU", "A100", "SHAPE_HIGHMEM", true],
-    ["VARIANT_GPU", "H100", "SHAPE_STANDARD", false],
-    ["VARIANT_TPU", "V5E", "SHAPE_STANDARD", true],
-    ["VARIANT_TPU", "V5E", "SHAPE_HIGHMEM", true],
-    ["VARIANT_TPU", "V6E", "SHAPE_STANDARD", undefined],
-  ].map(([variant, accelerator, shape, eligible]) => ({
+  const specs = (
+    [
+      ["VARIANT_CPU", "NONE", "SHAPE_STANDARD", true],
+      ["VARIANT_CPU", "NONE", "SHAPE_HIGHMEM", true],
+      ["VARIANT_GPU", "T4", "SHAPE_STANDARD", true],
+      ["VARIANT_GPU", "T4", "SHAPE_HIGHMEM", false],
+      ["VARIANT_GPU", "L4", "SHAPE_STANDARD", undefined],
+      ["VARIANT_GPU", "A100", "SHAPE_STANDARD", true],
+      ["VARIANT_GPU", "A100", "SHAPE_HIGHMEM", true],
+      ["VARIANT_GPU", "H100", "SHAPE_STANDARD", false],
+      ["VARIANT_TPU", "V5E", "SHAPE_STANDARD", true],
+      ["VARIANT_TPU", "V5E", "SHAPE_HIGHMEM", true],
+      ["VARIANT_TPU", "V6E", "SHAPE_STANDARD", undefined],
+    ] as const
+  ).map(([variant, accelerator, shape, eligible]) => ({
     variant,
     accelerator,
     shape,
@@ -186,7 +686,7 @@ test("Resources renders every returned spec by category, shape, and eligibility"
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
 
   expect(await screen.findByRole("region", { name: "CPU resources" })).toBeTruthy()
   expect(screen.getByRole("region", { name: "GPU resources" })).toBeTruthy()
@@ -221,7 +721,7 @@ test("Resources localizes category labels in Chinese", async () => {
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "资源" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "资源" }))
+  openPage("资源")
 
   expect(await screen.findByRole("region", { name: "CPU 资源" })).toBeTruthy()
   expect(screen.getByRole("region", { name: "GPU 资源" })).toBeTruthy()
@@ -244,7 +744,7 @@ test("Resources marks source conflicts as unknown with an explanation", async ()
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
 
   const row = await screen.findByRole("row", { name: /T4/ })
   expect(row.getAttribute("data-eligibility")).toBe("unknown")
@@ -261,7 +761,7 @@ test.each([1, 3, 7])("Resources adapts to %s returned specs", async (count) => {
   const rpc = dashboardRpc({ runtimeSpecs: async () => ({ listed: true, specs }) })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
   await screen.findByRole("region", { name: "GPU resources" })
   expect(document.querySelectorAll("[data-resource-row]")).toHaveLength(count)
 })
@@ -274,23 +774,26 @@ test.each([
     { listed: false, specs: [], errorCode: "runtimeSpecsFailed" },
     "Unable to load runtime specs.",
   ],
-] as const)("Resources distinguishes %s runtime spec state", async (_name, result, message) => {
-  const rpc = dashboardRpc({ runtimeSpecs: async () => result })
-  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
-  expect(await screen.findByText(message)).toBeTruthy()
-  expect(document.querySelector("[data-resource-inventory-note]")?.textContent).toContain(
-    "Qualification does not guarantee real-time inventory.",
-  )
-})
+] satisfies [string, RuntimeSpecsResult, string][])(
+  "Resources distinguishes %s runtime spec state",
+  async (_name, result, message) => {
+    const rpc = dashboardRpc({ runtimeSpecs: async () => result })
+    render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+    await screen.findByText("1.00 CU")
+    openPage("Resources")
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(document.querySelector("[data-resource-inventory-note]")?.textContent).toContain(
+      "Qualification does not guarantee real-time inventory.",
+    )
+  },
+)
 
 test("Resources ignores a late response after account switching", async () => {
   let reset: (() => void) | undefined
-  let release!: (value: { listed: boolean; specs: unknown[] }) => void
+  let release!: (value: RuntimeSpecsResult) => void
   const rpc = dashboardRpc({
     runtimeSpecs: () =>
-      new Promise<{ listed: boolean; specs: unknown[] }>((resolve) => {
+      new Promise<RuntimeSpecsResult>((resolve) => {
         release = resolve
       }),
   })
@@ -304,7 +807,7 @@ test("Resources ignores a late response after account switching", async () => {
     />,
   )
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Resources" }))
+  openPage("Resources")
   expect(await screen.findByText("Loading runtime specs…")).toBeTruthy()
   act(() => reset?.())
   await act(async () => {
@@ -317,19 +820,10 @@ test("Resources ignores a late response after account switching", async () => {
 })
 
 test("dashboard keeps legacy subscription aliases compatible at the display boundary", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
-      oauthSubscription: vi.fn().mockResolvedValue("PRO_PLUS"),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: { balance: 1 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+    oauthSubscription: async () => "PRO_PLUS" as SubscriptionTier,
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
   expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
@@ -337,19 +831,10 @@ test("dashboard keeps legacy subscription aliases compatible at the display boun
 })
 
 test("dashboard leaves an unknown subscription tier unresolved", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
-      oauthSubscription: vi.fn().mockResolvedValue("SUBSCRIPTION_TIER_ENTERPRISE"),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: { balance: 1 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+    oauthSubscription: async () => "SUBSCRIPTION_TIER_ENTERPRISE" as SubscriptionTier,
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
   expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
@@ -360,19 +845,10 @@ test("dashboard leaves an unknown subscription tier unresolved", async () => {
 })
 
 test("subscription failure keeps account identity and does not default the tier", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      oauthIdentity: vi.fn().mockResolvedValue({ id: "user", email: "user@example.com" }),
-      oauthSubscription: vi.fn().mockRejectedValue(new Error("offline")),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: { balance: 1 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+    oauthSubscription: () => Promise.reject(new Error("offline")),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
   expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
@@ -384,29 +860,16 @@ test("account reset clears account profile and ignores late profile responses", 
   let reset: (() => void) | undefined
   let finishIdentity!: (value: { id: string; email: string }) => void
   let finishSubscription!: (value: "SUBSCRIPTION_TIER_FREE") => void
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      oauthIdentity: vi.fn().mockImplementation(
-        () =>
-          new Promise<{ id: string; email: string }>((resolve) => {
-            finishIdentity = resolve
-          }),
-      ),
-      oauthSubscription: vi.fn().mockImplementation(
-        () =>
-          new Promise<"SUBSCRIPTION_TIER_FREE">((resolve) => {
-            finishSubscription = resolve
-          }),
-      ),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: { balance: 1 },
-        sessions: { sessions: [] },
+  const rpc = dashboardRpc({
+    oauthIdentity: () =>
+      new Promise((resolve) => {
+        finishIdentity = resolve
       }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+    oauthSubscription: () =>
+      new Promise((resolve) => {
+        finishSubscription = resolve
+      }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -431,24 +894,19 @@ test("dashboard shows shared metrics and clears the previous account on switch a
   type Update = DesktopRPC["webview"]["messages"]["refreshed"]
   let push: ((value: Update) => void) | undefined
   let reset: (() => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-      oauthSignedIn: vi.fn().mockResolvedValue(true),
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: {
-          balance: 0,
-          rate: 1.5,
-          assignmentsCount: 2,
-          updatedAt: "2026-01-01T12:00:00Z",
-          rateUpdatedAt: "2026-01-01T12:01:00Z",
-          assignmentsUpdatedAt: "2026-01-01T12:02:00Z",
-        },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: {
+        balance: 0,
+        rate: 1.5,
+        assignmentsCount: 2,
+        updatedAt: "2026-01-01T12:00:00Z",
+        rateUpdatedAt: "2026-01-01T12:01:00Z",
+        assignmentsUpdatedAt: "2026-01-01T12:02:00Z",
+      },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -472,25 +930,22 @@ test("dashboard shows shared metrics and clears the previous account on switch a
 })
 
 test("Overview shows active session summaries with independent allocation count", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { assignmentsCount: 4, updatedAt: "2026-01-01T12:00:00Z" },
-        sessions: {
-          sessions: [
-            {
-              name: "Notebook",
-              endpoint: "session-one",
-              hardware: "NVIDIA A100-SXM4-80GB",
-            },
-          ],
-          updatedAt: Date.parse("2026-01-01T12:01:00Z"),
-        },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { assignmentsCount: 4, updatedAt: "2026-01-01T12:00:00Z" },
+      sessions: {
+        complete: true,
+        sessions: [
+          {
+            name: "Notebook",
+            endpoint: "session-one",
+            hardware: "NVIDIA A100-SXM4-80GB",
+          },
+        ],
+        updatedAt: Date.parse("2026-01-01T12:01:00Z"),
+      },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("Notebook")).toBeTruthy()
   expect(screen.getByText("A100 80GB")).toBeTruthy()
@@ -500,41 +955,34 @@ test("Overview shows active session summaries with independent allocation count"
 })
 
 test("Overview shows an empty state when there are no active sessions", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { assignmentsCount: 0 },
-        sessions: { sessions: [], updatedAt: Date.parse("2026-01-01T12:00:00Z") },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { assignmentsCount: 0 },
+      sessions: { complete: true, sessions: [], updatedAt: Date.parse("2026-01-01T12:00:00Z") },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("No active sessions")).toBeTruthy()
 })
 
 test("Overview retains sessions and their cached time after validation fails", async () => {
   const cachedAt = Date.parse("2026-01-01T12:00:00Z")
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi
-        .fn()
-        .mockResolvedValueOnce({
-          balance: { assignmentsCount: 1 },
-          sessions: {
-            sessions: [{ name: "Cached", endpoint: "session-one", hardware: "GPU" }],
-            updatedAt: cachedAt,
-          },
-        })
-        .mockResolvedValueOnce({
-          balance: { assignmentsCount: 1 },
-          sessions: { error: "Unable to verify Google identity." },
-        }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: vi
+      .fn<Requests["refreshPanel"]>()
+      .mockResolvedValueOnce({
+        balance: { assignmentsCount: 1 },
+        sessions: {
+          complete: true,
+          sessions: [{ name: "Cached", endpoint: "session-one", hardware: "GPU" }],
+          updatedAt: cachedAt,
+        },
+      })
+      .mockResolvedValueOnce({
+        balance: { assignmentsCount: 1 },
+        sessions: { error: "Unable to verify Google identity." },
+      }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("Cached")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -546,19 +994,16 @@ test("Overview retains sessions and their cached time after validation fails", a
 
 test("Overview clears active sessions on account reset", async () => {
   let reset: (() => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { assignmentsCount: 1 },
-        sessions: {
-          sessions: [{ name: "Old account", endpoint: "session-one", hardware: "GPU" }],
-          updatedAt: Date.parse("2026-01-01T12:00:00Z"),
-        },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { assignmentsCount: 1 },
+      sessions: {
+        complete: true,
+        sessions: [{ name: "Old account", endpoint: "session-one", hardware: "GPU" }],
+        updatedAt: Date.parse("2026-01-01T12:00:00Z"),
+      },
+    }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -576,15 +1021,13 @@ test("Overview clears active sessions on account reset", async () => {
 
 test("dashboard offers ordered navigation and remembers the sidebar size on reopening", async () => {
   let saved = false
-  const rpc = {
-    request: {
-      oauthSignedIn: () => Promise.resolve(false),
-      sidebarCollapsed: async () => saved,
-      setSidebarCollapsed: async ({ collapsed }: { collapsed: boolean }) => {
-        saved = collapsed
-      },
+  const rpc = dashboardRpc({
+    oauthSignedIn: () => Promise.resolve(false),
+    sidebarCollapsed: async () => saved,
+    setSidebarCollapsed: async ({ collapsed }) => {
+      saved = collapsed
     },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  })
   const subscribe = () => () => {}
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
   const nav = screen.getByRole("navigation", { name: "Dashboard" })
@@ -602,13 +1045,9 @@ test("dashboard offers ordered navigation and remembers the sidebar size on reop
 
 test("switching pages preserves each page state until an account reset, while a new window opens Overview", () => {
   let reset: (() => void) | undefined
-  const rpc = {
-    request: {
-      oauthSignedIn: () => Promise.resolve(false),
-      sidebarCollapsed: async () => false,
-      setSidebarCollapsed: async () => {},
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthSignedIn: () => Promise.resolve(false),
+  })
   const subscribe: Parameters<typeof Dashboard>[0]["subscribe"] = (_update, clear) => {
     reset = clear
     return () => {}
@@ -630,19 +1069,19 @@ test("switching pages preserves each page state until an account reset, while a 
     ),
   }
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} pageContent={content} />)
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   fireEvent.change(screen.getByLabelText("Filter"), { target: { value: "GPU" } })
   fireEvent.change(screen.getByLabelText("Selection"), { target: { value: "second" } })
   const sessions = screen.getByRole("region", { name: "Sessions page" })
   sessions.scrollTop = 120
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Usage")
+  openPage("Sessions")
   expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("GPU")
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("second")
   expect(sessions.scrollTop).toBe(120)
   act(() => reset?.())
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect((screen.getByLabelText("Filter") as HTMLInputElement).value).toBe("")
   expect((screen.getByLabelText("Selection") as HTMLSelectElement).value).toBe("first")
   expect(screen.getByRole("region", { name: "Sessions page" }).scrollTop).toBe(0)
@@ -653,16 +1092,12 @@ test("switching pages preserves each page state until an account reset, while a 
 
 test("Overview entries expose stable navigation intents and reach provided destinations", async () => {
   let reset: (() => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   const content: Parameters<typeof Dashboard>[0]["pageContent"] = {
     Usage: (intent) => <output data-testid="usage-intent">{intent?.intent ?? "none"}</output>,
     Sessions: (intent) => <output data-testid="sessions-intent">{intent?.intent ?? "none"}</output>,
@@ -712,16 +1147,12 @@ test("Overview entries expose stable navigation intents and reach provided desti
 })
 
 test("Overview navigation remains safe when target page content is unavailable", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 10, rate: 2.5, assignmentsCount: 3 },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("10.00 CU")
   fireEvent.click(document.querySelector('[data-dashboard-navigation="usage:rate"]')!)
@@ -734,7 +1165,10 @@ test("Sessions page defaults to Active and switches to persisted History", async
   const rpc = dashboardRpc({
     refreshPanel: async () => ({
       balance: { balance: 1 },
-      sessions: { sessions: [{ name: "live", endpoint: "runtime-live", hardware: "T4" }] },
+      sessions: {
+        complete: true,
+        sessions: [{ name: "live", endpoint: "runtime-live", hardware: "T4" }],
+      },
     }),
     history: async () => ({
       balances: [],
@@ -757,7 +1191,7 @@ test("Sessions page defaults to Active and switches to persisted History", async
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Sessions" }))
+  openPage("Sessions")
   expect(screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected")).toBe("true")
   expect(screen.getByText("live")).toBeTruthy()
   fireEvent.click(screen.getByRole("tab", { name: "History" }))
@@ -774,37 +1208,28 @@ test("session history failure uses the stable translated error boundary", async 
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "会话" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "会话" }))
+  openPage("会话")
   fireEvent.click(screen.getByRole("tab", { name: "历史" }))
   expect(await screen.findByText("无法加载历史记录。"))
   expect(screen.queryByText("Unable to load session history.")).toBeNull()
 })
 
 test("toolbar refresh keeps existing content visible while requesting a manual refresh", async () => {
-  let finish:
-    | ((value: {
-        balance: { balance: number; updatedAt: string }
-        sessions: { sessions: [] }
-      }) => void)
-    | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi
-        .fn()
-        .mockResolvedValueOnce({
-          balance: { balance: 5, updatedAt: "2026-01-01T12:00:00Z" },
-          sessions: { sessions: [] },
-        })
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              finish = resolve
-            }),
-        ),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  let finish: ((value: RefreshResponse) => void) | undefined
+  const rpc = dashboardRpc({
+    refreshPanel: vi
+      .fn<Requests["refreshPanel"]>()
+      .mockResolvedValueOnce({
+        balance: { balance: 5, updatedAt: "2026-01-01T12:00:00Z" },
+        sessions: { complete: true, sessions: [] },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      ),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("5.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -814,51 +1239,43 @@ test("toolbar refresh keeps existing content visible while requesting a manual r
   await act(async () =>
     finish?.({
       balance: { balance: 7, updatedAt: "2026-01-01T12:01:00Z" },
-      sessions: { sessions: [] },
+      sessions: { complete: true, sessions: [] },
     }),
   )
   expect(screen.getByText("7.00 CU")).toBeTruthy()
 })
 
 test("first load shows a skeleton until the first response", async () => {
-  let finish:
-    | ((value: { balance: { balance: number }; sessions: { sessions: [] } }) => void)
-    | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: () =>
-        new Promise((resolve) => {
-          finish = resolve
-        }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  let finish: ((value: RefreshResponse) => void) | undefined
+  const rpc = dashboardRpc({
+    refreshPanel: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(screen.getByRole("status", { name: "Loading dashboard" })).toBeTruthy()
   await waitFor(() => expect(finish).toBeDefined())
-  await act(async () => finish?.({ balance: { balance: 4 }, sessions: { sessions: [] } }))
+  await act(async () =>
+    finish?.({ balance: { balance: 4 }, sessions: { complete: true, sessions: [] } }),
+  )
   expect(screen.queryByRole("status", { name: "Loading dashboard" })).toBeNull()
   expect(screen.getByText("4.00 CU")).toBeTruthy()
 })
 
 test("expired authorization offers sign in and recovers after login", async () => {
   const refreshPanel = vi
-    .fn()
+    .fn<Requests["refreshPanel"]>()
     .mockResolvedValueOnce({
       balance: { error: "Sign in required. Please sign in again." },
       sessions: { error: "Sign in required. Please sign in again." },
     })
-    .mockResolvedValueOnce({ balance: { balance: 8 }, sessions: { sessions: [] } })
-  const signIn = vi.fn().mockResolvedValue({})
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel,
-      signIn,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+    .mockResolvedValueOnce({ balance: { balance: 8 }, sessions: { complete: true, sessions: [] } })
+  const signIn = vi.fn<Requests["signIn"]>().mockResolvedValue({})
+  const rpc = dashboardRpc({
+    refreshPanel,
+    signIn,
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
   expect(await screen.findByText("8.00 CU")).toBeTruthy()
@@ -866,20 +1283,22 @@ test("expired authorization offers sign in and recovers after login", async () =
 })
 
 test("history pages offer a date filter and explain when history is empty", async () => {
-  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(screen.getByLabelText("Date range")).toBeTruthy()
   expect(await screen.findByText("No history for this date range yet.")).toBeTruthy()
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "all" } })
   await waitFor(() => expect(history).toHaveBeenLastCalledWith(undefined))
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(screen.queryByRole("combobox", { name: "Date range" })).toBeNull()
 })
 
 test("Usage shows daily, weekly, and monthly balance net changes from actual first and last samples", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -951,7 +1370,7 @@ test("Usage shows daily, weekly, and monthly balance net changes from actual fir
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByText("Balance net change")).toBeTruthy()
   expect(screen.getByRole("heading", { name: "Daily" })).toBeTruthy()
   expect(screen.getByRole("heading", { name: "Weekly" })).toBeTruthy()
@@ -971,7 +1390,7 @@ test("Usage shows daily, weekly, and monthly balance net changes from actual fir
 })
 
 test("Usage does not calculate a change from one sample time or repeated sample times", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -998,7 +1417,7 @@ test("Usage does not calculate a change from one sample time or repeated sample 
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByText("Balance net change")).toBeTruthy()
   expect(screen.getAllByText("Not calculated: fewer than two distinct sample times.")).toHaveLength(
     3,
@@ -1007,7 +1426,7 @@ test("Usage does not calculate a change from one sample time or repeated sample 
 })
 
 test("Usage renders independent balance and rate charts with zero values and disconnected gaps", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -1041,11 +1460,14 @@ test("Usage renders independent balance and rate charts with zero values and dis
     sessions: [],
   })
   const rpc = dashboardRpc({
-    refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+    refreshPanel: async () => ({
+      balance: { balance: 0 },
+      sessions: { complete: true, sessions: [] },
+    }),
     history,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
 
   const balanceChart = await screen.findByRole("img", { name: "Balance history" })
   const rateChart = screen.getByRole("img", { name: "CU rate history" })
@@ -1066,7 +1488,7 @@ test("Usage renders independent balance and rate charts with zero values and dis
 })
 
 test("Usage distinguishes missing rate from balance history and query failure", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -1082,25 +1504,28 @@ test("Usage distinguishes missing rate from balance history and query failure", 
     sessions: [],
   })
   const rpc = dashboardRpc({
-    refreshPanel: async () => ({ balance: { balance: 0 }, sessions: { sessions: [] } }),
+    refreshPanel: async () => ({
+      balance: { balance: 0 },
+      sessions: { complete: true, sessions: [] },
+    }),
     history,
   })
   const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect(await screen.findByRole("img", { name: "Balance history" })).toBeTruthy()
   expect(screen.getByText("No CU rate was recorded in this range.")).toBeTruthy()
   expect(screen.queryByText("No CU rate history yet.")).toBeNull()
 
   history.mockRejectedValueOnce(new Error("offline"))
-  fireEvent.click(screen.getByRole("button", { name: "Overview" }))
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Overview")
+  openPage("Usage")
   expect(await screen.findByText("Unable to load history.")).toBeTruthy()
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
   view.unmount()
 })
 
 test("Overview metric navigation lands on its matching Usage chart", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -1116,7 +1541,10 @@ test("Overview metric navigation lands on its matching Usage chart", async () =>
     sessions: [],
   })
   const rpc = dashboardRpc({
-    refreshPanel: async () => ({ balance: { balance: 1, rate: 2 }, sessions: { sessions: [] } }),
+    refreshPanel: async () => ({
+      balance: { balance: 1, rate: 2 },
+      sessions: { complete: true, sessions: [] },
+    }),
     history,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
@@ -1127,7 +1555,7 @@ test("Overview metric navigation lands on its matching Usage chart", async () =>
 })
 
 test("Overview shows a seven-day balance trend with zero values and disconnected collection gaps", async () => {
-  const history = vi.fn().mockResolvedValue({
+  const history = vi.fn<Requests["history"]>().mockResolvedValue({
     balances: [],
     samples: [
       {
@@ -1170,7 +1598,7 @@ test("Overview shows a seven-day balance trend with zero values and disconnected
         rateUpdatedAt: "2026-01-01T00:02:00.000Z",
         assignmentsUpdatedAt: "2026-01-01T00:02:00.000Z",
       },
-      sessions: { sessions: [] },
+      sessions: { complete: true, sessions: [] },
     }),
     history,
   })
@@ -1190,26 +1618,21 @@ test("Overview shows a seven-day balance trend with zero values and disconnected
 })
 
 test("Overview distinguishes zero values from missing source metrics and keeps each update time", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: {
-          balance: 0,
-          assignmentsCount: 0,
-          updatedAt: "2026-01-01T12:00:00Z",
-          rateError: "Rate source offline",
-          assignmentsError: "Assignment source offline",
-          rateErrorCode: "rateUnavailable" as const,
-          assignmentsErrorCode: "assignmentsUnavailable" as const,
-          rateUpdatedAt: undefined,
-          assignmentsUpdatedAt: "2026-01-01T12:00:02Z",
-        },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: {
+        balance: 0,
+        assignmentsCount: 0,
+        updatedAt: "2026-01-01T12:00:00Z",
+        rateError: "Rate source offline",
+        assignmentsError: "Assignment source offline",
+        rateErrorCode: "rateUnavailable" as const,
+        assignmentsErrorCode: "assignmentsUnavailable" as const,
+        assignmentsUpdatedAt: "2026-01-01T12:00:02Z",
+      },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByText("0.00 CU")).toBeTruthy()
   expect(screen.getByText("0")).toBeTruthy()
@@ -1230,17 +1653,13 @@ test("menu bar and Overview consume the same RPC snapshot", async () => {
       rateUpdatedAt: "2026-01-01T12:00:00Z",
       assignmentsUpdatedAt: "2026-01-01T12:00:00Z",
     },
-    sessions: { sessions: [] },
+    sessions: { complete: true, sessions: [] },
   }
-  const refreshPanel = vi.fn().mockResolvedValue(snapshot)
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
-      refreshPanel,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const refreshPanel = vi.fn<Requests["refreshPanel"]>().mockResolvedValue(snapshot)
+  const rpc = dashboardRpc({
+    oauthIdentity: async () => ({ id: "user", email: "user@example.com" }),
+    refreshPanel,
+  })
   const panel = renderHook(() => usePanelState(rpc, () => {}))
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("0.00 CU")
@@ -1252,7 +1671,7 @@ test("menu bar and Overview consume the same RPC snapshot", async () => {
 
 test("Overview explains when no balance history exists and when every sample is missing", async () => {
   const history = vi
-    .fn()
+    .fn<Requests["history"]>()
     .mockResolvedValueOnce({ balances: [], samples: [], sessions: [] })
     .mockResolvedValueOnce({
       balances: [],
@@ -1279,21 +1698,17 @@ test("Overview explains when no balance history exists and when every sample is 
 
 test("partial failures retain cached values and offer retry in the affected metric", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi.fn().mockResolvedValue({
-        balance: {
-          balance: 6,
-          rate: 2,
-          updatedAt: "2026-01-01T12:00:00Z",
-          rateUpdatedAt: "2026-01-01T12:00:00Z",
-        },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: {
+        balance: 6,
+        rate: 2,
+        updatedAt: "2026-01-01T12:00:00Z",
+        rateUpdatedAt: "2026-01-01T12:00:00Z",
+      },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1322,22 +1737,18 @@ test("partial failures retain cached values and offer retry in the affected metr
 })
 
 test("offline refresh preserves the last successful values and their time", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi
-        .fn()
-        .mockResolvedValueOnce({
-          balance: { balance: 6, updatedAt: "2026-01-01T12:00:00Z" },
-          sessions: { sessions: [] },
-        })
-        .mockResolvedValueOnce({
-          balance: { error: "Unable to verify Google identity." },
-          sessions: { error: "Unable to verify Google identity." },
-        }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: vi
+      .fn<Requests["refreshPanel"]>()
+      .mockResolvedValueOnce({
+        balance: { balance: 6, updatedAt: "2026-01-01T12:00:00Z" },
+        sessions: { complete: true, sessions: [] },
+      })
+      .mockResolvedValueOnce({
+        balance: { error: "Unable to verify Google identity." },
+        sessions: { error: "Unable to verify Google identity." },
+      }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("6.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -1348,10 +1759,12 @@ test("offline refresh preserves the last successful values and their time", asyn
 })
 
 test("custom history range sends the selected dates to history RPC", async () => {
-  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({ history })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
   fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
   fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
@@ -1365,13 +1778,14 @@ test("custom history range sends the selected dates to history RPC", async () =>
 
 test("account reset discards a pending manual refresh", async () => {
   let reset: (() => void) | undefined
-  let finish:
-    | ((value: { balance: { balance: number }; sessions: { sessions: [] } }) => void)
-    | undefined
+  let finish: ((value: RefreshResponse) => void) | undefined
   const rpc = dashboardRpc({
     refreshPanel: vi
-      .fn()
-      .mockResolvedValueOnce({ balance: { balance: 1 }, sessions: { sessions: [] } })
+      .fn<Requests["refreshPanel"]>()
+      .mockResolvedValueOnce({
+        balance: { balance: 1 },
+        sessions: { complete: true, sessions: [] },
+      })
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -1391,42 +1805,39 @@ test("account reset discards a pending manual refresh", async () => {
   await screen.findByText("1.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
   act(() => reset?.())
-  await act(async () => finish?.({ balance: { balance: 9 }, sessions: { sessions: [] } }))
+  await act(async () =>
+    finish?.({ balance: { balance: 9 }, sessions: { complete: true, sessions: [] } }),
+  )
   expect(screen.queryByText("9.00 CU")).toBeNull()
   expect(screen.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(false)
 })
 
 test("authorization recovery remains available on other pages", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { error: "Sign in required. Please sign in again." },
-        sessions: { error: "Sign in required. Please sign in again." },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { error: "Sign in required. Please sign in again." },
+      sessions: { error: "Sign in required. Please sign in again." },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "Sign in again" })
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy()
 })
 
 test("a signed-out refresh clears cached account data", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: vi
-        .fn()
-        .mockResolvedValueOnce({ balance: { balance: 6 }, sessions: { sessions: [] } })
-        .mockResolvedValueOnce({
-          balance: { error: "Signed out." },
-          sessions: { error: "Signed out." },
-        }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: vi
+      .fn<Requests["refreshPanel"]>()
+      .mockResolvedValueOnce({
+        balance: { balance: 6 },
+        sessions: { complete: true, sessions: [] },
+      })
+      .mockResolvedValueOnce({
+        balance: { error: "Signed out." },
+        sessions: { error: "Signed out." },
+      }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByText("6.00 CU")
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
@@ -1436,13 +1847,12 @@ test("a signed-out refresh clears cached account data", async () => {
 
 test("background refresh shows progress while preserving content until completion", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 6 }, sessions: { sessions: [] } }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 6 },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1462,11 +1872,9 @@ test("background refresh shows progress while preserving content until completio
 })
 
 test("language preference switches navigation and status between Chinese, English, and system", async () => {
-  const rpc = {
-    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ oauthSignedIn: async () => false })
   const view = render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
   expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
   expect(screen.getAllByText("尚未更新")[0]).toBeTruthy()
@@ -1477,8 +1885,8 @@ test("language preference switches navigation and status between Chinese, Englis
 })
 
 test("Settings exposes device sections, updates refresh interval, and shows About metadata", async () => {
-  const refreshInterval = vi.fn().mockResolvedValue(60_000)
-  const setRefreshInterval = vi.fn().mockResolvedValue(300_000)
+  const refreshInterval = vi.fn<Requests["refreshInterval"]>().mockResolvedValue(60_000)
+  const setRefreshInterval = vi.fn<Requests["setRefreshInterval"]>().mockResolvedValue(300_000)
   const rpc = dashboardRpc({
     refreshInterval,
     setRefreshInterval,
@@ -1489,7 +1897,7 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   expect(
     Array.from(document.querySelectorAll("[data-dashboard-settings-section]")).map((section) =>
       section.getAttribute("data-dashboard-settings-section"),
@@ -1515,7 +1923,7 @@ test("device settings render and synchronize language and theme immediately", as
     theme: "dark",
     trayDisplayMode: "icon+rate",
   }
-  const setDeviceSettings = vi.fn().mockResolvedValue(settings)
+  const setDeviceSettings = vi.fn<Requests["setDeviceSettings"]>().mockResolvedValue(settings)
   let pushSettings: ((value: typeof settings) => void) | undefined
   const rpc = dashboardRpc({
     deviceSettings: async () => settings,
@@ -1532,7 +1940,7 @@ test("device settings render and synchronize language and theme immediately", as
   )
   await screen.findByText("1.00 CU")
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"))
-  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  openPage("设置")
   expect((screen.getByRole("combobox", { name: "主题" }) as HTMLSelectElement).value).toBe("dark")
   expect((screen.getByRole("combobox", { name: "菜单栏显示" }) as HTMLSelectElement).value).toBe(
     "icon+rate",
@@ -1557,12 +1965,16 @@ test("device settings render and synchronize language and theme immediately", as
 })
 
 test("Settings reflects and changes the actual launch-at-login state", async () => {
-  const launchAtLogin = vi.fn().mockResolvedValue({ enabled: false, supported: true })
-  const setLaunchAtLogin = vi.fn().mockResolvedValue({ enabled: true, supported: true })
+  const launchAtLogin = vi
+    .fn<Requests["launchAtLogin"]>()
+    .mockResolvedValue({ enabled: false, supported: true })
+  const setLaunchAtLogin = vi
+    .fn<Requests["setLaunchAtLogin"]>()
+    .mockResolvedValue({ enabled: true, supported: true })
   const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const control = await screen.findByRole("checkbox", { name: "Launch at login" })
   expect((control as HTMLInputElement).checked).toBe(false)
   expect(launchAtLogin).toHaveBeenCalledOnce()
@@ -1573,14 +1985,16 @@ test("Settings reflects and changes the actual launch-at-login state", async () 
 
 test("Settings rolls back launch-at-login control when macOS refuses the change", async () => {
   const launchAtLogin = vi
-    .fn()
+    .fn<Requests["launchAtLogin"]>()
     .mockResolvedValueOnce({ enabled: true, supported: true })
     .mockResolvedValueOnce({ enabled: true, supported: true })
-  const setLaunchAtLogin = vi.fn().mockRejectedValue(new Error("Operation not permitted"))
+  const setLaunchAtLogin = vi
+    .fn<Requests["setLaunchAtLogin"]>()
+    .mockRejectedValue(new Error("Operation not permitted"))
   const rpc = dashboardRpc({ launchAtLogin, setLaunchAtLogin })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   const control = await screen.findByRole("checkbox", { name: "Launch at login" })
   expect((control as HTMLInputElement).checked).toBe(true)
   fireEvent.click(control)
@@ -1591,18 +2005,17 @@ test("Settings rolls back launch-at-login control when macOS refuses the change"
 
 test("keyboard shortcuts work only in the focused dashboard", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
-  const refreshPanel = vi.fn().mockResolvedValue({ balance: {}, sessions: { sessions: [] } })
-  const closeDashboard = vi.fn().mockResolvedValue(undefined)
-  const quitApp = vi.fn().mockResolvedValue(undefined)
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => false,
-      refreshPanel,
-      closeDashboard,
-      quitApp,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const refreshPanel = vi
+    .fn<Requests["refreshPanel"]>()
+    .mockResolvedValue({ balance: {}, sessions: { complete: true, sessions: [] } })
+  const closeDashboard = vi.fn<Requests["closeDashboard"]>().mockResolvedValue(undefined)
+  const quitApp = vi.fn<Requests["quitApp"]>().mockResolvedValue(undefined)
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => false,
+    refreshPanel,
+    closeDashboard,
+    quitApp,
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1631,21 +2044,18 @@ test("keyboard shortcuts work only in the focused dashboard", async () => {
 test("system language and saved preference survive reopening", async () => {
   const language = vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN")
   let settings: DeviceSettings = { ...DEFAULT_DEVICE_SETTINGS }
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => false,
-      deviceSettings: async () => settings,
-      setDeviceSettings: async (patch: Partial<DeviceSettings>) => {
-        settings = { ...settings, ...patch }
-        return settings
-      },
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => false,
+    deviceSettings: async () => settings,
+    setDeviceSettings: async (patch) => {
+      settings = { ...settings, ...patch }
+      return settings
     },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  })
   const subscribe = () => () => {}
   const view = render(<Dashboard rpc={rpc} subscribe={subscribe} />)
   expect(screen.getByRole("button", { name: "总览" })).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "设置" }))
+  openPage("设置")
   fireEvent.change(screen.getByLabelText("语言"), { target: { value: "en" } })
   view.unmount()
   render(<Dashboard rpc={rpc} subscribe={subscribe} />)
@@ -1655,9 +2065,7 @@ test("system language and saved preference survive reopening", async () => {
 
 test("search shortcut is not consumed when the current page has no registered search", () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
-  const rpc = {
-    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ oauthSignedIn: async () => false })
   render(
     <Dashboard
       rpc={rpc}
@@ -1673,9 +2081,7 @@ test("search shortcut is not consumed when the current page has no registered se
 
 test("Escape closes only the topmost open dashboard dialog", () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
-  const rpc = {
-    request: { sidebarCollapsed: async () => false, oauthSignedIn: async () => false },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({ oauthSignedIn: async () => false })
   render(
     <Dashboard
       rpc={rpc}
@@ -1701,15 +2107,12 @@ test("Escape closes only the topmost open dashboard dialog", () => {
 
 test("account reset restores usage date controls and page scroll", async () => {
   let reset: (() => void) | undefined
-  const history = vi.fn().mockResolvedValue({ balances: [], samples: [], sessions: [] })
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-      history,
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const history = vi
+    .fn<Requests["history"]>()
+    .mockResolvedValue({ balances: [], samples: [], sessions: [] })
+  const rpc = dashboardRpc({
+    history,
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1720,14 +2123,14 @@ test("account reset restores usage date controls and page scroll", async () => {
     />,
   )
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
   fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } })
   fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-01-03" } })
   screen.getByRole("region", { name: "Usage page" }).scrollTop = 120
   act(() => reset?.())
   expect(screen.getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("page")
-  fireEvent.click(screen.getByRole("button", { name: "Usage" }))
+  openPage("Usage")
   expect((screen.getByLabelText("Date range") as HTMLSelectElement).value).toBe("7")
   expect(screen.getByRole("region", { name: "Usage page" }).scrollTop).toBe(0)
   fireEvent.change(screen.getByLabelText("Date range"), { target: { value: "custom" } })
@@ -1737,46 +2140,36 @@ test("account reset restores usage date controls and page scroll", async () => {
 
 test("history load failure is translated in Chinese", async () => {
   const history = vi
-    .fn()
+    .fn<Requests["history"]>()
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValue({ balances: [], samples: [], sessions: [] })
   const rpc = dashboardRpc({
     deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
-    refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
     history,
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "用量" })
   await screen.findByText("1.00 CU")
-  fireEvent.click(screen.getByRole("button", { name: "用量" }))
+  openPage("用量")
   expect(await screen.findByText(/无法加载历史记录。/)).toBeTruthy()
 })
 
 test("authentication status from RPC controls recovery independent of error wording", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({
-        balance: { error: "Authorization expired.", authState: "required" },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { error: "Authorization expired.", authState: "required" },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   expect(await screen.findByRole("button", { name: "Sign in again" })).toBeTruthy()
 })
 
 test("error codes select localized messages even when RPC wording changes", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1806,35 +2199,28 @@ test("error codes select localized messages even when RPC wording changes", asyn
 })
 
 test("sign-in failure uses semantic code in both languages", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => false,
-      signIn: async () => ({ error: "changed wording", errorCode: "browserTimeout" }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => false,
+    signIn: async () => ({ error: "changed wording", errorCode: "browserTimeout" }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Browser authorization timed out. Sign in and complete it again.",
   )
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+  openPage("Settings")
   fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
   expect(screen.getByRole("alert").textContent).toBe("浏览器授权超时，请重新登录并完成授权。")
 })
 
 test("legacy RPC errors still localize and prompt for authorization", async () => {
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
-      refreshPanel: async () => ({
-        balance: { error: "Sign in required. Please sign in again." },
-        sessions: { sessions: [] },
-      }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+    refreshPanel: async () => ({
+      balance: { error: "Sign in required. Please sign in again." },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
   await screen.findByRole("button", { name: "总览" })
   expect(await screen.findByRole("button", { name: "重新登录" })).toBeTruthy()
@@ -1843,14 +2229,9 @@ test("legacy RPC errors still localize and prompt for authorization", async () =
 
 test("coded HTTP failures and legacy unknown errors keep useful messages", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
-      refreshPanel: async () => ({ balance: { balance: 1 }, sessions: { sessions: [] } }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1870,13 +2251,12 @@ test("coded HTTP failures and legacy unknown errors keep useful messages", async
 
 test("signed-out code clears cached account even if message changes", async () => {
   let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
-  const rpc = {
-    request: {
-      sidebarCollapsed: async () => false,
-      oauthSignedIn: async () => true,
-      refreshPanel: async () => ({ balance: { balance: 9 }, sessions: { sessions: [] } }),
-    },
-  } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 9 },
+      sessions: { complete: true, sessions: [] },
+    }),
+  })
   render(
     <Dashboard
       rpc={rpc}
@@ -1924,16 +2304,12 @@ test.each([
   async (errorCode, english, chinese) => {
     let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
     const updatedAt = "2026-01-01T12:00:00Z"
-    const rpc = {
-      request: {
-        sidebarCollapsed: async () => false,
-        oauthSignedIn: async () => true,
-        refreshPanel: async () => ({
-          balance: { balance: 7, updatedAt },
-          sessions: { sessions: [] },
-        }),
-      },
-    } as unknown as Parameters<typeof Dashboard>[0]["rpc"]
+    const rpc = dashboardRpc({
+      refreshPanel: async () => ({
+        balance: { balance: 7, updatedAt },
+        sessions: { complete: true, sessions: [] },
+      }),
+    })
     render(
       <Dashboard
         rpc={rpc}
@@ -1960,12 +2336,49 @@ test.each([
     expect(screen.getByText("7.00 CU")).toBeTruthy()
     expect(screen.getByTitle(new Date(updatedAt).toLocaleString())).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }))
+    openPage("Settings")
     fireEvent.change(screen.getByLabelText("Language"), { target: { value: "zh-CN" } })
-    fireEvent.click(screen.getByRole("button", { name: "总览" }))
+    openPage("总览")
     expect(screen.getByText(chinese)).toBeTruthy()
     act(() => push?.({ balance: { balance: 8, updatedAt } }))
     expect(screen.getByText("8.00 CU")).toBeTruthy()
     expect(screen.queryByText(chinese)).toBeNull()
   },
 )
+
+test("scheduled refresh updates the visible alert history", async () => {
+  let push: ((value: DesktopRPC["webview"]["messages"]["refreshed"]) => void) | undefined
+  let events: AlertEvent[] = []
+  const rpc = dashboardRpc({
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "en" }),
+    alertRules: async () => ({ accountId: "a", rules: { thresholds: [], zeroEnabled: true } }),
+    alertEvents: async () => ({ accountId: "a", events }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("1.00 CU")
+  openPage("Alerts")
+  await screen.findByText("No alerts yet.")
+  events = [
+    {
+      id: 1,
+      type: "lowBalance",
+      value: 4,
+      threshold: 5,
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      read: false,
+    },
+  ]
+  act(() => {
+    push?.({ refreshing: true })
+    push?.({ refreshing: false })
+  })
+  await screen.findByText("4 CU")
+})

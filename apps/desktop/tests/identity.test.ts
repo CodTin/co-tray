@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import { mkdtempSync, rmSync } from "node:fs"
 import { get } from "node:http"
 import { tmpdir } from "node:os"
@@ -12,6 +13,37 @@ import {
 } from "../src/bun/desktop-auth"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
 import { createOAuthService } from "../src/bun/oauth-service"
+import type { BalanceStatus } from "../src/rpc"
+
+const idleRefresh = {
+  invalidate: () => {},
+  refresh: async () => ({ balance: {}, sessions: { sessions: [], updatedAt: 0 } }),
+  pause: () => {},
+  resume: () => {},
+}
+
+async function completeAuthorization(url: string) {
+  const { searchParams } = new URL(url)
+  const redirect = searchParams.get("redirect_uri")
+  const state = searchParams.get("state")
+  if (!redirect || !state) throw new Error("Missing OAuth redirect or state")
+  const callback = new URL(redirect)
+  callback.searchParams.set("state", state)
+  callback.searchParams.set("code", "code")
+  await new Promise<void>((resolve, reject) =>
+    get(callback, (response) => {
+      response.resume()
+      response.on("end", resolve)
+    }).on("error", reject),
+  )
+}
+
+function clientSecret(init?: RequestInit) {
+  const body = init?.body
+  if (typeof body !== "string" && !(body instanceof URLSearchParams))
+    throw new Error("Expected an OAuth token form")
+  return new URLSearchParams(body).get("client_secret")
+}
 
 test("a failed identity migration keeps the old credential and offline history accessible", async () => {
   let token = "old-token"
@@ -51,7 +83,7 @@ test("a failed identity migration keeps the old credential and offline history a
     service.stop()
     rotate = true
     service = createOAuthService("client", store, async () => {})
-    await expect(service.identity()).rejects.toThrow()
+    await rejects(service.identity())
     expect(token).toBe("old-token")
     service.stop()
     service = createOAuthService("client", store, async () => {})
@@ -287,36 +319,33 @@ test.each([
       },
     }
     const oauth = createOAuthService("old.apps.googleusercontent.com", store, async () => {})
-    const refresh = {
-      invalidate: () => {},
-      refresh: async () => ({ balance: {}, sessions: {} }),
-      pause: () => {},
-      resume: () => {},
-    }
     const auth = createDesktopAuth({
       clientId: "old.apps.googleusercontent.com",
       hasClientSecret: true,
       configDir: dir,
       configFile,
       oauth,
-      refresh,
+      refresh: idleRefresh,
       loadRefreshToken: async () => token,
       saveClientSecret: async () => {},
       deleteClientSecret: async () => {},
       onSignedOut: () => {},
     })
     try {
-      if (action === "sign out") await expect(auth.signOut()).rejects.toThrow()
+      if (action === "sign out") await rejects(auth.signOut())
       else
-        expect(
-          (await auth.signIn({ clientId: "new.apps.googleusercontent.com" })).error,
-        ).toBeTruthy()
+        expect(await auth.signIn({ clientId: "new.apps.googleusercontent.com" })).toMatchObject({
+          error: expect.stringMatching(/.+/),
+          errorCode: "credentialsUpdate",
+        })
       expect(deleteTokenCalls).toBe(1)
       expect(deleteIdentityCalls).toBe(1)
       expect(await auth.oauthSignedIn()).toBe(false)
       expect(await initialRefreshPaused(stableLoad)).toBe(true)
       const restarted = createOAuthService("old.apps.googleusercontent.com", store, async () => {})
-      expect((await restarted.balance()).error).toContain("Sign in required")
+      expect(await restarted.balance()).toMatchObject({
+        error: expect.stringContaining("Sign in required"),
+      })
       restarted.stop()
       failToken = false
       failIdentity = false
@@ -524,18 +553,7 @@ test("successful sign-in makes the verified account available after an immediate
     },
     { preconnect: original.preconnect },
   )
-  let service = createOAuthService("client", store, async (url) => {
-    const auth = new URL(url)
-    const callback = new URL(auth.searchParams.get("redirect_uri")!)
-    callback.searchParams.set("state", auth.searchParams.get("state")!)
-    callback.searchParams.set("code", "code")
-    await new Promise<void>((resolve, reject) =>
-      get(callback, (response) => {
-        response.resume()
-        response.on("end", resolve)
-      }).on("error", reject),
-    )
-  })
+  let service = createOAuthService("client", store, completeAuthorization)
   try {
     await service.signIn()
     service.stop()
@@ -607,7 +625,7 @@ test("offline history stays bound to the verified credential across restart, swi
     expect((await desktop.queryHistory()).samples).toHaveLength(2)
     token = "token-b"
     desktop.invalidate()
-    await expect(desktop.queryHistory()).rejects.toThrow()
+    await rejects(desktop.queryHistory())
     desktop.close()
     oauth.stop()
     online = true
@@ -622,11 +640,11 @@ test("offline history stays bound to the verified credential across restart, swi
     expect((await desktop.queryHistory()).balances.map(({ balance }) => balance)).toEqual([42])
     desktop.pause()
     await oauth.signOut()
-    await expect(desktop.queryHistory()).rejects.toThrow()
+    await rejects(desktop.queryHistory())
     desktop.resume()
-    await expect(desktop.queryHistory()).rejects.toThrow()
+    await rejects(desktop.queryHistory())
     token = "token-b"
-    await expect(desktop.queryHistory()).rejects.toThrow()
+    await rejects(desktop.queryHistory())
   } finally {
     desktop.close()
     oauth.stop()
@@ -643,14 +661,14 @@ test("cancel sign-in during a Keychain read returns promptly and ignores the lat
   })
   let reads = 0
   let opened = false
-  let sentSecret: string | null = null
+  let sentSecret: string | null | undefined
   const original = globalThis.fetch
   globalThis.fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       if (
         (input instanceof Request ? input.url : input.toString()).includes("oauth2.googleapis.com")
       ) {
-        sentSecret = new URLSearchParams(init?.body as string).get("client_secret")
+        sentSecret = clientSecret(init)
         return Response.json({
           access_token: "access",
           expires_in: 3600,
@@ -673,19 +691,13 @@ test("cancel sign-in during a Keychain read returns promptly and ignores the lat
       opened = true
     },
   )
-  const refresh = {
-    invalidate: () => {},
-    refresh: async () => ({ balance: {}, sessions: {} }),
-    pause: () => {},
-    resume: () => {},
-  }
   const auth = createDesktopAuth({
     clientId: "example.apps.googleusercontent.com",
     hasClientSecret: false,
     configDir: "/unused",
     configFile: "/unused/client",
     oauth,
-    refresh,
+    refresh: idleRefresh,
     loadRefreshToken: async () => "token",
     saveClientSecret: async () => {},
     deleteClientSecret: async () => {},
@@ -744,7 +756,7 @@ test("refresh recovers when both startup Keychain reads fail", async () => {
       if (
         (input instanceof Request ? input.url : input.toString()).includes("oauth2.googleapis.com")
       ) {
-        if (new URLSearchParams(init?.body as string).get("client_secret") !== "client-secret")
+        if (clientSecret(init) !== "client-secret")
           return new Response("missing secret", { status: 400 })
         return Response.json({
           access_token: "access",
@@ -791,7 +803,7 @@ test.each(["sign out", "change client", "replace secret"])(
             "oauth2.googleapis.com",
           )
         ) {
-          sentSecret = new URLSearchParams(init?.body as string).get("client_secret")
+          sentSecret = clientSecret(init)
           return Response.json({
             access_token: "access",
             expires_in: 3600,
@@ -870,21 +882,10 @@ test("unverified userinfo cannot replace existing credentials", async () => {
         saved = ""
       },
     },
-    async (url) => {
-      const auth = new URL(url)
-      const callback = new URL(auth.searchParams.get("redirect_uri")!)
-      callback.searchParams.set("state", auth.searchParams.get("state")!)
-      callback.searchParams.set("code", "code")
-      await new Promise<void>((resolve, reject) =>
-        get(callback, (response) => {
-          response.resume()
-          response.on("end", resolve)
-        }).on("error", reject),
-      )
-    },
+    completeAuthorization,
   )
   try {
-    await expect(service.signIn()).rejects.toThrow()
+    await rejects(service.signIn())
     expect(saved).toBe("old")
   } finally {
     service.stop()
@@ -955,7 +956,7 @@ test.each([
     let oauth = createOAuthService("client", store, async () => {})
     let desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
     try {
-      const first = (await desktop.refresh()).balance
+      const first: BalanceStatus = (await desktop.refresh()).balance
       expect(first.balance).toBe(7)
       expect(first.updatedAt).toBeDefined()
       desktop.close()
@@ -968,7 +969,7 @@ test.each([
         })
       desktop = createDesktopRefresh(oauth, join(dir, "history.sqlite"))
       const failedResult = await desktop.refresh()
-      const failed = failedResult.balance
+      const failed: BalanceStatus = failedResult.balance
       expect(failedResult.sessions).toMatchObject({ errorCode: expectedCode })
       expect(failed.errorCode).toBe(expectedCode)
       if (failure === "keychainLoad") {
@@ -985,7 +986,7 @@ test.each([
       const callsAfterFailure = tokenCalls
       mode = "ok"
       if (failure === "keychain") oauth.retryClientSecret(async () => "secret")
-      const recovered = (await desktop.refresh()).balance
+      const recovered: BalanceStatus = (await desktop.refresh()).balance
       expect(recovered).toMatchObject({ balance: 7, rate: 2, assignmentsCount: 1 })
       expect(recovered.errorCode).toBeUndefined()
       expect(recovered.balanceErrorCode).toBeUndefined()

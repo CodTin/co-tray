@@ -1,12 +1,17 @@
+import type { HistoryRetentionDays } from "../device-settings"
 import { causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 import {
   normalizeSessions,
   type BalanceStatus,
+  type AlertRules,
   type DesktopRPC,
+  type HistoryCleanupScope,
   type RuntimeSpecsResult,
   type Session,
 } from "../rpc"
+import { AccountOperationCancelled } from "./account-errors"
+import { createAlerts, type AlertEvent } from "./alerts"
 import type { createColabData } from "./colab-data"
 import { createHistory, type HistoryRange } from "./history"
 import { assignmentCount, finiteMetric } from "./metrics"
@@ -29,10 +34,27 @@ export function createDesktopRefresh(
   refreshInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
 ) {
   const history = createHistory(path)
+  let alerts: ReturnType<typeof createAlerts> | undefined
+  try {
+    alerts = createAlerts(path)
+  } catch {
+    console.error("Unable to initialize alert storage.")
+  }
   let generation = 0
+  let collectionGeneration = 0
+  const alertSubscriptions = new Set<() => void>()
   let closed = false
   let paused = initiallyPaused
   let verifiedAccountId: string | undefined
+  const balanceOutcomes = new WeakMap<
+    object,
+    { accountId: string; outcome: "success" | "failure" | "authInvalid" }
+  >()
+  const sessionAccounts = new WeakMap<object, string>()
+  function sessionForAccount<T extends object>(result: T, accountId: string): T {
+    sessionAccounts.set(result, accountId)
+    return result
+  }
   let lastBalance: BalanceStatus | undefined
   let balanceAccountId: string | undefined
   function cachedBalance(accountId: string) {
@@ -70,27 +92,69 @@ export function createDesktopRefresh(
       }
     }
   }
+  function expireOnce(accountId: string, collectedAccounts: Set<string>) {
+    if (collectedAccounts.has(accountId)) return
+    collectedAccounts.add(accountId)
+    try {
+      history.cleanupExpired(accountId)
+    } catch {
+      console.error("Unable to expire history during collection.")
+    }
+    try {
+      alerts?.prune(accountId)
+    } catch {
+      console.error("Unable to expire alerts during collection.")
+    }
+  }
+  async function localIdentity() {
+    try {
+      return await data.identity()
+    } catch (error) {
+      const account = await data.trustedIdentity?.()
+      if (!account) throw error
+      return account
+    }
+  }
+  async function withVerifiedAccount<T>(
+    accountId: string,
+    action: () => T,
+    identity: () => Promise<{ id: string }> = () => data.identity(),
+  ) {
+    if (paused || closed || typeof accountId !== "string" || !accountId)
+      throw new AccountOperationCancelled()
+    const current = generation
+    let account: { id: string }
+    try {
+      account = await identity()
+    } catch {
+      throw new AccountOperationCancelled()
+    }
+    if (closed || paused || current !== generation || account.id !== accountId)
+      throw new AccountOperationCancelled()
+    return action()
+  }
+  function collectionCancelled(current: number, collection: number) {
+    return current !== generation || collection !== collectionGeneration
+  }
+  function cancelledRefresh(current: number): {
+    error: string
+    errorCode: ErrorCode
+    authState?: "signedOut" | "required"
+  } {
+    if (current !== generation)
+      return { error: errorText("signedOut"), errorCode: "signedOut", authState: "signedOut" }
+    return { error: errorText("refreshCancelled"), errorCode: "refreshCancelled" }
+  }
   const scheduler = createRefresh(
-    async () => {
+    async (_manual, collectedAccounts) => {
       const current = generation
+      const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       if (!identity.account) {
         const trusted = data.trustedIdentity ? await data.trustedIdentity() : undefined
         const accountId = data.trustedIdentity ? trusted?.id : verifiedAccountId
-        if (current === generation && accountId)
-          history.recordSample(
-            undefined,
-            undefined,
-            new Date().toISOString(),
-            accountId,
-            identity.error,
-          )
-        if (current !== generation)
-          return {
-            error: "Signed out.",
-            errorCode: "signedOut" as const,
-            authState: "signedOut" as const,
-          }
+        if (collectionCancelled(current, collection)) return cancelledRefresh(current)
         if (!accountId)
           return {
             error: identity.error,
@@ -99,6 +163,14 @@ export function createDesktopRefresh(
               ? { authState: identity.authState }
               : {}),
           }
+        expireOnce(accountId, collectedAccounts)
+        history.recordSample(
+          undefined,
+          undefined,
+          new Date().toISOString(),
+          accountId,
+          identity.error,
+        )
         const cached = { ...cachedBalance(accountId) }
         delete cached.authState
         lastBalance = {
@@ -115,16 +187,25 @@ export function createDesktopRefresh(
           rateError: identity.error,
           assignmentsError: identity.error,
         }
+        balanceOutcomes.set(lastBalance, {
+          accountId,
+          outcome:
+            "authState" in identity && identity.authState === "required"
+              ? "authInvalid"
+              : "failure",
+        })
+        try {
+          if (alerts) lastBalance.alerts = alerts.active(accountId)
+          else delete lastBalance.alerts
+        } catch {
+          delete lastBalance.alerts
+        }
         return lastBalance
       }
       const result = await data.balance()
-      if (current !== generation)
-        return {
-          error: "Signed out.",
-          errorCode: "signedOut" as const,
-          authState: "signedOut" as const,
-        }
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const now = new Date().toISOString()
+      expireOnce(identity.account.id, collectedAccounts)
       const previous = cachedBalance(identity.account.id)
       const error = "error" in result ? result.error : undefined
       const balance = finiteMetric("balance" in result ? result.balance : undefined)
@@ -133,8 +214,20 @@ export function createDesktopRefresh(
         "assignmentsCount" in result ? result.assignmentsCount : undefined,
       )
       if (balance !== undefined) history.recordBalance(balance, now, identity.account.id)
+      try {
+        if (!error) alerts?.observeBalance(identity.account.id, balance, now)
+        if (!error) alerts?.observeRate(identity.account.id, rate, now)
+      } catch {
+        console.error("Unable to save balance alert.")
+      }
       history.recordSample(balance, rate, now, identity.account.id, error)
       const next: BalanceStatus = { ...previous }
+      try {
+        if (alerts) next.alerts = alerts.active(identity.account.id)
+        else delete next.alerts
+      } catch {
+        delete next.alerts
+      }
       delete next.error
       delete next.errorCode
       delete next.httpStatus
@@ -178,19 +271,33 @@ export function createDesktopRefresh(
         else delete next.assignmentsErrorCode
       }
       lastBalance = next
+      balanceOutcomes.set(next, {
+        accountId: identity.account.id,
+        outcome:
+          result.authState === "required"
+            ? "authInvalid"
+            : error || (balance === undefined && rate === undefined && count === undefined)
+              ? "failure"
+              : "success",
+      })
       return lastBalance
     },
-    async () => {
+    async (collectedAccounts) => {
       const current = generation
+      const collection = collectionGeneration
       const identity = await verifiedIdentity(current)
-      if (!identity.account) return { error: identity.error, errorCode: identity.errorCode }
-      const result = await data.sessions()
-      if (current !== generation)
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
+      if (!identity.account)
         return {
-          error: "Signed out.",
-          errorCode: "signedOut" as const,
-          authState: "signedOut" as const,
+          error: identity.error,
+          errorCode: identity.errorCode,
+          ...("authState" in identity && identity.authState
+            ? { authState: identity.authState }
+            : {}),
         }
+      expireOnce(identity.account.id, collectedAccounts)
+      const result = await data.sessions()
+      if (collectionCancelled(current, collection)) return cancelledRefresh(current)
       const sessions = "sessions" in result ? normalizeSessions(result.sessions) : null
       if (sessions && (!("error" in result) || !result.error)) {
         const updatedAt = Date.now()
@@ -201,17 +308,22 @@ export function createDesktopRefresh(
           identity.account.id,
         )
         lastSessions = { sessions: recorded ?? sessions, updatedAt }
-        return lastSessions
+        return sessionForAccount(lastSessions, identity.account.id)
       }
-      return {
-        ...lastSessions,
-        error: ("error" in result ? result.error : undefined) ?? "Unable to read sessions.",
-        ...("errorCode" in result && result.errorCode ? { errorCode: result.errorCode } : {}),
-      }
+      return sessionForAccount(
+        {
+          ...lastSessions,
+          error: ("error" in result ? result.error : undefined) ?? "Unable to read sessions.",
+          ...("errorCode" in result && result.errorCode ? { errorCode: result.errorCode } : {}),
+        },
+        identity.account.id,
+      )
     },
     onUpdate,
     () => {
       generation++
+      for (const unsubscribe of alertSubscriptions) unsubscribe()
+      alertSubscriptions.clear()
       verifiedAccountId = undefined
       lastBalance = undefined
       balanceAccountId = undefined
@@ -219,6 +331,35 @@ export function createDesktopRefresh(
     },
     (refreshing) => onUpdate({ refreshing }),
     refreshInterval,
+    ({ balance, sessions }) => {
+      const metrics = balanceOutcomes.get(balance)
+      const sessionAccount = sessionAccounts.get(sessions)
+      if (!metrics || (sessionAccount && sessionAccount !== metrics.accountId))
+        return { balance, sessions }
+      const sessionError = "error" in sessions && !!sessions.error
+      const sessionAuth =
+        ("authState" in sessions && sessions.authState === "required") ||
+        ("errorCode" in sessions &&
+          (sessions.errorCode === "signInRequired" || sessions.errorCode === "permissionDenied"))
+      const outcome =
+        metrics.outcome === "authInvalid" || sessionAuth
+          ? "authInvalid"
+          : metrics.outcome === "failure" || sessionError
+            ? "failure"
+            : "success"
+      try {
+        alerts?.observeCollection(metrics.accountId, outcome, new Date().toISOString())
+        if (alerts) {
+          const updated = { ...balance, alerts: alerts.active(metrics.accountId) }
+          lastBalance = updated
+          onUpdate({ balance: updated })
+          return { balance: updated, sessions }
+        }
+      } catch {
+        console.error("Unable to save collection alert.")
+      }
+      return { balance, sessions }
+    },
   )
   return {
     refresh: (manual = false) =>
@@ -241,32 +382,117 @@ export function createDesktopRefresh(
     },
     stop: () => scheduler.stop(),
     setRefreshInterval: (interval: RefreshInterval) => scheduler.setRefreshInterval(interval),
+    historyRetention(accountId: string) {
+      return withVerifiedAccount(accountId, () => history.retentionDays(accountId))
+    },
+    setHistoryRetention(accountId: string, days: HistoryRetentionDays) {
+      return withVerifiedAccount(accountId, () => history.setRetentionDays(accountId, days))
+    },
     get refreshInterval() {
       return scheduler.refreshInterval
     },
     async queryHistory(range?: HistoryRange) {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      let account: { id: string; email: string } | undefined
-      try {
-        account = await data.identity()
-      } catch (error) {
-        account = await data.trustedIdentity?.()
-        if (!account) throw error
-      }
+      const account = await localIdentity()
       if (closed || current !== generation) throw new Error("History request cancelled")
+      history.cleanupExpired(account.id)
       return history.query(account.id, range)
+    },
+    queryHistoryUsage() {
+      if (closed) throw new Error("History storage is closed")
+      return history.databaseSize()
+    },
+    clearHistory(accountId: string, scope: HistoryCleanupScope) {
+      return withVerifiedAccount(
+        accountId,
+        () => {
+          if ((scope === "alerts" || scope === "all") && !alerts)
+            throw new Error("Alert storage unavailable")
+          const removed = history.clear(accountId, scope)
+          collectionGeneration++
+          scheduler.invalidate(false)
+          lastSessions = lastSessions && {
+            ...lastSessions,
+            sessions: lastSessions.sessions.map((session) => {
+              if (scope !== "sessions" && scope !== "all") return session
+              const {
+                firstObservedAt: _firstObservedAt,
+                lastObservedAt: _lastObservedAt,
+                ...rest
+              } = session
+              return rest
+            }),
+          }
+          try {
+            onUpdate({ refreshing: false })
+          } catch {
+            console.error("Unable to notify windows after history cleanup.")
+          }
+          return removed
+        },
+        scope === "alerts" ? localIdentity : undefined,
+      )
+    },
+    async alertAccount() {
+      if (paused || closed) throw new Error("Sign in required")
+      const current = generation
+      const account = await localIdentity()
+      if (closed || current !== generation || !account.id)
+        throw new Error("Alert request cancelled")
+      return account.id
+    },
+    async alertRules() {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed) throw new Error("Alert request cancelled")
+      if (!alerts) throw new Error("Alert storage unavailable")
+      return { accountId: id, rules: alerts.rules(id) }
+    },
+    async subscribeAlerts(listener: (event: AlertEvent) => void) {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
+      const unsubscribe = alerts.subscribe(id, (event) => {
+        if (current === generation && !closed && !paused) listener(event)
+      })
+      alertSubscriptions.add(unsubscribe)
+      return () => {
+        unsubscribe()
+        alertSubscriptions.delete(unsubscribe)
+      }
+    },
+    setAlertRules(accountId: string, rules: AlertRules) {
+      return withVerifiedAccount(
+        accountId,
+        () => {
+          if (!alerts) throw new Error("Alert storage unavailable")
+          alerts.setRules(accountId, rules)
+          return rules
+        },
+        localIdentity,
+      )
+    },
+    async alertEvents() {
+      const current = generation
+      const id = await this.alertAccount()
+      if (current !== generation || closed || !alerts) throw new Error("Alert request cancelled")
+      return { accountId: id, events: alerts.events(id) }
+    },
+    markAlertHistoryRead(accountId: string) {
+      return withVerifiedAccount(
+        accountId,
+        () => {
+          if (!alerts) throw new Error("Alert storage unavailable")
+          alerts.markAllRead(accountId)
+        },
+        localIdentity,
+      )
     },
     async queryRuntimeSpecs(): Promise<RuntimeSpecsResult> {
       if (paused) throw new Error("Sign in required")
       const current = generation
-      let account: { id: string; email: string } | undefined
-      try {
-        account = await data.identity()
-      } catch (error) {
-        account = await data.trustedIdentity?.()
-        if (!account) throw error
-      }
+      await localIdentity()
       if (closed || current !== generation) throw new Error("Runtime specs request cancelled")
       if (!data.runtimeSpecs)
         return {
@@ -307,6 +533,7 @@ export function createDesktopRefresh(
       scheduler.stop()
       scheduler.invalidate()
       history.close()
+      alerts?.close()
     },
   }
 }

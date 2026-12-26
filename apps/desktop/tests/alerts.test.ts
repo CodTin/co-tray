@@ -1,0 +1,722 @@
+import { expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { accountRequests } from "../src/bun/account-rpc"
+
+test("an in-flight failed refresh cannot count against a switched account", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-switch-"))
+  let account = "a"
+  let release!: (value: { error: string }) => void
+  let started!: () => void
+  const ready = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let block = true
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance: 100 }),
+      sessions: async () =>
+        block
+          ? new Promise<{ error: string }>((resolve) => {
+              release = resolve
+              started()
+            })
+          : { error: "offline" },
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
+    const old = desktop.refresh()
+    await ready
+    desktop.invalidate()
+    account = "b"
+    block = false
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
+    release({ error: "offline" })
+    await old
+    await desktop.refresh()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events).toEqual([])
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.type)).toEqual([
+      "collectionFailure",
+    ])
+    account = "a"
+    desktop.invalidate()
+    expect((await desktop.alertEvents()).events).toEqual([])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("partial failures count once per refresh, recovery resets them, and accounts stay isolated", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-partial-alert-"))
+  let account = "a"
+  let sessionsFail = true
+  let metricsFail = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => (metricsFail ? { error: "offline" } : { balance: 100, rate: 1 }),
+      sessions: async () =>
+        sessionsFail ? { error: "offline" } : { sessions: [], complete: true },
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
+    await Promise.all([desktop.refresh(), desktop.refresh()])
+    metricsFail = true
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events).toEqual([])
+    metricsFail = false
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.type)).toEqual([
+      "collectionFailure",
+    ])
+    sessionsFail = false
+    await desktop.refresh()
+    sessionsFail = true
+    await desktop.refresh()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events).toHaveLength(1)
+    account = "b"
+    desktop.invalidate()
+    await desktop.setAlertRules(account, {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+    })
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events).toEqual([])
+    account = "a"
+    desktop.invalidate()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.type)).toEqual([
+      "collectionFailure",
+      "collectionFailure",
+    ])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+import { createAlerts } from "../src/bun/alerts"
+import { CodedError } from "../src/errors"
+
+test.each(["before", "during"])("alert writes reject a switch %s verification", async (when) => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-write-"))
+  let account = "a"
+  let offline = false
+  const current = () => ({ id: account, email: `${account}@example.com` })
+  const data = {
+    identity: async () => {
+      if (offline) throw new CodedError("oauthNetwork", "Offline")
+      return current()
+    },
+    trustedIdentity: async () => current(),
+    subscription: async () => null,
+    balance: async () => ({ balance: 0 }),
+    sessions: async () => ({ sessions: [], complete: true }),
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"))
+  const rpc = accountRequests(data, desktop)
+  function switchTo(id: string) {
+    account = id
+    desktop.invalidate()
+  }
+  try {
+    switchTo("b")
+    await desktop.refresh()
+    switchTo("a")
+    await desktop.refresh()
+    const settings = await rpc.alertRules()
+    const history = await rpc.alertEvents()
+    if (!settings.rules || !history.events) throw new Error("Missing alerts")
+    const rules = { ...settings.rules, zeroEnabled: false }
+    if (when === "before") switchTo("b")
+    const mark = rpc.markAlertHistoryRead({ accountId: history.accountId })
+    const save = rpc.setAlertRules({ accountId: settings.accountId, rules })
+    if (when === "during") switchTo("b")
+    expect(history.accountId).toBe("a")
+    expect(settings.accountId).toBe("a")
+    expect(await mark).toEqual({ errorCode: "alertsCancelled" })
+    expect(await save).toEqual({ errorCode: "alertsCancelled" })
+    await desktop.refresh()
+    for (const id of ["b", "a"]) {
+      switchTo(id)
+      expect(await rpc.alertRules()).toEqual({ accountId: id, rules: settings.rules })
+      expect((await rpc.alertEvents()).events?.filter((event) => !event.read)).toHaveLength(3)
+    }
+    offline = true
+    expect(await rpc.markAlertHistoryRead({ accountId: "a" })).toEqual({})
+    expect(await rpc.setAlertRules({ accountId: "a", rules })).toEqual({ rules })
+    expect((await rpc.alertEvents()).events?.every((event) => event.read)).toBe(true)
+    expect((await rpc.alertRules()).rules?.zeroEnabled).toBe(false)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("rule RPC validates rate limits and scopes settings to the signed-in account", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-rpc-"))
+  let account = "a"
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: "a@example.com" }),
+      balance: async () => ({}),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  const rpc = accountRequests(
+    {
+      identity: async () => ({ id: account, email: "a@example.com" }),
+      subscription: async () => null,
+    },
+    desktop,
+  )
+  try {
+    const initial = (await rpc.alertRules()).rules
+    if (!initial) throw new Error("Missing rules")
+    expect(
+      await rpc.setAlertRules({
+        accountId: account,
+        rules: { ...initial, rateEnabled: true, rateLimit: -1 },
+      }),
+    ).toEqual({
+      errorCode: "alertsFailed",
+    })
+    expect(
+      (
+        await rpc.setAlertRules({
+          accountId: account,
+          rules: { ...initial, rateEnabled: true, rateLimit: 3 },
+        })
+      ).rules?.rateLimit,
+    ).toBe(3)
+    account = "b"
+    desktop.invalidate()
+    expect((await rpc.alertRules()).rules).toMatchObject({ rateEnabled: false, rateLimit: null })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh distinguishes network failure from confirmed authorization loss and ignores stale rates", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alert-refresh-"))
+  let outcome = "success"
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => {
+        if (outcome === "auth") throw new CodedError("signInRequired", "Sign in required")
+        if (outcome === "network") throw new CodedError("oauthNetwork", "Offline")
+        return { id: "a", email: "a@example.com" }
+      },
+      trustedIdentity: async () => ({ id: "a", email: "a@example.com" }),
+      balance: async () => ({ balance: 100, rate: 6 }),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules("a", {
+      ...(await desktop.alertRules()).rules,
+      failureEnabled: true,
+      rateEnabled: true,
+      rateLimit: 5,
+    })
+    await desktop.refresh()
+    outcome = "network"
+    await desktop.refresh()
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.type)).toEqual(["highRate"])
+    await desktop.refresh()
+    outcome = "auth"
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.type)).toEqual([
+      "highRate",
+      "collectionFailure",
+      "authorizationInvalid",
+    ])
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("authorization and consecutive failures are independent and reset on success", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-failures-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), failureEnabled: true })
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.close()
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+    alerts.observeCollection("b", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "authInvalid", "2026-01-01T00:00:00.000Z")
+    alerts.observeCollection("a", "success", "2026-01-01T00:00:00.000Z")
+    for (let i = 0; i < 3; i++) alerts.observeCollection("a", "failure", "2026-01-01T00:00:00.000Z")
+    expect(alerts.events("a").map((event) => event.type)).toEqual([
+      "collectionFailure",
+      "authorizationInvalid",
+      "collectionFailure",
+    ])
+    expect(alerts.events("b")).toEqual([])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("rate alerts use fresh valid measurements and rearm at the limit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), rateEnabled: true, rateLimit: 5 })
+    for (const rate of [undefined, NaN, 5, 6, 7, undefined, 5, 6])
+      alerts.observeRate("a", rate, "2026-01-01T00:00:00.000Z")
+    expect(alerts.events("a").map((event) => [event.type, event.value])).toEqual([
+      ["highRate", 6],
+      ["highRate", 6],
+    ])
+    expect(alerts.events("b")).toEqual([])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("new accounts enable authorization alerts and disable rate and failure alerts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-defaults-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    expect(alerts.rules("a")).toMatchObject({
+      authEnabled: true,
+      rateEnabled: false,
+      rateLimit: null,
+      failureEnabled: false,
+    })
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a threshold re-arms only after the balance recovers above it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
+  try {
+    alerts.setRules("a", { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false })
+    for (const value of [51, 49, 48, 51, 49])
+      alerts.observeBalance("a", value, "2026-01-01T00:00:00.000Z")
+    expect(alerts.events("a").map((event) => event.value)).toEqual([49, 49])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("rules and deduplication survive restart and stay isolated by account", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+  try {
+    alerts.setRules("a", { thresholds: [{ value: 50, enabled: true }], zeroEnabled: true })
+    alerts.observeBalance("a", 0, "2026-01-01T00:00:00.000Z")
+    alerts.close()
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+    alerts.observeBalance("a", undefined, "2026-01-01T00:01:00.000Z")
+    alerts.observeBalance("a", 0, "2026-01-01T00:02:00.000Z")
+    alerts.observeBalance("b", 0, "2026-01-01T00:03:00.000Z")
+    expect(alerts.rules("a").thresholds).toEqual([{ value: 50, enabled: true }])
+    expect(alerts.rules("b").thresholds.map((rule) => rule.value)).toEqual([20, 5])
+    expect(alerts.events("a").map((event) => event.type)).toEqual(["lowBalance", "zeroBalance"])
+    expect(alerts.events("b")).toHaveLength(3)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("refresh records only fresh balance values for the verified account", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-refresh-"))
+  let account = "a"
+  let value: number | undefined = 49
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => (value === undefined ? { error: "offline" } : { balance: value }),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.setAlertRules(account, {
+      thresholds: [{ value: 50, enabled: true }],
+      zeroEnabled: true,
+    })
+    await desktop.refresh()
+    value = undefined
+    await desktop.refresh()
+    expect((await desktop.alertEvents()).events.map((event) => event.value)).toEqual([49])
+    desktop.invalidate()
+    account = "b"
+    expect((await desktop.alertEvents()).events).toEqual([])
+    account = "a"
+    desktop.invalidate()
+    expect((await desktop.alertEvents()).events).toHaveLength(1)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("shared alert events can be marked and cleared without resetting deduplication", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-events-"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
+  try {
+    alerts.transition("a", "other", true, {
+      type: "collectionFailure",
+      value: null,
+      threshold: null,
+      occurredAt: "2026-01-01T00:00:00.000Z",
+    })
+    alerts.transition("a", "other", true, {
+      type: "collectionFailure",
+      value: null,
+      threshold: null,
+      occurredAt: "2026-01-01T00:01:00.000Z",
+    })
+    alerts.transition("b", "other", true, {
+      type: "collectionFailure",
+      value: null,
+      threshold: null,
+      occurredAt: "2026-01-01T00:00:00.000Z",
+    })
+    alerts.markAllRead("a")
+    expect(alerts.events("a").map((event) => event.read)).toEqual([true])
+    alerts.clearEvents("a")
+    alerts.transition("a", "other", true, {
+      type: "collectionFailure",
+      value: null,
+      threshold: null,
+      occurredAt: "2026-01-01T00:02:00.000Z",
+    })
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.events("b")).toHaveLength(1)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("disabled rules observe recovery without emitting an alert", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-disabled-"))
+  const alerts = createAlerts(
+    join(dir, "history.sqlite"),
+    () => new Date("2026-01-02T00:00:00.000Z"),
+  )
+  try {
+    const rule = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, "2026-01-01T00:00:00.000Z")
+    alerts.setRules("a", { ...rule, thresholds: [{ value: 50, enabled: false }] })
+    alerts.observeBalance("a", 51, "2026-01-01T00:01:00.000Z")
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, "2026-01-01T00:02:00.000Z")
+    expect(alerts.events("a")).toHaveLength(2)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("history expires at 30 days and persists scoped read state", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-retention-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+  try {
+    for (const [key, occurredAt] of [
+      ["old", "2026-01-01T00:00:00.000Z"],
+      ["edge", "2026-01-01T00:00:00.001Z"],
+    ] as const)
+      alerts.transition("a", key, true, { type: key, value: 3, threshold: null, occurredAt })
+    alerts.markAllRead("a")
+    alerts.close()
+    alerts = createAlerts(path, () => new Date("2026-01-02T00:00:00.000Z"))
+    expect(
+      alerts
+        .events("a", new Date("2026-01-31T00:00:00.000Z"))
+        .map(({ type, read }) => [type, read]),
+    ).toEqual([["edge", true]])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("opening and pruning one account never expires another account's alerts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-scoped-expiry-"))
+  const path = join(dir, "history.sqlite")
+  const created = "2026-01-01T00:00:00.000Z"
+  const later = "2026-02-01T00:00:00.000Z"
+  let alerts = createAlerts(path, () => new Date(created))
+  try {
+    alerts.observeBalance("a", 1, created)
+    alerts.observeBalance("b", 1, created)
+    alerts.close()
+    alerts = createAlerts(path, () => new Date(later))
+    alerts.observeBalance("a", 50, later)
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.events("b", new Date(created))).toHaveLength(2)
+    expect(alerts.events("b")).toEqual([])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("offline alert cleanup requires the account bound to the current credentials", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-offline-"))
+  const account = { id: "a", email: "a@example.com" }
+  let offline = false
+  const data = {
+    identity: async () => {
+      if (offline) throw new CodedError("oauthNetwork", "Offline")
+      return account
+    },
+    trustedIdentity: async () => account,
+    subscription: async () => null,
+    balance: async () => ({ balance: 0 }),
+    sessions: async () => ({ sessions: [], complete: true }),
+  }
+  const desktop = createDesktopRefresh(data, join(dir, "history.sqlite"))
+  const rpc = accountRequests(data, desktop)
+  try {
+    await desktop.refresh()
+    offline = true
+    const history = await rpc.alertEvents()
+    if (!history.events) throw new Error("Missing events")
+    expect(history.accountId).toBe("a")
+    expect(history.events).toHaveLength(3)
+    for (const request of [
+      { accountId: "b", scope: "alerts" },
+      { accountId: "a", scope: "all" },
+    ] as const) {
+      expect(await rpc.clearHistory(request)).toEqual({
+        ok: false,
+        errorCode: "historyCleanupCancelled",
+      })
+    }
+    expect(await rpc.clearHistory({ accountId: "a", scope: "alerts" })).toEqual({
+      ok: true,
+      removed: 3,
+    })
+    expect(await rpc.alertEvents()).toEqual({ accountId: "a", events: [] })
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an in-flight clear is cancelled when the account changes", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-race-"))
+  let account = "a"
+  let resolveIdentity: ((identity: { id: string; email: string }) => void) | undefined
+  let block = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: () =>
+        block
+          ? new Promise((resolve) => {
+              resolveIdentity = resolve
+            })
+          : Promise.resolve({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance: 0 }),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    await desktop.refresh()
+    block = true
+    const clear = desktop.clearHistory("a", "alerts")
+    desktop.invalidate()
+    account = "b"
+    resolveIdentity?.({ id: "a", email: "a@example.com" })
+    await rejects(clear, /Account operation cancelled/)
+    block = false
+    account = "a"
+    expect((await desktop.alertEvents()).events).toHaveLength(3)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("clearing survives restart without resetting rules or rearming alerts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-alerts-clear-"))
+  const path = join(dir, "history.sqlite")
+  let alerts = createAlerts(path)
+  try {
+    const rules = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
+    alerts.setRules("a", rules)
+    alerts.observeBalance("a", 49, new Date().toISOString())
+    alerts.observeBalance("b", 1, new Date().toISOString())
+    alerts.clearEvents("a")
+    alerts.clearEvents("a")
+    alerts.close()
+    alerts = createAlerts(path)
+    alerts.observeBalance("a", 49, new Date().toISOString())
+    expect(alerts.events("a")).toEqual([])
+    expect(alerts.rules("a")).toMatchObject(rules)
+    expect(alerts.events("b")).toHaveLength(2)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("rule update is cancelled if account changes after identity verification", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rule-race-"))
+  let cancel = false
+  const desktop = createDesktopRefresh(
+    {
+      identity: () =>
+        Promise.resolve({ id: "a", email: "a@example.com" }).then((identity) => {
+          if (cancel) queueMicrotask(() => queueMicrotask(() => desktop.invalidate()))
+          return identity
+        }),
+      balance: async () => ({ balance: 100 }),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const initial = await desktop.alertRules()
+    cancel = true
+    await rejects(
+      desktop.setAlertRules(initial.accountId, { ...initial.rules, zeroEnabled: false }),
+      /Account operation cancelled/,
+    )
+    cancel = false
+    expect(await desktop.alertRules()).toEqual(initial)
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("removed thresholds rearm after recovery before they are readded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-removed-rule-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    const rule = { thresholds: [{ value: 50, enabled: true }], zeroEnabled: false }
+    const now = new Date().toISOString()
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, now)
+    alerts.setRules("a", { ...rule, thresholds: [] })
+    alerts.observeBalance("a", 51, now)
+    alerts.setRules("a", rule)
+    alerts.observeBalance("a", 49, now)
+    expect(alerts.events("a").map((event) => event.value)).toEqual([49, 49])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("new alert delivery is account-scoped, deduplicated, and stops after unsubscribe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-delivery-"))
+  const alerts = createAlerts(join(dir, "history.sqlite"))
+  try {
+    const delivered: unknown[] = []
+    const unsubscribe = alerts.subscribe("a", (event) => delivered.push(event))
+    const now = new Date().toISOString()
+    alerts.observeBalance("a", 4, now)
+    alerts.observeBalance("a", 4, now)
+    alerts.observeBalance("b", 4, now)
+    expect(delivered).toEqual(alerts.events("a"))
+    expect(delivered).toHaveLength(2)
+    unsubscribe()
+    alerts.observeBalance("a", 100, now)
+    alerts.observeBalance("a", 4, now)
+    expect(delivered).toHaveLength(2)
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("desktop event subscriptions stop delivering after an account switch", async () => {
+  const { createDesktopRefresh } = await import("../src/bun/desktop-refresh")
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-subscription-"))
+  let account = "a"
+  let balance = 4
+  const desktop = createDesktopRefresh(
+    {
+      identity: async () => ({ id: account, email: `${account}@example.com` }),
+      balance: async () => ({ balance }),
+      sessions: async () => ({ sessions: [], complete: true }),
+    },
+    join(dir, "history.sqlite"),
+  )
+  try {
+    const events: unknown[] = []
+    const unsubscribe = await desktop.subscribeAlerts((event) => events.push(event))
+    await desktop.refresh()
+    expect(events).toHaveLength(2)
+    desktop.invalidate()
+    account = "b"
+    await desktop.refresh()
+    account = "a"
+    desktop.invalidate()
+    balance = 100
+    await desktop.refresh()
+    balance = 4
+    await desktop.refresh()
+    expect(events).toHaveLength(2)
+    unsubscribe()
+  } finally {
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

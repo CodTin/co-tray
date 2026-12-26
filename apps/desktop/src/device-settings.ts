@@ -19,6 +19,9 @@ export const trayDisplayModes = [
 ] as const
 export type TrayDisplayMode = (typeof trayDisplayModes)[number]
 
+export const historyRetentionPeriods = [0, 30, 90, 180, 365] as const
+export type HistoryRetentionDays = (typeof historyRetentionPeriods)[number]
+
 export type DeviceSettings = {
   refreshInterval: RefreshInterval
   language: DeviceLanguage
@@ -51,6 +54,13 @@ export function normalizeTrayDisplayMode(value: unknown): TrayDisplayMode {
   return typeof value === "string" && trayDisplayModes.includes(value as TrayDisplayMode)
     ? (value as TrayDisplayMode)
     : DEFAULT_DEVICE_SETTINGS.trayDisplayMode
+}
+
+export function normalizeHistoryRetentionDays(value: unknown): HistoryRetentionDays {
+  return typeof value === "number" &&
+    historyRetentionPeriods.includes(value as HistoryRetentionDays)
+    ? (value as HistoryRetentionDays)
+    : 0
 }
 
 export function normalizeDeviceSettings(value: unknown): DeviceSettings {

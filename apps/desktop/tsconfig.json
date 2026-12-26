@@ -11,6 +11,6 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["src", "tests/unit", "*.ts", "scripts/**/*", "*.mjs"],
+  "include": ["src", "tests/unit", "tests/*.test.ts", "*.ts", "scripts/**/*", "*.mjs"],
   "exclude": ["node_modules", "dist", "build", "artifacts"]
 }

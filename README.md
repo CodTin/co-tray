@@ -42,13 +42,14 @@ CO_TRAY_GOOGLE_CLIENT_SECRET=your-client-secret
 | `pnpm typecheck`                                     | 分别检查工作区与桌面端的 TypeScript 类型                            |
 | `pnpm dev`                                           | 并行启动两端                                                        |
 | `pnpm check:source`                                  | 检查源码注释、跨端依赖和 Catalog 协议                               |
-| `pnpm test:coverage`                                 | 运行 Vitest 并生成 HTML、LCOV 和终端报告                            |
+| `pnpm test:coverage`                                 | 运行 Vitest 并生成覆盖率报告，再运行 Bun 集成测试                   |
 | `pnpm audit:deps`                                    | 检查高危及以上依赖漏洞                                              |
 | `pnpm lint` / `pnpm lint:fix`                        | 先检查注释和依赖规则，再运行 Oxlint 或自动修复                      |
 | `pnpm fmt` / `pnpm fmt:check`                        | 使用 Oxfmt 写入格式化结果或仅检查格式                               |
 | `pnpm check` / `pnpm check:fix`                      | Oxfmt、Oxlint、TypeScript 检查或自动修复可修复项                    |
+| `pnpm verify:desktop`                                | 串行执行零警告检查、Node 测试、覆盖率、Bun 测试和桌面启动测试       |
 | `pnpm test:desktop`                                  | 构建并启动桌面应用，在 WebView 回传系统平台后自动退出，需要图形桌面 |
-| `pnpm test`                                          | Vitest 单元测试、组件测试和 Electrobun RPC 往返测试                 |
+| `pnpm test`                                          | 运行 Vitest、Node 和 Bun 测试                                       |
 | `pnpm exec playwright install chromium --only-shell` | 首次运行端到端测试前安装浏览器                                      |
 | `pnpm test:e2e`                                      | Playwright 自动启动 Web 并验证默认页，使用 4183 端口                |
 | `pnpm build:web` / `pnpm build:desktop`              | 分别生成 Web 静态资源和当前平台的桌面开发包                         |

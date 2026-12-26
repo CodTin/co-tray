@@ -1,12 +1,14 @@
 import { DEFAULT_REFRESH_INTERVAL, type RefreshInterval } from "../refresh-interval"
 
 export function createRefresh<T, U>(
-  balance: (manual: boolean) => Promise<T>,
-  sessions: () => Promise<U>,
+  balance: (manual: boolean, collectedAccounts: Set<string>) => Promise<T>,
+  sessions: (collectedAccounts: Set<string>) => Promise<U>,
   onUpdate: (value: { balance?: T; sessions?: U }) => void = () => {},
   onReset: () => void = () => {},
   onProgress: (refreshing: boolean) => void = () => {},
   initialInterval: RefreshInterval = DEFAULT_REFRESH_INTERVAL,
+  onComplete: (value: { balance: T; sessions: U }) => { balance: T; sessions: U } = (value) =>
+    value,
 ) {
   let pending: Promise<{ balance: T; sessions: U }> | undefined
   let settlement: Promise<void> = Promise.resolve()
@@ -16,19 +18,20 @@ export function createRefresh<T, U>(
   const refresh = (manual = false): Promise<{ balance: T; sessions: U }> => {
     if (!pending) {
       const current = generation
+      const collectedAccounts = new Set<string>()
       const operation = Promise.all([
-        balance(manual).then((value) => {
+        balance(manual, collectedAccounts).then((value) => {
           if (current === generation) onUpdate({ balance: value })
           return value
         }),
-        sessions().then((value) => {
+        sessions(collectedAccounts).then((value) => {
           if (current === generation) onUpdate({ sessions: value })
           return value
         }),
       ])
         .then(([balance, sessions]) => {
           const value = { balance, sessions }
-          return value
+          return current === generation ? onComplete(value) : value
         })
         .finally(() => {
           if (pending === operation) {
@@ -44,16 +47,16 @@ export function createRefresh<T, U>(
   function schedule() {
     if (timer) clearInterval(timer)
     timer = setInterval(() => {
-      void refresh()
+      void refresh().catch(() => console.error("Unable to complete scheduled refresh."))
     }, refreshInterval)
   }
   return {
     refresh,
-    invalidate() {
+    invalidate(reset = true) {
       const operation = pending
       generation++
       pending = undefined
-      onReset()
+      if (reset) onReset()
       settlement =
         operation?.then(
           () => undefined,

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { expect, test, vi } from "vite-plus/test"
 
 const { requests } = vi.hoisted(() => ({
@@ -48,8 +48,18 @@ test("retry refreshes sessions after a collection failure", async () => {
   await waitFor(() => expect(screen.getByText("No active sessions")).toBeTruthy())
   expect(screen.getByText("5.00 CU")).toBeTruthy()
   expect(requests.refreshPanel).toHaveBeenCalledTimes(2)
+})
 
+test("failed sessions freeze elapsed time until session collection recovers", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-01T01:00:00Z"))
+  onTestFinished(() => {
+    now.mockRestore()
+    vi.useRealTimers()
+  })
+  requests.oauthSignedIn.mockResolvedValueOnce(true)
   requests.refreshPanel.mockResolvedValueOnce({
     balance: { balance: 4 },
     sessions: {
@@ -58,7 +68,9 @@ test("retry refreshes sessions after a collection failure", async () => {
       ],
     },
   })
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.resetModules()
+  await import("../../../src/renderer/main")
   await screen.findByText("01:00:00")
   now.mockReturnValue(Date.parse("2026-01-01T01:01:00Z"))
   requests.refreshPanel.mockResolvedValueOnce({
@@ -69,6 +81,9 @@ test("retry refreshes sessions after a collection failure", async () => {
   await screen.findByText(/Offline/)
   expect(screen.getByText("Notebook")).toBeTruthy()
   expect(screen.getByText("3.00 CU")).toBeTruthy()
+  act(() => {
+    vi.advanceTimersByTime(1000)
+  })
   expect(screen.getByText("01:00:00")).toBeTruthy()
   expect(screen.getByText(/Stale/)).toBeTruthy()
   requests.refreshPanel.mockResolvedValueOnce({
@@ -96,9 +111,11 @@ test("retry refreshes sessions after a collection failure", async () => {
   })
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
   await screen.findByText("Balance offline")
-  await waitFor(() => expect(screen.getByText("01:02:00")).toBeTruthy())
+  act(() => {
+    vi.advanceTimersByTime(1000)
+  })
+  expect(screen.getByText("01:02:00")).toBeTruthy()
   expect(screen.queryByText(/Stale/)).toBeNull()
-  now.mockRestore()
 })
 
 test("keeps the last successful balance and time through failures and recovers independently", async () => {

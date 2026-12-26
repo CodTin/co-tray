@@ -52,6 +52,7 @@ export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) 
   }, [rpc, saving])
 
   async function change(enabled: boolean) {
+    if (saving) return
     setSaving(true)
     try {
       const write = rpc.request.setNotificationsEnabled({ enabled }, { maxRequestTime: 140_000 })
@@ -72,7 +73,8 @@ export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) 
         <input
           type="checkbox"
           checked={state?.enabled ?? false}
-          disabled={saving || (!state?.enabled && !canEnable)}
+          disabled={!state?.enabled && !canEnable}
+          aria-disabled={saving || undefined}
           onChange={(event) => void change(event.target.checked)}
         />
         <span>{t("systemNotifications")}</span>

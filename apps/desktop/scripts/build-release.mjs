@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process"
 import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
+import { verifyReleaseNotificationWorker } from "./verify-notification-worker.ts"
+
 const envFile = fileURLToPath(new URL("../.env.local", import.meta.url))
 if (existsSync(envFile)) process.loadEnvFile(envFile)
 const names = ["CO_TRAY_GOOGLE_CLIENT_ID", "CO_TRAY_GOOGLE_CLIENT_SECRET"]
@@ -36,3 +38,4 @@ try {
 } finally {
   rmSync(entry, { force: true })
 }
+if (!process.exitCode && process.platform === "darwin") verifyReleaseNotificationWorker()

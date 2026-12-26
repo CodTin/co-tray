@@ -30,6 +30,8 @@ import {
   deleteVerifiedIdentity,
 } from "./keychain"
 import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
+import { macOSNotificationCenter } from "./macos-notifications"
+import { notificationRequests, type NotificationCenter } from "./notifications"
 import { createOAuthService } from "./oauth-service"
 import { panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings, setDeviceSettingsRequest } from "./settings"
@@ -82,6 +84,10 @@ function clearTrayMetrics() {
   latestBalance = undefined
   updateTrayDisplay()
 }
+function resetAccountWindows() {
+  if (panel) rpc.send.accountReset({ preservePage: true })
+  if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
+}
 function broadcastDeviceSettings() {
   if (panel) rpc.send.deviceSettings(deviceSettings)
   if (dashboard) dashboardRpc.send.deviceSettings(deviceSettings)
@@ -117,12 +123,39 @@ const oauth = createOAuthService(
   async (url) => {
     if (!openExternal(url)) throw new CodedError("browserStart", "Unable to open browser")
   },
+  () => {
+    clearTrayMetrics()
+    resetAccountWindows()
+  },
 )
+const nativeCenter = process.platform === "darwin" ? macOSNotificationCenter : undefined
+const smokeDeliveries: boolean[] = []
+const smokeCenter: NotificationCenter = {
+  status: async () => (!smokeClosedAt && nativeCenter ? nativeCenter.status() : "authorized"),
+  request: async () => {
+    throw new Error("Smoke tests must not request permission")
+  },
+  send: async ({ title, body }) => {
+    smokeDeliveries.push(
+      !!smokeClosedAt &&
+        !dashboard &&
+        !panel?.isVisible() &&
+        title === "CoTray" &&
+        body.includes("20 CU"),
+    )
+  },
+}
+const { deliverAlert, ...notifications } = notificationRequests({
+  enabled: () => deviceSettings.notificationsEnabled,
+  save: (enabled) => persistDeviceSettings({ notificationsEnabled: enabled }),
+  language: () => deviceSettings.language,
+  center: smoke ? smokeCenter : nativeCenter,
+})
 const refresh = createDesktopRefresh(
   smoke
     ? {
         identity: async () => ({ id: "smoke", email: "smoke@example.invalid" }),
-        balance: async () => ({ balance: 10, rate: 1, assignmentsCount: 0 }),
+        balance: async () => ({ balance: smokeClosedAt ? 10 : 100, rate: 1, assignmentsCount: 0 }),
         sessions: async () => ({ sessions: [], complete: true }),
       }
     : oauth,
@@ -133,7 +166,8 @@ const refresh = createDesktopRefresh(
       smokeClosedAt &&
       !dashboard &&
       Date.now() - smokeClosedAt > 50_000 &&
-      value.balance?.balance === 10
+      value.refreshing === false &&
+      latestBalance?.balance === 10
     )
       smokeBackgroundUpdate?.()
     if (panel) rpc.send.refreshed(value)
@@ -141,6 +175,7 @@ const refresh = createDesktopRefresh(
   },
   true,
   deviceSettings.refreshInterval,
+  deliverAlert,
 )
 const auth = createDesktopAuth({
   clientId,
@@ -165,10 +200,7 @@ const auth = createDesktopAuth({
     if (dashboard) dashboardRpc.send.accountReset({})
   },
   onAccountSwitch: clearTrayMetrics,
-  onAccountChanged: () => {
-    if (panel) rpc.send.accountReset({ preservePage: true })
-    if (dashboard) dashboardRpc.send.accountReset({ preservePage: true })
-  },
+  onAccountChanged: resetAccountWindows,
 })
 let initializing: Promise<void> | undefined
 function initializeBundled() {
@@ -297,6 +329,7 @@ const makeRPC = () =>
     handlers: {
       requests: {
         platform: () => process.platform,
+        ...notifications,
         appInfo: () => ({ version: APP_VERSION, projectUrl: PROJECT_URL }),
         launchAtLogin: () => launchAtLogin.getState(),
         setLaunchAtLogin: ({ enabled }) => {
@@ -395,6 +428,7 @@ const makeRPC = () =>
             if (dashboard) throw new Error("Dashboard did not close")
             console.log("CO_TRAY_DASHBOARD_CLOSED")
             smokeClosedAt = Date.now()
+            await notifications.setNotificationsEnabled({ enabled: true })
             await new Promise<void>((resolve, reject) => {
               smokeBackgroundUpdate = resolve
               setTimeout(
@@ -404,6 +438,10 @@ const makeRPC = () =>
             })
             smokeBackgroundUpdate = undefined
             console.log("CO_TRAY_SCHEDULED_REFRESH_WHILE_CLOSED")
+            await refresh.refresh()
+            if (smokeDeliveries.length !== 1 || !smokeDeliveries[0])
+              throw new Error("Expected one low balance notification while windows were closed")
+            console.log("CO_TRAY_NOTIFICATION_WHILE_CLOSED")
             const reopened = openDashboard()
             if (reopened === first || !reopened.isVisible()) {
               throw new Error("Dashboard did not reopen")
@@ -455,6 +493,11 @@ const dashboardRpc = makeRPC()
 tray!.on("tray-clicked", togglePanel)
 if (smoke) {
   if (!tray!.visible || isDockIconVisible() || panel) quit(1)
+  if (process.platform === "darwin") {
+    const { enabled, permission } = await notifications.notificationSettings()
+    console.log("CO_TRAY_NOTIFICATION_PERMISSION=" + permission)
+    if (enabled || permission === "unavailable" || permission === "unsupported") quit(1)
+  }
   console.log("CO_TRAY_STARTED")
   togglePanel()
   setTimeout(() => quit(1), 85_000)

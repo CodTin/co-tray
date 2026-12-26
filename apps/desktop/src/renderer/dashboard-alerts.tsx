@@ -1,9 +1,14 @@
 import type { Electroview } from "electrobun/view"
 import { useEffect, useRef, useState } from "react"
 
+import { alertLabels, alertValue } from "../alert-labels"
 import { errorText, type ErrorCode } from "../errors"
-import type { AlertEvent, AlertRules, DesktopRPC } from "../rpc"
-import { alertLabels, alertValue } from "./alert-labels"
+import {
+  COLLECTION_FAILURE_THRESHOLD,
+  type AlertEvent,
+  type AlertRules,
+  type DesktopRPC,
+} from "../rpc"
 
 type RPC = {
   request: Pick<
@@ -15,6 +20,15 @@ type RPC = {
     | "setAlertRules"
     | "refreshPanel"
   >
+}
+
+function AlertSkeleton({ label }: { label: string }) {
+  return (
+    <output
+      aria-label={label}
+      className="mt-2 block h-16 rounded-lg bg-[#282b4010] motion-safe:animate-pulse dark:bg-[#ffffff12]"
+    />
+  )
 }
 
 export function AlertsPage({
@@ -104,12 +118,14 @@ export function AlertsPage({
     }
   }
   useEffect(() => {
+    if (settings) return
     let active = true
     void rpc.request
       .alertRules()
       .then((result) => {
         if (!active) return
         if (result.rules) {
+          setError(undefined)
           setSettings(result)
           setRateLimit(result.rules.rateLimit == null ? "" : String(result.rules.rateLimit))
         } else setError(result.errorCode)
@@ -120,7 +136,7 @@ export function AlertsPage({
     return () => {
       active = false
     }
-  }, [rpc])
+  }, [rpc, refreshKey, settings])
   async function save(next: AlertRules) {
     if (!settings) return
     const accountId = settings.accountId
@@ -148,7 +164,7 @@ export function AlertsPage({
       <h2>{zh ? "规则" : "Rules"}</h2>
       {error && <p role="alert">{errorText(error, zh)}</p>}
       {!rules ? (
-        <p>{zh ? "加载中…" : "Loading…"}</p>
+        !error && <AlertSkeleton label={zh ? "正在加载提醒规则" : "Loading alert rules"} />
       ) : (
         <fieldset
           disabled={pending}
@@ -241,7 +257,9 @@ export function AlertsPage({
                 checked={rules.failureEnabled ?? false}
                 onChange={(event) => void save({ ...rules, failureEnabled: event.target.checked })}
               />{" "}
-              {zh ? "连续 3 次采集失败" : "3 consecutive collection failures"}
+              {zh
+                ? `连续 ${COLLECTION_FAILURE_THRESHOLD} 次采集失败`
+                : `${COLLECTION_FAILURE_THRESHOLD} consecutive collection failures`}
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -304,7 +322,7 @@ export function AlertsPage({
       </div>
       {historyError && <p role="alert">{errorText(historyError, zh)}</p>}
       {!events ? (
-        <p>{zh ? "加载中…" : "Loading…"}</p>
+        !historyError && <AlertSkeleton label={zh ? "正在加载提醒历史" : "Loading alert history"} />
       ) : events.length === 0 ? (
         <p>{zh ? "暂无提醒。" : "No alerts yet."}</p>
       ) : (

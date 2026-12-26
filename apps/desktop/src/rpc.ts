@@ -70,6 +70,18 @@ export type AccountIdentity = {
   picture?: string
 }
 
+export type NotificationSettings = {
+  enabled: boolean
+  errorCode?: "notificationRequestFailed" | "settingsSaveFailed"
+  permission:
+    | "notDetermined"
+    | "denied"
+    | "authorized"
+    | "provisional"
+    | "unavailable"
+    | "unsupported"
+}
+
 export type LaunchAtLoginState = {
   enabled: boolean
   supported: boolean
@@ -81,6 +93,8 @@ export type SubscriptionTier =
   | "SUBSCRIPTION_TIER_FREE"
   | "SUBSCRIPTION_TIER_PRO"
   | "SUBSCRIPTION_TIER_PRO_PLUS"
+
+export const COLLECTION_FAILURE_THRESHOLD = 3
 
 export type AlertKind =
   | "lowBalance"
@@ -238,6 +252,8 @@ export type DesktopRPC = {
       quitApp: { params: undefined; response: void }
       appInfo: { params: undefined; response: { version: string; projectUrl: string } }
       launchAtLogin: { params: undefined; response: LaunchAtLoginState }
+      notificationSettings: { params: undefined; response: NotificationSettings }
+      setNotificationsEnabled: { params: { enabled: boolean }; response: NotificationSettings }
       setLaunchAtLogin: {
         params: { enabled: boolean }
         response: LaunchAtLoginState

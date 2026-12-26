@@ -22,6 +22,16 @@ afterEach(() => {
   for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
+function idleRefresh() {
+  return {
+    invalidate: vi.fn(),
+    refresh: vi.fn().mockResolvedValue(undefined),
+    pause: vi.fn(),
+    pauseAndSettle: vi.fn<() => Promise<void> | undefined>(),
+    resume: vi.fn(),
+  }
+}
+
 function setup(configDir?: string) {
   if (!configDir) {
     configDir = mkdtempSync(join(tmpdir(), "co-tray-auth-test-"))
@@ -34,12 +44,7 @@ function setup(configDir?: string) {
     changeClientId: vi.fn().mockResolvedValue(undefined),
     setClientSecret: vi.fn(),
   }
-  const refresh = {
-    invalidate: vi.fn(),
-    refresh: vi.fn().mockResolvedValue(undefined),
-    pause: vi.fn(),
-    resume: vi.fn(),
-  }
+  const refresh = idleRefresh()
   const onSignedOut = vi.fn()
   const saveClientSecret = vi.fn().mockResolvedValue(undefined)
   const deleteClientSecret = vi.fn().mockResolvedValue(undefined)
@@ -179,7 +184,7 @@ test("upgrade to another client requires sign-in and preserves history across re
       configDir: dir,
       configFile: join(dir, "client"),
       oauth,
-      refresh: { invalidate: vi.fn(), refresh: vi.fn(), pause: vi.fn(), resume: vi.fn() },
+      refresh: idleRefresh(),
       loadRefreshToken: async () => token,
       saveClientSecret: vi.fn(),
       deleteClientSecret: vi.fn(),
@@ -273,7 +278,7 @@ test("same-client upgrade refreshes with bundled credentials after each restart"
         configDir: dir,
         configFile: join(dir, "client"),
         oauth,
-        refresh: { invalidate: vi.fn(), refresh: vi.fn(), pause: vi.fn(), resume: vi.fn() },
+        refresh: idleRefresh(),
         loadRefreshToken: async () => "old-refresh",
         saveClientSecret: vi.fn(),
         deleteClientSecret: vi.fn(),
@@ -364,12 +369,7 @@ test("client switch and concurrent sign out keep OAuth, config and credentials c
     },
     async () => {},
   )
-  const refresh = {
-    invalidate: vi.fn(),
-    refresh: vi.fn().mockResolvedValue(undefined),
-    pause: vi.fn(),
-    resume: vi.fn(),
-  }
+  const refresh = idleRefresh()
   const auth = createDesktopAuth({
     clientId: "old.apps.googleusercontent.com",
     hasClientSecret: true,
@@ -594,7 +594,9 @@ test("cancelled account switch resumes the old account without refreshing it as 
         finish = resolve
       }),
   )
+  refresh.pauseAndSettle.mockResolvedValueOnce(undefined)
   const switching = auth.switchAccount()
+  await Promise.resolve()
   const cancelling = auth.cancelSignIn()
   finish()
   await cancelling
@@ -645,12 +647,7 @@ test("sign out removes stored credentials across restart", async () => {
       configDir: dir,
       configFile: join(dir, "client"),
       oauth,
-      refresh: {
-        invalidate: vi.fn(),
-        refresh: vi.fn().mockResolvedValue(undefined),
-        pause: vi.fn(),
-        resume: vi.fn(),
-      },
+      refresh: idleRefresh(),
       loadRefreshToken: async () => token,
       saveClientSecret: async () => {},
       deleteClientSecret: async () => {},

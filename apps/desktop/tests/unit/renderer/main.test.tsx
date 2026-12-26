@@ -518,6 +518,36 @@ test.each([
   },
 )
 
+test.each(["cancel", "timeout", "rejection"])(
+  "the panel resumes receiving alerts after reauthentication ends with %s",
+  async (outcome) => {
+    const expired = {
+      balance: {
+        authState: "required",
+        alerts: [{ type: "authorizationInvalid", threshold: null }],
+      },
+      sessions: { error: "Unauthorized", errorCode: "signInRequired" },
+    } as const
+    requests.oauthSignedIn.mockResolvedValue(true)
+    requests.refreshPanel.mockResolvedValue(expired)
+    const login = Promise.withResolvers<object>()
+    requests.signIn.mockReturnValueOnce(login.promise)
+    await mountPanel()
+    await screen.findByText("Authorization expired. Sign in again.")
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    if (outcome === "cancel") fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    else if (outcome === "timeout") login.resolve({ errorCode: "browserTimeout" })
+    else login.reject(new Error("offline"))
+    await screen.findByRole("button", { name: "Sign in" })
+    expect(screen.getByText("Authorization expired. Sign in again.")).toBeTruthy()
+    const balance = { balance: 4, alerts: [{ type: "lowBalance" as const, threshold: 5 }] }
+    act(() => messages.refreshed({ balance }))
+    expect(screen.queryByText("Balance below 5 CU")).toBeNull()
+    act(() => messages.refreshed({ balance, sessions: { sessions: [] } }))
+    expect(await screen.findByText("Balance below 5 CU")).toBeTruthy()
+  },
+)
+
 test("a reused panel accepts only the new account's alerts after Dashboard sign-out and sign-in", async () => {
   const old = Promise.withResolvers<DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]>()
   requests.oauthSignedIn.mockResolvedValueOnce(true).mockResolvedValueOnce(true)

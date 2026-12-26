@@ -14,6 +14,13 @@ import { DEFAULT_REFRESH_INTERVAL } from "../../../src/refresh-interval"
 
 let directory: string | undefined
 
+test("ordinary device settings cannot bypass explicit notification opt-in", () => {
+  const request = setDeviceSettingsRequest((patch) => ({ ...DEFAULT_DEVICE_SETTINGS, ...patch }))
+  expect(request({ notificationsEnabled: true } as never)).toEqual({
+    errorCode: "settingsSaveFailed",
+  })
+})
+
 test("settings RPC returns a stable error when saving device preferences fails", () => {
   const request = setDeviceSettingsRequest(() => {
     throw new Error("private database details")

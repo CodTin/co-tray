@@ -4,7 +4,7 @@
 
 ## 本地启动
 
-使用 Git、Node.js 24.22.3、pnpm 12.26.0 和 Bun 1.4.3。版本分别记录在 `.node-version`、`package.json` 和 `.bun-version`。在仓库根目录执行以下命令。
+使用 Git、Node.js 24.22.3、pnpm 12.26.0 和 Bun 1.4.3。版本分别记录在 `.node-version`、`package.json` 和 `.bun-version`。在 macOS 上构建桌面端还需要 Xcode 或 Command Line Tools，用于编译通知权限模块。在仓库根目录执行以下命令。
 
 ```sh
 pnpm install --frozen-lockfile

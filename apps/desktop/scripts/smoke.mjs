@@ -4,6 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { verifyNotificationWorker } from "./verify-notification-worker.ts"
+
+if (process.platform === "darwin") {
+  verifyNotificationWorker(join("build", `dev-macos-${process.arch}`, "CoTray-dev.app", "Contents"))
+}
+
 const dir = mkdtempSync(join(tmpdir(), "co-tray-smoke-"))
 writeFileSync(join(dir, "colab"), '#!/bin/sh\nprintf "Current balance: 0 compute units\\n"\n', {
   mode: 0o755,
@@ -33,6 +39,7 @@ for (const marker of [
   "CO_TRAY_DASHBOARD_REUSED",
   "CO_TRAY_DASHBOARD_CLOSED",
   "CO_TRAY_SCHEDULED_REFRESH_WHILE_CLOSED",
+  "CO_TRAY_NOTIFICATION_WHILE_CLOSED",
   "CO_TRAY_DASHBOARD_FRAME_RESTORED",
   "CO_TRAY_DASHBOARD_REOPENED",
   "CO_TRAY_QUIT",
@@ -40,4 +47,10 @@ for (const marker of [
   assert.ok(output.includes(marker), output)
 }
 assert.ok(output.includes("CO_TRAY_READY=" + process.platform), output)
+if (process.platform === "darwin") {
+  assert.match(
+    output,
+    /CO_TRAY_NOTIFICATION_PERMISSION=(notDetermined|authorized|denied|provisional)\b/,
+  )
+}
 console.log("Desktop RPC OK:", process.platform)

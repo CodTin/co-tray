@@ -6,9 +6,11 @@ import {
   DEFAULT_DEVICE_SETTINGS,
   historyRetentionPeriods,
   normalizeHistoryRetentionDays,
+  usesChinese,
   type DeviceLanguage,
   type HistoryRetentionDays,
   type DeviceSettings,
+  type DeviceSettingsPatch,
   type DeviceTheme,
   type TrayDisplayMode,
 } from "../device-settings"
@@ -36,6 +38,7 @@ import {
 } from "../rpc"
 import { AlertsPage } from "./dashboard-alerts"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { NotificationPreferences } from "./dashboard-notifications"
 import {
   navigationIntentKey,
   overviewNavigation,
@@ -273,9 +276,7 @@ export function Dashboard({
   const [trayDisplayMode, setTrayDisplayMode] = useState<TrayDisplayMode>(
     DEFAULT_DEVICE_SETTINGS.trayDisplayMode,
   )
-  const zh =
-    language === "zh-CN" ||
-    (language === "system" && navigator.language.toLowerCase().startsWith("zh"))
+  const zh = usesChinese(language, navigator.language)
   const t = (text: TranslationKey) => translateDashboard(text, zh)
   function applyDeviceSettings(settings: DeviceSettings) {
     setLanguage(settings.language)
@@ -301,7 +302,6 @@ export function Dashboard({
   const [trendState, setTrendState] = useState<"loading" | "empty" | "ready" | "error">("loading")
   const [trend, setTrend] = useState<HistoryResponse | null>(null)
   const [historyRetry, setHistoryRetry] = useState(0)
-  const [alertRefresh, setAlertRefresh] = useState(0)
   const [accountGeneration, setAccountGeneration] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const sidebarChanged = useRef(false)
@@ -465,7 +465,6 @@ export function Dashboard({
           else if (refreshInProgress.current) {
             refreshInProgress.current = false
             refreshCompletions.current++
-            setAlertRefresh((value) => value + 1)
             setHistoryRetry((value) => value + 1)
           }
         }
@@ -497,6 +496,7 @@ export function Dashboard({
         if (!active || current !== generation.current) return
         setSignedIn(signed)
         if (!signed) return
+        const completions = refreshCompletions.current
         const result = await rpc.request.refreshPanel({ manual: false })
         if (refreshCancelled(result)) return
         if (
@@ -508,6 +508,7 @@ export function Dashboard({
           else {
             setBalance((previous) => preserveCached(previous, result.balance))
             applySessions(result.sessions)
+            if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
           }
         }
       })
@@ -735,7 +736,7 @@ export function Dashboard({
     }
   }
 
-  async function changeDeviceSetting(patch: Partial<DeviceSettings>) {
+  async function changeDeviceSetting(patch: DeviceSettingsPatch) {
     const previous = { language, theme, trayDisplayMode }
     if (patch.language) {
       setLanguage(patch.language)
@@ -1341,10 +1342,10 @@ export function Dashboard({
                   data-dashboard-settings-section="notifications"
                   className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
                 >
-                  <h2 id="settings-notifications" className="mb-1 text-lg font-semibold">
+                  <h2 id="settings-notifications" className="mb-3 text-lg font-semibold">
                     {t("notifications")}
                   </h2>
-                  <p>{t("notificationsSettings")}</p>
+                  {page === "Settings" && <NotificationPreferences rpc={rpc} zh={zh} />}
                 </section>
                 <section
                   aria-labelledby="settings-data"
@@ -1602,15 +1603,22 @@ export function Dashboard({
                     zh={zh}
                     displayError={displayError}
                   />
-                ) : item === "Alerts" && signedIn ? (
-                  page === "Alerts" ? (
+                ) : item === "Alerts" ? (
+                  page !== "Alerts" ? null : signedIn === false ? (
+                    <p>{t("signInToViewAlerts")}</p>
+                  ) : signedIn === null ? (
+                    <output
+                      aria-label={t("loadingDashboard")}
+                      className="block h-24 rounded-lg bg-[#282b4010] motion-safe:animate-pulse dark:bg-[#ffffff12]"
+                    />
+                  ) : (
                     <AlertsPage
                       rpc={rpc}
                       zh={zh}
-                      refreshKey={historyRetry + alertRefresh}
+                      refreshKey={historyRetry}
                       clearHistory={clearHistory}
                     />
-                  ) : null
+                  )
                 ) : item === "Settings" ? null : (
                   <p>{t("comingSoon")}</p>
                 )))

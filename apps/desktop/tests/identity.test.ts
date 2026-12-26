@@ -13,8 +13,10 @@ import {
   loadStableRefreshToken,
 } from "../src/bun/desktop-auth"
 import { createDesktopRefresh } from "../src/bun/desktop-refresh"
+import { createKeychainAccess, type KeychainAccount } from "../src/bun/keychain-access"
 import { notificationRequests, type NotificationMessage } from "../src/bun/notifications"
 import { createOAuthService } from "../src/bun/oauth-service"
+import { CodedError } from "../src/errors"
 import type { BalanceStatus } from "../src/rpc"
 
 const idleRefresh = {
@@ -588,6 +590,84 @@ function sharedCredentials(expiresIn = 3600) {
     },
   }
 }
+
+test("startup, parallel metrics and later refreshes share one password read until the item changes", async () => {
+  const fixture = sharedCredentials()
+  const items = new Map<KeychainAccount, string>([["refresh-token", "a"]])
+  let revision = 1
+  let tokenReads = 0
+  let identityWrites = 0
+  const keychain = createKeychainAccess({
+    revision: (key) => (items.has(key) ? String(revision) : undefined),
+    read: (key) => {
+      if (key === "refresh-token") tokenReads++
+      return items.get(key)
+    },
+    write: (key, value) => {
+      if (key === "verified-identity") identityWrites++
+      items.set(key, value)
+    },
+    remove: (key) => {
+      items.delete(key)
+    },
+  })
+  const service = createOAuthService("client", keychain, async () => {})
+  const desktop = createDesktopRefresh(service, fixture.path, undefined, true)
+  try {
+    if (!(await initialRefreshPaused(keychain.load))) desktop.resume()
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
+    expect(tokenReads).toBe(1)
+    expect(identityWrites).toBe(1)
+    items.set("refresh-token", "b")
+    revision++
+    expect((await desktop.refresh()).balance).toMatchObject({ balance: 9 })
+    expect(tokenReads).toBe(2)
+    expect(identityWrites).toBe(2)
+    items.delete("refresh-token")
+    expect((await desktop.refresh()).balance).not.toHaveProperty("balance")
+  } finally {
+    desktop.close()
+    service.stop()
+    fixture.close()
+  }
+})
+
+test.each([-128, -25293, -25308])(
+  "Keychain denial %i blocks automatic access until manual refresh",
+  async (status) => {
+    const fixture = sharedCredentials()
+    const reads: KeychainAccount[] = []
+    let denied = true
+    const keychain = createKeychainAccess({
+      revision: () => "stable",
+      read: (key) => {
+        reads.push(key)
+        if (denied) throw new CodedError("keychainAccess", "Access denied", status)
+        return key === "refresh-token" ? "a" : undefined
+      },
+      write: () => {},
+      remove: () => {},
+    })
+    const service = createOAuthService("client", keychain, async () => {})
+    const desktop = createDesktopRefresh({ ...service, keychain }, fixture.path, undefined, true)
+    try {
+      if (!(await initialRefreshPaused(keychain.load))) desktop.resume()
+      expect((await desktop.refresh()).balance).toMatchObject({ errorCode: "keychainAccess" })
+      await service.trustedIdentity()
+      denied = false
+      expect((await desktop.refresh()).balance).toMatchObject({ errorCode: "keychainAccess" })
+      expect(reads).toEqual(["refresh-token"])
+      expect((await desktop.refresh(true)).balance).toMatchObject({ balance: 100 })
+      expect((await desktop.refresh()).balance).toMatchObject({ balance: 100 })
+      expect(reads.filter((key) => key === "refresh-token")).toHaveLength(2)
+    } finally {
+      desktop.close()
+      service.stop()
+      fixture.close()
+    }
+  },
+)
 
 test.each([1, 3600])(
   "two running instances isolate alerts and history when a shared credential changes (expiry %i)",

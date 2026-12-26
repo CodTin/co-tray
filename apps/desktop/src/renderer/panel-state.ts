@@ -27,7 +27,7 @@ export function usePanelState(
   >(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(true)
-  const [retry, setRetry] = useState(0)
+  const [refreshRequest, setRefreshRequest] = useState({ manual: false })
   const generation = useRef(0)
   const verifiedByRefresh = useRef(false)
   const keychainFailed = useRef(false)
@@ -160,7 +160,7 @@ export function usePanelState(
     }
     setRefreshed(apply)
     void rpc.request
-      .refreshPanel({ manual: retry > 0 })
+      .refreshPanel(refreshRequest)
       .then((value) => {
         if (requestGeneration === generation.current) apply(value)
       })
@@ -178,10 +178,10 @@ export function usePanelState(
       active = false
       setRefreshed(undefined)
     }
-  }, [retry, rpc.request, setRefreshed])
-  function refresh() {
+  }, [refreshRequest, rpc.request, setRefreshed])
+  function refresh(manual = false) {
     setRefreshing(true)
-    setRetry((value) => value + 1)
+    setRefreshRequest({ manual })
   }
   useEffect(() => {
     if (!accountOpen) return
@@ -268,7 +268,7 @@ export function usePanelState(
     authErrorCode: authError.errorCode,
     sessions,
     sessionsLoaded,
-    refresh,
+    refresh: () => refresh(true),
     signIn: () => signIn(),
     switchAccount: () => signIn(true),
     cancelSignIn,

@@ -1,6 +1,8 @@
 import { dlopen, FFIType, ptr, toArrayBuffer } from "bun:ffi"
+import { dirname, join } from "node:path"
 
 import { CodedError } from "../errors"
+import { createKeychainAccess, type KeychainAccount } from "./keychain-access"
 
 const keychain = dlopen("/System/Library/Frameworks/Security.framework/Security", {
   SecKeychainFindGenericPassword: {
@@ -18,28 +20,38 @@ const keychain = dlopen("/System/Library/Frameworks/Security.framework/Security"
 const core = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", {
   CFRelease: { args: [FFIType.ptr], returns: FFIType.void },
 })
-const service = Buffer.from("CoTray OAuth")
-const refreshAccount = Buffer.from("refresh-token")
-const secretAccount = Buffer.from("client-secret")
-const identityAccount = Buffer.from("verified-identity")
+const metadata = dlopen(join(dirname(process.execPath), "../Resources/app/native/keychain.dylib"), {
+  keychainRevision: { args: ["buffer", "buffer", "buffer", "usize"], returns: "usize" },
+})
+const service = Buffer.from("CoTray OAuth\0")
 const notFound = -25300
 
-function find(account: Buffer) {
+function revision(key: KeychainAccount) {
+  const bytes = Buffer.alloc(1024)
+  const size = Number(
+    metadata.symbols.keychainRevision(service, Buffer.from(key + "\0"), bytes, bytes.length),
+  )
+  return size ? bytes.toString("base64", 0, size) : undefined
+}
+
+function find(key: KeychainAccount, password = false) {
+  const account = Buffer.from(key)
   const size = new Uint32Array(1)
   const data = new BigUint64Array(1)
   const item = new BigUint64Array(1)
   const status = keychain.symbols.SecKeychainFindGenericPassword(
     null,
-    service.length,
+    service.length - 1,
     ptr(service),
     account.length,
     ptr(account),
-    ptr(size),
-    ptr(data),
+    password ? ptr(size) : null,
+    password ? ptr(data) : null,
     ptr(item),
   )
   if (status === notFound) return undefined
-  if (status !== 0) throw new CodedError("keychainAccess", "Unable to access Keychain")
+  if (status !== 0) throw new CodedError("keychainAccess", "Unable to access Keychain", status)
+  if (!password) return { item: item[0]!, value: undefined }
   try {
     return {
       value: Buffer.from(toArrayBuffer(data[0]!, 0, size[0])).toString("utf8"),
@@ -53,17 +65,18 @@ function find(account: Buffer) {
   }
 }
 
-async function load(account: Buffer) {
-  const result = find(account)
+function read(key: KeychainAccount) {
+  const result = find(key, true)
   if (!result) return undefined
   core.symbols.CFRelease(result.item)
   return result.value
 }
 
-async function save(account: Buffer, value: string) {
+function write(key: KeychainAccount, value: string) {
   if (!value) throw new Error("Invalid refresh token")
+  const existing = find(key)
+  const account = Buffer.from(key)
   const bytes = Buffer.from(value)
-  const existing = find(account)
   let status: number
   if (existing) {
     try {
@@ -81,7 +94,7 @@ async function save(account: Buffer, value: string) {
     try {
       status = keychain.symbols.SecKeychainAddGenericPassword(
         null,
-        service.length,
+        service.length - 1,
         ptr(service),
         account.length,
         ptr(account),
@@ -93,26 +106,19 @@ async function save(account: Buffer, value: string) {
       bytes.fill(0)
     }
   }
-  if (status !== 0) throw new CodedError("keychainSave", "Unable to save token in Keychain")
+  if (status !== 0) throw new CodedError("keychainSave", "Unable to save token in Keychain", status)
 }
 
-async function remove(account: Buffer) {
-  const existing = find(account)
+function remove(key: KeychainAccount) {
+  const existing = find(key)
   if (!existing) return
   try {
-    if (keychain.symbols.SecKeychainItemDelete(existing.item) !== 0)
-      throw new Error("Unable to delete token from Keychain")
+    const status = keychain.symbols.SecKeychainItemDelete(existing.item)
+    if (status !== 0)
+      throw new CodedError("keychainAccess", "Unable to delete token from Keychain", status)
   } finally {
     core.symbols.CFRelease(existing.item)
   }
 }
 
-export const loadRefreshToken = () => load(refreshAccount)
-export const saveRefreshToken = (value: string) => save(refreshAccount, value)
-export const deleteRefreshToken = () => remove(refreshAccount)
-export const loadClientSecret = () => load(secretAccount)
-export const saveClientSecret = (value: string) => save(secretAccount, value)
-export const deleteClientSecret = () => remove(secretAccount)
-export const loadVerifiedIdentity = () => load(identityAccount)
-export const saveVerifiedIdentity = (value: string) => save(identityAccount, value)
-export const deleteVerifiedIdentity = () => remove(identityAccount)
+export const credentials = createKeychainAccess({ revision, read, write, remove })

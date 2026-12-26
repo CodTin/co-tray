@@ -19,16 +19,7 @@ import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
 import { createDesktopRefresh } from "./desktop-refresh"
-import {
-  loadRefreshToken,
-  saveRefreshToken,
-  deleteRefreshToken,
-  saveClientSecret,
-  deleteClientSecret,
-  loadVerifiedIdentity,
-  saveVerifiedIdentity,
-  deleteVerifiedIdentity,
-} from "./keychain"
+import { credentials as keychain } from "./keychain"
 import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from "./launch-at-login"
 import { macOSNotificationCenter } from "./macos-notifications"
 import { notificationRequests, type NotificationCenter } from "./notifications"
@@ -109,16 +100,16 @@ function persistDeviceSettings(patch: Partial<typeof deviceSettings>) {
   return deviceSettings
 }
 const loadReadyRefreshToken = () =>
-  credentialsReady ? loadRefreshToken() : Promise.resolve(undefined)
+  credentialsReady ? keychain.load() : Promise.resolve(undefined)
 const oauth = createOAuthService(
   clientId,
   {
     load: () => loadStableRefreshToken(configFile, loadReadyRefreshToken),
-    save: saveRefreshToken,
-    delete: deleteRefreshToken,
-    loadIdentity: () => loadStableRefreshToken(configFile, loadVerifiedIdentity),
-    saveIdentity: saveVerifiedIdentity,
-    deleteIdentity: deleteVerifiedIdentity,
+    save: keychain.save,
+    delete: keychain.delete,
+    loadIdentity: () => loadStableRefreshToken(configFile, keychain.loadIdentity),
+    saveIdentity: keychain.saveIdentity,
+    deleteIdentity: keychain.deleteIdentity,
   },
   async (url) => {
     if (!openExternal(url)) throw new CodedError("browserStart", "Unable to open browser")
@@ -158,7 +149,7 @@ const refresh = createDesktopRefresh(
         balance: async () => ({ balance: smokeClosedAt ? 10 : 100, rate: 1, assignmentsCount: 0 }),
         sessions: async () => ({ sessions: [], complete: true }),
       }
-    : oauth,
+    : { ...oauth, keychain },
   join(configDir, "history.sqlite"),
   (value) => {
     updateTrayDisplay(value.balance)
@@ -188,8 +179,8 @@ const auth = createDesktopAuth({
     invalidate: () => refresh.invalidate(),
   },
   loadRefreshToken: loadReadyRefreshToken,
-  saveClientSecret,
-  deleteClientSecret,
+  saveClientSecret: keychain.saveClientSecret,
+  deleteClientSecret: keychain.deleteClientSecret,
   onSignedOut: () => {
     clearTrayMetrics()
     if (panel)
@@ -350,7 +341,12 @@ const makeRPC = () =>
         refreshPanel: ({ manual }) => refresh.refresh(manual),
         ...authHandlers,
         ...accountRequests(oauth, refresh),
+        switchAccount: () => {
+          keychain.retry()
+          return auth.switchAccount()
+        },
         signIn: createBundledSignIn(async (credentials) => {
+          keychain.retry()
           const current = signInGeneration
           if (!credentialsReady) {
             try {
@@ -370,6 +366,7 @@ const makeRPC = () =>
         signOut: async () => {
           signInGeneration++
           await initializing?.catch(() => {})
+          keychain.retry()
           await auth.signOut()
         },
         cancelSignIn: async () => {

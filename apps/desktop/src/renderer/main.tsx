@@ -149,7 +149,7 @@ if (location.search === "?dashboard") {
         <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto [&>img]:w-4.75 dark:[&>img]:invert">
           <img src="./gpu.svg" alt="" />
           <strong>CoTray</strong>
-          {signedIn && (
+          {(signedIn || authErrorCode === "keychainAccess") && (
             <button
               aria-label={text("refresh")}
               title={text("refresh")}

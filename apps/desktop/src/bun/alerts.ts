@@ -36,17 +36,22 @@ export function createAlerts(path: string, now = () => new Date()) {
   )
   db.transaction(() => {
     const legacy = db
-      .query<{ account_id: string }, []>(
-        "SELECT account_id FROM alert_states WHERE rule_key = 'rate' AND active = 1",
+      .query<{ account_id: string; rate_limit: number | null }, []>(
+        `SELECT s.account_id, COALESCE(
+          (SELECT threshold FROM alert_events
+            WHERE account_id = s.account_id AND type = 'highRate' ORDER BY id DESC LIMIT 1),
+          CASE WHEN json_valid(r.rules) THEN json_extract(r.rules, '$.rateLimit') END
+        ) AS rate_limit
+        FROM alert_states s LEFT JOIN alert_rules r USING(account_id)
+        WHERE s.rule_key = 'rate' AND s.active = 1`,
       )
       .all()
-    for (const { account_id } of legacy) {
-      const limit = rules(account_id).rateLimit
-      if (limit != null)
-        db.run("UPDATE alert_states SET rule_key = ? WHERE account_id = ? AND rule_key = 'rate'", [
-          `rate:${limit}`,
-          account_id,
-        ])
+    for (const { account_id, rate_limit } of legacy) {
+      if (rate_limit != null && Number.isFinite(rate_limit))
+        db.run(
+          "UPDATE OR REPLACE alert_states SET rule_key = ? WHERE account_id = ? AND rule_key = 'rate'",
+          [`rate:${rate_limit}`, account_id],
+        )
     }
   })()
   function prune(accountId: string, at = now()) {

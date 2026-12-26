@@ -421,6 +421,31 @@ test("upgrading preserves an active rate limit even after clearing history", () 
   }
 })
 
+test("upgrading never attributes an older rate alert to a newly saved limit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-change-"))
+  const path = join(dir, "history.sqlite")
+  const now = new Date().toISOString()
+  let alerts = createAlerts(path)
+  try {
+    alerts.setRules("a", { ...alerts.rules("a"), rateEnabled: true, rateLimit: 5 })
+    alerts.transition("a", "rate", true, {
+      type: "highRate",
+      value: 6,
+      threshold: 5,
+      occurredAt: now,
+    })
+    alerts.setRules("a", { ...alerts.rules("a"), rateLimit: 10 })
+    alerts.close()
+    alerts = createAlerts(path)
+    expect(alerts.active("a")).toEqual([])
+    alerts.observeRate("a", 11, now)
+    expect(alerts.events("a").map((event) => event.threshold)).toEqual([5, 10])
+  } finally {
+    alerts.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("rate alerts use fresh valid measurements and rearm at the limit", () => {
   const dir = mkdtempSync(join(tmpdir(), "co-tray-rate-"))
   const alerts = createAlerts(

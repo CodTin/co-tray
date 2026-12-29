@@ -1,0 +1,314 @@
+.session-browser {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.session-filters {
+  display: grid;
+  grid-template-columns: minmax(140px, 2fr) minmax(96px, 1fr) minmax(110px, 1.3fr) repeat(
+      2,
+      minmax(140px, 1fr)
+    ) auto;
+  align-items: end;
+  gap: 8px;
+  margin-block: 14px 18px;
+}
+
+.session-filters label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.session-filters :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  color: var(--ink);
+}
+
+.session-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 0 16px 14px;
+}
+
+.session-search {
+  display: block;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.session-search svg {
+  position: absolute;
+  inset: 50% auto auto 9px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.sessions .session-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.session-search input[type="search"] {
+  padding-left: 30px;
+  width: 100%;
+  min-width: 0;
+}
+
+.session-distribution {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.session-distribution p,
+.session-distribution div + div {
+  color: var(--muted);
+}
+
+.session-distribution div {
+  display: flex;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.session-distribution b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.session-empty {
+  padding: 20px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.session-browser .sessions {
+  overflow: clip;
+}
+
+.session-table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: left;
+}
+
+.session-table th:first-child {
+  width: 22%;
+}
+
+.session-table.summary th:first-child {
+  width: 48%;
+}
+
+.session-table th[data-column="createdAt"] {
+  width: 106px;
+}
+
+.session-table.summary th[data-column="createdAt"] {
+  width: 25%;
+}
+
+.session-table th[data-column="status"] {
+  width: 11%;
+}
+
+.session-table th[data-column="hardware"] {
+  width: 14%;
+}
+
+.session-table.summary th[data-column="hardware"] {
+  width: auto;
+}
+
+.session-table thead th {
+  padding-block: 4px;
+}
+
+.session-table th button,
+.session-table .session-detail {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  width: 100%;
+  min-height: 26px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: inherit;
+  font-weight: 500;
+}
+
+.session-table th button:hover,
+.session-table th[aria-sort] button {
+  background: transparent;
+  color: var(--ink);
+}
+
+.session-table th[aria-sort] button {
+  font-weight: 600;
+}
+
+.session-table th svg {
+  flex-shrink: 0;
+}
+
+.session-table th[aria-sort="ascending"] svg {
+  transform: rotate(180deg);
+}
+
+.session-table th[data-column="createdAt"] button {
+  justify-content: flex-end;
+}
+
+.session-table .session-row {
+  position: relative;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.session-table .session-row:hover {
+  background: var(--hover);
+}
+
+.session-table .session-row[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+
+.session-table .session-detail,
+.session-table .session-detail:hover {
+  display: block;
+  background: transparent;
+  color: var(--ink);
+}
+
+.session-detail::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.session-detail b,
+.session-detail small,
+.session-detail .name-prefix,
+.session-table .device {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-detail b {
+  font-weight: 550;
+}
+
+.session-detail b:has(.name-prefix) {
+  display: flex;
+}
+
+.session-detail b span {
+  white-space: pre;
+}
+
+.session-detail small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.session-table .session-duration {
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-table .session-details-cell {
+  padding: 0;
+}
+
+.session-details {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.session-details strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  color: var(--ink);
+}
+
+.detail-actions button:last-child {
+  margin-left: auto;
+}
+
+@container (width < 790px) {
+  .session-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .session-table :is(th, td) {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  .session-table th:first-child {
+    width: 20%;
+  }
+
+  .session-table th[data-column="createdAt"] {
+    width: 88px;
+  }
+}
+
+@container (width < 500px) {
+  .session-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .session-browser .sessions {
+    overflow-x: auto;
+  }
+
+  .session-table {
+    min-width: 580px;
+  }
+}
+
+.overview-sessions .session-row td {
+  padding-block: 6px;
+}
+
+.overview-sessions .session-table :is(th, td):first-child {
+  padding-left: 18px;
+}
+
+.overview-sessions .session-table :is(th, td):last-child {
+  padding-right: 18px;
+}

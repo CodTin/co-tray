@@ -29,7 +29,7 @@ function select(key) {
   update()
   for (const button of document.querySelectorAll("nav button"))
     button.setAttribute("aria-pressed", String(button.dataset.key === key))
-  output.textContent = "320 × 510 · Simulated RPC"
+  output.textContent = "320 × 200 · Simulated RPC"
   frame.src = "/?data=" + key
 }
 for (const [key, label] of Object.entries(cases)) {
@@ -47,12 +47,13 @@ zoom.onclick = () => {
 }
 document.querySelector("#reset").onclick = () => select(url.searchParams.get("data"))
 window.addEventListener("message", (e) => {
-  if (
-    e.source === frame.contentWindow &&
-    e.origin === location.origin &&
-    ["Open Dashboard", "Quit"].includes(e.data)
-  )
-    output.textContent = "RPC received · " + e.data
+  if (e.source !== frame.contentWindow || e.origin !== location.origin) return
+  if (e.data === "Open Dashboard") output.textContent = "RPC received · " + e.data
+  if (Number.isFinite(e.data?.height)) {
+    const height = Math.min(380, Math.max(120, e.data.height))
+    frame.parentElement.style.height = height + "px"
+    output.textContent = "320 × " + height + " · Simulated RPC"
+  }
 })
 const requested = url.searchParams.get("data")
 select(Object.hasOwn(cases, requested) ? requested : "demo")

@@ -1,0 +1,121 @@
+.resources {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.resources > :is(p, output):not([data-resource-inventory-note]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 110px;
+  background: var(--surface-subtle);
+  border-radius: 12px;
+}
+
+[data-resource-inventory-note] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.resource-group {
+  overflow: clip;
+}
+
+.resource-group h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
+.resource-group h2 span {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.resource-group table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+.resource-group table th,
+.resource-group table td {
+  padding: 7px 16px;
+}
+
+.resource-group table th {
+  padding-block: 3px;
+}
+
+.resource-group th button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: inherit;
+  font-size: inherit;
+  min-height: 26px;
+}
+
+.resource-group th button:hover,
+.resource-group th[aria-sort] button {
+  background: transparent;
+  color: var(--ink);
+}
+
+.resource-group th button svg {
+  transform: rotate(90deg);
+  opacity: 0;
+}
+
+.resource-group th[aria-sort="ascending"] svg {
+  transform: rotate(-90deg);
+}
+
+.resource-group th:is([aria-sort], :hover, :focus-within) svg {
+  opacity: 1;
+}
+
+.resource-group td:first-child {
+  font-weight: 550;
+}
+
+.resource-group td:nth-child(2),
+.resource-group .eligibility {
+  color: var(--muted);
+}
+
+.resource-group .eligibility {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  vertical-align: middle;
+}
+
+[data-eligibility="eligible"] .eligibility {
+  color: var(--success);
+}
+
+[data-eligibility="unknown"] .eligibility {
+  color: var(--warning);
+}
+
+[data-eligibility-conflict] {
+  display: block;
+  color: var(--muted);
+  margin-top: 2px;
+  font-size: 12px;
+}

@@ -316,3 +316,76 @@ test("closing details keeps search filter and selected row state", () => {
   expect(alpha.getAttribute("aria-pressed")).toBe("true")
   expect(list.scrollTop).toBe(37)
 })
+
+test("compact sessions localize columns and let users recover metadata and empty filters", () => {
+  render(
+    <Sessions
+      zh
+      updatedAt={null}
+      frozenAt={null}
+      rows={[{ name: "模型", endpoint: "runtime-1234", hardware: "GPU", runtimeVersion: "v1" }]}
+    />,
+  )
+  expect(screen.getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+    "名称",
+    "硬件",
+    "时长",
+  ])
+  expect(screen.getByText("未知")).toBeTruthy()
+  const trigger = screen.getByRole("button", { name: /查看详情 模型/ })
+  fireEvent.click(trigger)
+  const details = screen.getByRole("region", { name: "会话详情" })
+  expect(details.textContent).toContain("版本: v1")
+  expect(details.textContent).toContain("首次观测: 未知")
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(document.activeElement).toBe(trigger)
+  fireEvent.change(screen.getByRole("searchbox", { name: "搜索会话" }), {
+    target: { value: "missing" },
+  })
+  expect(screen.getByText("没有符合筛选条件的会话。")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }))
+  expect(screen.getByText("模型")).toBeTruthy()
+})
+
+test("session history sorts by the displayed observation or reliable duration, keeping unknowns last", () => {
+  render(
+    <SessionBrowser
+      view="history"
+      rows={[
+        {
+          name: "Short",
+          endpoint: "a",
+          hardware: "CPU",
+          lastObservedAt: "2026-01-01T01:00:00Z",
+          createdAt: "2026-01-01T00:00:00Z",
+          endedAt: "2026-01-01T01:00:00Z",
+        },
+        {
+          name: "Long",
+          endpoint: "b",
+          hardware: "GPU",
+          lastObservedAt: "2026-01-02T02:00:00Z",
+          createdAt: "2026-01-02T00:00:00Z",
+          endedAt: "2026-01-02T02:00:00Z",
+        },
+        { name: "Unconfirmed", endpoint: "c", hardware: "GPU", createdAt: "2025-12-31T00:00:00Z" },
+      ]}
+    />,
+  )
+  const rows = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("b")?.textContent)
+  expect(rows()).toEqual(["Long", "Short", "Unconfirmed"])
+  fireEvent.click(screen.getByRole("button", { name: "Last seen" }))
+  expect(rows()).toEqual(["Short", "Long", "Unconfirmed"])
+  const duration = screen.getByRole("button", { name: "Duration" })
+  fireEvent.click(duration)
+  expect(rows()).toEqual(["Short", "Long", "Unconfirmed"])
+  fireEvent.click(duration)
+  expect(rows()).toEqual(["Long", "Short", "Unconfirmed"])
+  expect(screen.getByRole("columnheader", { name: "Duration" }).getAttribute("aria-sort")).toBe(
+    "descending",
+  )
+})

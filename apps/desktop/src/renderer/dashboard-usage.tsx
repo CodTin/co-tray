@@ -5,6 +5,7 @@ import type { ErrorCode } from "../errors"
 import { type DesktopRPC, type HistoryResponse } from "../rpc"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { navigationIntentKey, type DashboardNavigationIntent } from "./dashboard-pages"
+import { DesktopIcon } from "./desktop-icon"
 import { hasHistoryRecords, normalizeHistoryResponse } from "./history-data"
 import { historyQueryRange, isDateRangeSelection, type DateRangeSelection } from "./history-range"
 import { UsageBalanceChange } from "./usage-balance-change"
@@ -118,6 +119,7 @@ export function UsagePage({
 
   const controls = (
     <div
+      className="usage-controls"
       onFocus={() => {
         pendingChart.current = null
       }}
@@ -143,6 +145,8 @@ export function UsagePage({
             {t("startDate")}{" "}
             <input
               type="date"
+              aria-invalid={customRangeInvalid}
+              aria-describedby={customRangeInvalid ? "usage-range-error" : undefined}
               value={startDate}
               onChange={(event) => setStartDate(event.target.value)}
             />
@@ -151,20 +155,30 @@ export function UsagePage({
             {t("endDate")}{" "}
             <input
               type="date"
+              aria-invalid={customRangeInvalid}
+              aria-describedby={customRangeInvalid ? "usage-range-error" : undefined}
               value={endDate}
               onChange={(event) => setEndDate(event.target.value)}
             />
           </label>
-          {customRangeInvalid && <span role="alert">{t("startDateMustBeBeforeEndDate")}</span>}
         </>
       )}
+      {state === "ready" &&
+        result &&
+        (result.samples.length || result.balances.length) > 1 &&
+        dateRange !== "custom" && <span className="chart-instructions">{t("dragToZoom")}</span>}
     </div>
   )
 
   let content: React.ReactNode
-  if (!signedIn) content = <p>{t("comingSoon")}</p>
+  if (!signedIn) content = active ? <p>{t("signInToViewAccountMetrics")}</p> : null
   else if (customRangePending) content = <output>{t("customDatesRequired")}</output>
-  else if (customRangeInvalid) content = <output>{t("startDateMustBeBeforeEndDate")}</output>
+  else if (customRangeInvalid)
+    content = (
+      <p role="alert" id="usage-range-error">
+        {t("startDateMustBeBeforeEndDate")}
+      </p>
+    )
   else if (state === "loading") content = <output>{t("loadingHistory")}</output>
   else if (state === "empty") content = <p>{t("noHistoryForThisDateRangeYet")}</p>
   else if (state === "error")
@@ -195,7 +209,14 @@ export function UsagePage({
       }
     >
       {controls}
-      {content}
+      {state === "ready" || customRangePending || customRangeInvalid ? (
+        content
+      ) : (
+        <div className="dashboard-placeholder usage-placeholder surface">
+          <DesktopIcon name="trend" size={24} />
+          {content}
+        </div>
+      )}
     </div>
   )
 }

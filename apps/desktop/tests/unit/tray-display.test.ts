@@ -62,3 +62,17 @@ test("icon-only has no title and balance-only shows balance", () => {
   expect(trayDisplayText("icon-only", { balance: 4 })).toBe("")
   expect(trayDisplayText("balance-only", { balance: 4 })).toBe("4.00 CU")
 })
+
+test("only a cached value for the failed metric carries the menu bar warning", () => {
+  const snapshot = { balance: 0, rate: 2.4, assignmentsCount: 1, rateError: "offline" }
+  expect(trayDisplayText("icon+rate", snapshot)).toBe("2.40 CU/h !")
+  expect(trayDisplayText("icon+balance", snapshot)).toBe("0.00 CU")
+  expect(
+    trayDisplayText("balance-only", { ...snapshot, balanceErrorCode: "balanceUnavailable" }),
+  ).toBe("0.00 CU !")
+  expect(trayDisplayText("icon+assignments", { ...snapshot, assignmentsError: "offline" })).toBe(
+    "1 !",
+  )
+  expect(trayDisplayText("icon+rate", { rateError: "offline" })).toBe("—")
+  expect(trayDisplayText("icon-only", snapshot)).toBe("")
+})

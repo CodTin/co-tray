@@ -5,7 +5,10 @@ import {
   hardwareDistribution as buildHardwareDistribution,
   sessionHardwareType,
 } from "../session-hardware"
-import { Duration } from "./duration"
+import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { Duration, durationSeconds } from "./duration"
+
+import "./sessions.css"
 
 export { sessionHardwareType } from "../session-hardware"
 
@@ -74,37 +77,70 @@ export function hardwareDistribution(rows: SessionTableRow[]) {
   return buildHardwareDistribution(uniqueSessionRows(rows))
 }
 
-const activeColumns = [
-  ["name", "Name"],
-  ["hardware", "Device"],
-  ["runtimeSpec", "Memory/spec"],
-  ["firstObservedAt", "First seen"],
-  ["lastObservedAt", "Last seen"],
-  ["createdAt", "Duration"],
-] as const
-const historyColumns = [
-  ["name", "Name"],
-  ["hardware", "Device"],
-  ["runtimeSpec", "Memory/spec"],
-  ["firstObservedAt", "First seen"],
-  ["lastObservedAt", "Last seen"],
-  ["createdAt", "Duration"],
-  ["status", "Status"],
-] as const
-type Column = (typeof activeColumns)[number][0] | (typeof historyColumns)[number][0]
+const columnTitles = {
+  name: "sessionName",
+  hardware: "device",
+  runtimeSpec: "memorySpec",
+  firstObservedAt: "firstSeen",
+  lastObservedAt: "lastSeen",
+  createdAt: "sessionDuration",
+  status: "sessionStatus",
+} as const satisfies Record<string, TranslationKey>
 
-function sessionScope(filters: SessionFilters) {
+type Column = keyof typeof columnTitles
+const summaryColumns: Column[] = ["name", "hardware", "createdAt"]
+const activeColumns: Column[] = [
+  "name",
+  "hardware",
+  "runtimeSpec",
+  "firstObservedAt",
+  "lastObservedAt",
+  "createdAt",
+]
+const historyColumns: Column[] = [...activeColumns, "status"]
+const statusLabels = {
+  Active: "sessionActive",
+  "Last seen": "sessionLastSeen",
+  Ended: "sessionEnded",
+} as const satisfies Record<SessionStatus, TranslationKey>
+
+function sessionScope(filters: SessionFilters, zh: boolean) {
+  if (zh) {
+    if (filters.startDate && filters.endDate) return `${filters.startDate} 至 ${filters.endDate}`
+    if (filters.startDate) return `${filters.startDate} 起`
+    if (filters.endDate) return `截至 ${filters.endDate}`
+    return "全部记录"
+  }
   if (!filters.startDate && !filters.endDate) return "all recorded observations"
   if (filters.startDate && filters.endDate) return `${filters.startDate} to ${filters.endDate}`
   if (filters.startDate) return `from ${filters.startDate}`
   return `through ${filters.endDate}`
 }
 
+function SearchIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    >
+      <circle cx="6.8" cy="6.8" r="4.9" />
+      <path d="m10.5 10.5 3.7 3.7" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 function HardwareDistribution({
   rows,
   filters,
   source,
+  zh,
 }: {
+  zh: boolean
   rows: SessionTableRow[]
   filters: SessionFilters
   source?: HardwareDistribution
@@ -117,31 +153,26 @@ function HardwareDistribution({
       ? buildHardwareDistribution(sourceRows)
       : source
     : hardwareDistribution(rows)
+  const title = translateDashboard("hardwareDistribution", zh)
+  const count = distribution.totalEndpoints
+  const scope = sessionScope(filters, zh)
   return (
-    <section
-      className="mb-4 rounded-lg bg-[#ffffff80] p-3 dark:bg-[#ffffff0d]"
-      aria-label="Hardware distribution"
-    >
-      <h2 className="font-semibold">Hardware distribution</h2>
-      <p className="mt-1 text-xs text-[#62646d] dark:text-[#b3b5bf]">
-        {distribution.totalEndpoints} distinct endpoint
-        {distribution.totalEndpoints === 1 ? "" : "s"} in {sessionScope(filters)}. Utilization is
-        not estimated.
+    <section className="surface session-distribution" aria-label={title}>
+      <h2>{title}</h2>
+      <p>
+        {zh
+          ? `${scope}，共 ${count} 个不同的端点。未估算利用率。`
+          : `${count} distinct endpoint${count === 1 ? "" : "s"} in ${scope}. Utilization is not estimated.`}
       </p>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {Object.entries(distribution.byType).map(([type, count]) => (
-          <span key={type}>
-            {type}: {count}
-          </span>
-        ))}
-      </div>
-      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {Object.entries(distribution.byModel).map(([model, count]) => (
-          <span key={model}>
-            {model}: {count}
-          </span>
-        ))}
-      </div>
+      {[distribution.byType, distribution.byModel].map((group, index) => (
+        <div key={index}>
+          {Object.entries(group).map(([name, value]) => (
+            <span key={name}>
+              {name === "Unknown" ? translateDashboard("unknown", zh) : name}: <b>{value}</b>
+            </span>
+          ))}
+        </div>
+      ))}
     </section>
   )
 }
@@ -154,7 +185,9 @@ export function SessionBrowser({
   hardwareDistribution: sourceDistribution,
   filters: controlledFilters,
   onFiltersChange,
+  zh = false,
 }: {
+  zh?: boolean
   rows: SessionTableRow[]
   updatedAt?: number | null
   frozenAt?: number | null
@@ -163,6 +196,7 @@ export function SessionBrowser({
   filters?: SessionFilters
   onFiltersChange?: (filters: SessionFilters) => void
 }) {
+  const t = (key: TranslationKey) => translateDashboard(key, zh)
   const [localFilters, setLocalFilters] = useState<SessionFilters>(emptyFilters)
   const filters = controlledFilters ?? localFilters
   const setFilters = (next: SessionFilters) => {
@@ -182,42 +216,38 @@ export function SessionBrowser({
   const history = view === "history"
   return (
     <div className="session-browser">
-      <div className="mb-4 flex flex-wrap items-end gap-2" aria-label="Session filters">
-        <label className="min-w-45 text-sm">
-          Search sessions
-          <input
-            type="search"
-            value={filters.query}
-            data-dashboard-search
-            aria-label="Search sessions"
-            onChange={(event) => update("query", event.target.value)}
-            className="mt-1 block w-full rounded border border-[#15182933] bg-transparent p-1.5 dark:border-[#ffffff33]"
-          />
+      <fieldset className="session-filters" aria-label={t("sessionFilters")}>
+        <label>
+          {t("searchSessions")}
+          <span className="session-search">
+            <SearchIcon />
+            <input
+              type="search"
+              aria-keyshortcuts="Meta+f"
+              value={filters.query}
+              data-dashboard-search
+              onChange={(event) => update("query", event.target.value)}
+            />
+          </span>
         </label>
-        <label className="text-sm">
-          Type
-          <select
-            value={filters.type}
-            aria-label="Type"
-            onChange={(event) => update("type", event.target.value)}
-            className="mt-1 block rounded border border-[#15182933] bg-transparent p-1.5 dark:border-[#ffffff33]"
-          >
-            <option value="">All types</option>
+        <label>
+          {t("hardwareType")}
+          <select value={filters.type} onChange={(event) => update("type", event.target.value)}>
+            <option value="">{t("allTypes")}</option>
             <option value="CPU">CPU</option>
             <option value="GPU">GPU</option>
             <option value="TPU">TPU</option>
-            <option value="Unknown">Unknown</option>
+            <option value="Unknown">{t("unknown")}</option>
           </select>
         </label>
-        <label className="text-sm">
-          Model
+        <label>
+          {t("model")}
           <select
             value={filters.model}
-            aria-label="Model"
+            title={filters.model}
             onChange={(event) => update("model", event.target.value)}
-            className="mt-1 block max-w-45 rounded border border-[#15182933] bg-transparent p-1.5 dark:border-[#ffffff33]"
           >
-            <option value="">All models</option>
+            <option value="">{t("allModels")}</option>
             {models.map((model) => (
               <option key={model} value={model}>
                 {model}
@@ -225,37 +255,29 @@ export function SessionBrowser({
             ))}
           </select>
         </label>
-        <label className="text-sm">
-          From date
+        <label>
+          {t("fromDate")}
           <input
             type="date"
             value={filters.startDate}
-            aria-label="From date"
             onChange={(event) => update("startDate", event.target.value)}
-            className="mt-1 block rounded border border-[#15182933] bg-transparent p-1.5 dark:border-[#ffffff33]"
           />
         </label>
-        <label className="text-sm">
-          To date
+        <label>
+          {t("toDate")}
           <input
             type="date"
             value={filters.endDate}
-            aria-label="To date"
             onChange={(event) => update("endDate", event.target.value)}
-            className="mt-1 block rounded border border-[#15182933] bg-transparent p-1.5 dark:border-[#ffffff33]"
           />
         </label>
-        <button
-          type="button"
-          aria-label="Reset filters"
-          onClick={() => setFilters(emptyFilters)}
-          className="rounded p-1.5 text-sm hover:bg-[#282b4010] dark:hover:bg-[#ffffff12]"
-        >
-          Reset filters
+        <button type="button" onClick={() => setFilters(emptyFilters)}>
+          {t("resetFilters")}
         </button>
-      </div>
+      </fieldset>
       {history && (
         <HardwareDistribution
+          zh={zh}
           rows={filtered}
           filters={filters}
           {...(sourceDistribution ? { source: sourceDistribution } : {})}
@@ -263,6 +285,7 @@ export function SessionBrowser({
       )}
       {filtered.length ? (
         <Sessions
+          zh={zh}
           rows={filtered}
           view={view}
           updatedAt={updatedAt}
@@ -270,26 +293,25 @@ export function SessionBrowser({
           hideFilters
         />
       ) : (
-        <p>No sessions match these filters.</p>
+        <p className="session-empty surface">{t("noMatchingSessions")}</p>
       )}
     </div>
   )
 }
 
-function observedTime(value: string | undefined) {
-  if (!value || !Number.isFinite(Date.parse(value))) return "Unknown"
-  return new Date(value).toLocaleString()
+function observedTime(value: string | undefined, zh: boolean) {
+  if (!value || !Number.isFinite(Date.parse(value))) return translateDashboard("unknown", zh)
+  return new Date(value).toLocaleString(zh ? "zh-CN" : "en")
 }
 
 function statusOf(row: SessionTableRow, history: boolean): SessionStatus {
   return row.status ?? (history ? "Last seen" : "Active")
 }
 
-function runtimeSpecText(value: RuntimeSpec | undefined) {
-  if (!value) return "Unknown"
-  return [value.variant, value.accelerator, value.shape].every(Boolean)
+function runtimeSpecText(value: RuntimeSpec | undefined, zh: boolean) {
+  return value && [value.variant, value.accelerator, value.shape].every(Boolean)
     ? `${value.variant} / ${value.accelerator} / ${value.shape}`
-    : "Unknown"
+    : translateDashboard("unknown", zh)
 }
 
 function hardwareKind(value: string) {
@@ -302,7 +324,9 @@ export function Sessions({
   updatedAt,
   view = "active",
   hideFilters = false,
+  zh = false,
 }: {
+  zh?: boolean
   updatedAt: number | null
   rows: SessionTableRow[]
   frozenAt: number | null
@@ -310,7 +334,9 @@ export function Sessions({
   hideFilters?: boolean
 }) {
   const history = view === "history"
-  const columns = history ? historyColumns : activeColumns
+  const t = (key: TranslationKey) => translateDashboard(key, zh)
+  const summary = !history && !hideFilters
+  const columns = history ? historyColumns : summary ? summaryColumns : activeColumns
   const [sort, setSort] = useState<{ key: Column; ascending: boolean }>({
     key: history ? "lastObservedAt" : "createdAt",
     ascending: false,
@@ -322,7 +348,7 @@ export function Sessions({
   const trigger = useRef<HTMLButtonElement>(null)
   const scrollContainer = useRef<HTMLDivElement>(null)
   const scrollBeforeClose = useRef<number | null>(null)
-  const [copyStatus, setCopyStatus] = useState("")
+  const [copyStatus, setCopyStatus] = useState<TranslationKey | null>(null)
   const closeDetails = () => {
     scrollBeforeClose.current = scrollContainer.current?.scrollTop ?? null
     setDetailsOpen(false)
@@ -343,9 +369,23 @@ export function Sessions({
     window.addEventListener("keydown", close)
     return () => window.removeEventListener("keydown", close)
   }, [selected, detailsOpen])
-  const now = updatedAt ?? Number.MAX_SAFE_INTEGER
+  const [openedAt] = useState(Date.now)
+  const now = updatedAt ?? openedAt
+  const specLabel = (spec?: RuntimeSpec) =>
+    spec?.shape === "SHAPE_STANDARD"
+      ? t("standard")
+      : spec?.shape === "SHAPE_HIGHMEM"
+        ? t("highMemory")
+        : runtimeSpecText(spec, zh)
+  const durationInput = (row: SessionTableRow) => ({
+    createdAt: row.createdAt,
+    endedAt: history ? row.endedAt : undefined,
+    estimated: row.estimated,
+    frozenAt: frozenAt ?? undefined,
+    requireEnd: history,
+  })
+  const needle = search.trim().toLocaleLowerCase()
   const filtered = rows.filter((row) => {
-    const needle = search.trim().toLocaleLowerCase()
     const matchesSearch =
       !needle ||
       [row.name, row.endpoint, row.hardware].some((value) =>
@@ -359,247 +399,235 @@ export function Sessions({
     const { key, ascending } = sort
     const direction = ascending ? 1 : -1
     if (key === "createdAt" || key === "firstObservedAt" || key === "lastObservedAt") {
-      const leftValue = key === "createdAt" ? a.createdAt : a[key]
-      const rightValue = key === "createdAt" ? b.createdAt : b[key]
-      const left = Date.parse(leftValue ?? "")
-      const right = Date.parse(rightValue ?? "")
-      const leftKnown = Number.isFinite(left) && (key !== "createdAt" || left <= now)
-      const rightKnown = Number.isFinite(right) && (key !== "createdAt" || right <= now)
+      const time = (row: SessionTableRow) =>
+        key === "createdAt" ? durationSeconds(durationInput(row), now) : Date.parse(row[key] ?? "")
+      const left = time(a)
+      const right = time(b)
+      const leftKnown = Number.isFinite(left)
+      const rightKnown = Number.isFinite(right)
       if (leftKnown !== rightKnown) return Number(rightKnown) - Number(leftKnown)
       if (!leftKnown || !rightKnown) return 0
-      return direction * (right - left)
+      return direction * (left - right)
     }
     const value = (row: SessionTableRow) =>
       key === "status"
-        ? statusOf(row, history)
+        ? t(statusLabels[statusOf(row, history)])
         : key === "runtimeSpec"
-          ? runtimeSpecText(row.runtimeSpec)
+          ? specLabel(row.runtimeSpec)
           : (row[key] ?? "")
     return direction * value(a).localeCompare(value(b))
   })
+  const copy = async (value: string, message: "nameCopied" | "idCopied") => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopyStatus(message)
+    } catch {
+      setCopyStatus("copyFailed")
+    }
+  }
   return (
-    <div
-      ref={scrollContainer}
-      className="sessions mb-2 min-h-0 scrollbar-thin overflow-auto [@media(max-height:350px)]:max-h-45 [@media(max-height:350px)]:shrink-0 [@media(max-width:220px)]:max-h-45 [@media(max-width:220px)]:shrink-0"
-    >
+    <div ref={scrollContainer} className={hideFilters ? "sessions surface" : "sessions"}>
       {!hideFilters && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-          <label className="flex min-w-36 flex-1 items-center gap-1.5">
-            <span className="sr-only">Search sessions</span>
+        <div className="session-tools">
+          <label className="session-search">
+            <SearchIcon />
             <input
               type="search"
-              aria-label="Search sessions"
+              aria-keyshortcuts="Meta+f"
+              aria-label={t("searchSessions")}
               data-dashboard-search="sessions"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search sessions"
-              className="min-w-0 flex-1 rounded border border-[#1518291a] bg-transparent px-2 py-1 dark:border-[#ffffff1a]"
+              placeholder={t("searchSessions")}
             />
           </label>
-          <label className="flex items-center gap-1.5">
-            <span className="sr-only">Filter hardware</span>
-            <select
-              aria-label="Filter hardware"
-              value={hardwareFilter}
-              onChange={(event) => setHardwareFilter(event.target.value)}
-              className="rounded border border-[#1518291a] bg-transparent px-2 py-1 dark:border-[#ffffff1a]"
-            >
-              <option value="all">All hardware</option>
-              <option value="CPU">CPU</option>
-              <option value="GPU">GPU</option>
-              <option value="TPU">TPU</option>
-            </select>
-          </label>
+          <select
+            aria-label={t("filterHardware")}
+            value={hardwareFilter}
+            onChange={(event) => setHardwareFilter(event.target.value)}
+          >
+            <option value="all">{t("allHardware")}</option>
+            <option value="CPU">CPU</option>
+            <option value="GPU">GPU</option>
+            <option value="TPU">TPU</option>
+          </select>
           <button
             type="button"
-            aria-label="Reset filters"
+            aria-label={t("resetFilters")}
+            title={t("resetFilters")}
             onClick={() => {
               setSearch("")
               setHardwareFilter("all")
             }}
-            className="rounded p-1.5 hover:bg-[#282b4010] dark:hover:bg-[#ffffff12]"
           >
-            Reset filters
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 16 16"
+              width="15"
+              height="15"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M2.5 2.5v4h4M3 6a5.5 5.5 0 1 1 .5 5.3" />
+            </svg>
+            <span>{t("resetFilters")}</span>
           </button>
         </div>
       )}
-      <table
-        className="w-full table-fixed border-separate border-spacing-0 text-xs text-[#62646d] dark:text-[#b3b5bf] [&_tbody_tr+tr_td]:border-t [&_tbody_tr+tr_td]:border-[#1518291a] dark:[&_tbody_tr+tr_td]:border-[#ffffff1a] [&_td]:py-2.25 [&_td]:text-left [&_td]:wrap-anywhere [&_td_b]:font-[550] [&_td_small]:mt-0.75 [&_td_small]:block [&_td_small]:overflow-hidden [&_td_small]:text-[11px] [&_td_small]:text-ellipsis [&_td_small]:whitespace-nowrap [&_td:first-child]:pr-2 [&_td:last-child]:text-right [&_td:last-child]:font-mono [&_td:last-child]:text-xs [&_th]:sticky [&_th]:top-0 [&_th]:bg-[#f5f6f8] [&_th]:text-left [&_th]:text-[11px] [&_th]:font-normal dark:[&_th]:bg-[#202127] [&_th:first-child]:w-[30%] [&_th:last-child]:w-[18%]"
-        aria-label="Sessions"
-      >
-        <thead>
-          <tr>
-            {columns.map(([key, title]) => (
-              <th
-                key={key}
-                className="[&[aria-sort]:not([aria-sort=none])_button]:font-[650]"
-                aria-sort={
-                  sort.key === key ? (sort.ascending ? "ascending" : "descending") : "none"
-                }
-              >
-                <button
-                  className="inline-flex w-full cursor-pointer items-center gap-0.75 rounded-[7px] bg-transparent p-1.5 px-0 py-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-                  onClick={() => setSort({ key, ascending: key !== sort.key || !sort.ascending })}
+      {!sorted.length ? (
+        <p className="session-empty">{t("noMatchingSessions")}</p>
+      ) : (
+        <table
+          className={summary ? "session-table summary" : "session-table"}
+          aria-label={t("sessions")}
+        >
+          <thead>
+            <tr>
+              {columns.map((key) => (
+                <th
+                  key={key}
+                  scope="col"
+                  data-column={key}
+                  aria-sort={
+                    sort.key === key ? (sort.ascending ? "ascending" : "descending") : undefined
+                  }
                 >
-                  {title}
-                  {sort.key === key && <span aria-hidden="true">{sort.ascending ? "↑" : "↓"}</span>}
-                </button>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map((row) => {
-            const status = statusOf(row, history)
-            const historyAt = row.lastObservedAt ? Date.parse(row.lastObservedAt) : Number.NaN
-            const durationFrozenAt = history && Number.isFinite(historyAt) ? historyAt : frozenAt
-            return (
-              <Fragment key={row.endpoint}>
-                <tr
-                  className="session-row relative hover:bg-[#282b4010] dark:hover:bg-[#ffffff12]"
-                  aria-selected={selected === row.endpoint ? "true" : "false"}
-                >
-                  <td>
-                    <button
-                      className="session-detail block w-full min-w-0 cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-140 ease-out after:absolute after:inset-0 after:content-[''] hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12] [&_b]:flex [&_b]:max-w-full [&_b]:overflow-hidden [&_b]:text-ellipsis [&_b]:whitespace-nowrap"
-                      ref={selected === row.endpoint ? trigger : undefined}
-                      onClick={() => {
-                        setCopyStatus("")
-                        if (selected === row.endpoint && detailsOpen) closeDetails()
-                        else {
-                          setSelected(row.endpoint)
-                          setDetailsOpen(true)
-                        }
-                      }}
-                      aria-expanded={selected === row.endpoint && detailsOpen}
-                      aria-pressed={selected === row.endpoint}
-                      aria-label={`Details for ${row.name.trim() || "Unnamed session"}, ${row.endpoint}`}
-                    >
-                      <b title={row.name}>
-                        {row.name.trim().length > 20 ? (
-                          <>
-                            <span className="name-prefix min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                              {row.name.trim().slice(0, -12)}
-                            </span>
-                            <span className="name-suffix shrink-0">
-                              {row.name.trim().slice(-12)}
-                            </span>
-                          </>
-                        ) : (
-                          row.name.trim() || "Unnamed session"
-                        )}
-                      </b>
-                    </button>
-                    <small title={row.endpoint}>
-                      {row.endpoint.length > 16
-                        ? row.endpoint.slice(0, 3) + "…" + row.endpoint.slice(-12)
-                        : row.endpoint}
-                    </small>
-                  </td>
-                  <td title={row.hardware}>
-                    <span className="device block overflow-hidden text-ellipsis whitespace-nowrap">
-                      {row.hardware
-                        .replace(/^NVIDIA\s+/i, "")
-                        .replace(/-SXM\d*/i, " ")
-                        .replace(/-/g, " ") || "—"}
-                    </span>
-                  </td>
-                  <td>{runtimeSpecText(row.runtimeSpec)}</td>
-                  {history ? (
-                    <>
-                      <td>{observedTime(row.firstObservedAt)}</td>
-                      <td>{observedTime(row.lastObservedAt)}</td>
-                      <td>
-                        <Duration
-                          createdAt={row.createdAt}
-                          endedAt={row.endedAt}
-                          estimated={row.estimated}
-                          frozenAt={durationFrozenAt ?? undefined}
-                          requireEnd
-                        />
-                      </td>
-                      <td>{status}</td>
-                    </>
-                  ) : (
-                    <>
-                      <td>{observedTime(row.firstObservedAt)}</td>
-                      <td>{observedTime(row.lastObservedAt)}</td>
-                      <td>
-                        <Duration
-                          createdAt={row.createdAt}
-                          estimated={row.estimated}
-                          frozenAt={frozenAt ?? undefined}
-                        />
-                      </td>
-                    </>
-                  )}
-                </tr>
-                {selected === row.endpoint && detailsOpen && (
-                  <tr>
-                    <td colSpan={history ? 7 : 6}>
-                      <section
-                        className="session-details rounded-lg border border-[#1518291a] p-2 text-left font-sans wrap-anywhere dark:border-[#ffffff1a] [&_button]:bg-[#282b4010] dark:[&_button]:bg-[#ffffff12] [&_output]:block [&_output]:text-[#62646d] dark:[&_output]:text-[#b3b5bf] [&_strong]:block"
-                        aria-label="Session details"
+                  <button
+                    onClick={() => setSort({ key, ascending: key !== sort.key || !sort.ascending })}
+                  >
+                    {t(columnTitles[key])}
+                    {sort.key === key && (
+                      <svg
+                        aria-hidden="true"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                       >
-                        <strong>{row.name.trim() || "Unnamed session"}</strong>
-                        <p>{row.endpoint}</p>
-                        <p>{row.hardware || "Unknown device"}</p>
-                        <p>Runtime ID: {row.runtimeId || "Unknown"}</p>
-                        <p>Specs: {runtimeSpecText(row.runtimeSpec)}</p>
-                        <p>Version: {row.runtimeVersion || "Unknown"}</p>
-                        {history && (
-                          <>
-                            <p>First seen: {observedTime(row.firstObservedAt)}</p>
-                            <p>Last seen: {observedTime(row.lastObservedAt)}</p>
-                            <p>Status: {status}</p>
-                          </>
-                        )}
-                        <div className="detail-actions flex flex-wrap gap-1">
-                          <button
-                            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-                            onClick={() => {
-                              void (
-                                navigator.clipboard?.writeText(row.name) ?? Promise.reject()
-                              ).then(
-                                () => setCopyStatus("Name copied"),
-                                () => setCopyStatus("Unable to copy"),
-                              )
-                            }}
-                          >
-                            Copy name
-                          </button>
-                          <button
-                            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-                            onClick={() => {
-                              void (
-                                navigator.clipboard?.writeText(row.endpoint) ?? Promise.reject()
-                              ).then(
-                                () => setCopyStatus("ID copied"),
-                                () => setCopyStatus("Unable to copy"),
-                              )
-                            }}
-                          >
-                            Copy ID
-                          </button>
-                          <button
-                            className="inline-flex cursor-pointer items-center gap-1.75 rounded-[7px] bg-transparent p-1.5 text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] disabled:cursor-progress disabled:opacity-60 motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-                            onClick={() => {
-                              closeDetails()
-                            }}
-                          >
-                            Close
-                          </button>
-                        </div>
-                        <output>{copyStatus}</output>
-                      </section>
+                        <path d="M6 1.5v9m-3.5-3.5L6 10.5 9.5 7" />
+                      </svg>
+                    )}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((row) => {
+              const status = t(statusLabels[statusOf(row, history)])
+              const name = row.name.trim() || t("unnamedSession")
+              const expanded = selected === row.endpoint && detailsOpen
+              return (
+                <Fragment key={row.endpoint}>
+                  <tr className="session-row" aria-selected={selected === row.endpoint}>
+                    <td>
+                      <button
+                        className="session-detail"
+                        title={`${name}\n${row.endpoint}\n${row.hardware}`}
+                        ref={selected === row.endpoint ? trigger : undefined}
+                        onClick={() => {
+                          setCopyStatus(null)
+                          if (expanded) closeDetails()
+                          else {
+                            setSelected(row.endpoint)
+                            setDetailsOpen(true)
+                          }
+                        }}
+                        aria-expanded={expanded}
+                        aria-pressed={selected === row.endpoint}
+                        aria-label={`${t("detailsFor")} ${name}, ${row.endpoint}`}
+                      >
+                        <b title={name} dir="auto">
+                          {name.length > 20 ? (
+                            <>
+                              <span className="name-prefix">{name.slice(0, -12)}</span>
+                              <span className="name-suffix">{name.slice(-12)}</span>
+                            </>
+                          ) : (
+                            name
+                          )}
+                        </b>
+                        <small title={row.endpoint}>
+                          {row.endpoint.length > 14
+                            ? row.endpoint.slice(0, 3) + "…" + row.endpoint.slice(-10)
+                            : row.endpoint}
+                        </small>
+                      </button>
                     </td>
+                    <td title={row.hardware}>
+                      <span className="device">
+                        {row.hardware
+                          .replace(/^NVIDIA\s+/i, "")
+                          .replace(/-SXM\d*/i, " ")
+                          .replace(/-/g, " ") || "—"}
+                      </span>
+                    </td>
+                    {!summary && (
+                      <>
+                        <td>{specLabel(row.runtimeSpec)}</td>
+                        <td>{observedTime(row.firstObservedAt, zh)}</td>
+                        <td>{observedTime(row.lastObservedAt, zh)}</td>
+                      </>
+                    )}
+                    <td className="session-duration">
+                      <Duration zh={zh} {...durationInput(row)} />
+                    </td>
+                    {history && <td>{status}</td>}
                   </tr>
-                )}
-              </Fragment>
-            )
-          })}
-        </tbody>
-      </table>
+                  {expanded && (
+                    <tr>
+                      <td className="session-details-cell" colSpan={columns.length}>
+                        <section className="session-details" aria-label={t("sessionDetails")}>
+                          <strong>{name}</strong>
+                          <p>{row.endpoint}</p>
+                          <p>{row.hardware || t("unknownDevice")}</p>
+                          <p>
+                            {t("runtimeId")}: {row.runtimeId || t("unknown")}
+                          </p>
+                          <p>
+                            {t("runtimeSpec")}: {runtimeSpecText(row.runtimeSpec, zh)}
+                          </p>
+                          <p>
+                            {t("appVersion")}: {row.runtimeVersion || t("unknown")}
+                          </p>
+                          <p>
+                            {t("firstSeen")}: {observedTime(row.firstObservedAt, zh)}
+                          </p>
+                          <p>
+                            {t("lastSeen")}: {observedTime(row.lastObservedAt, zh)}
+                          </p>
+                          {history && (
+                            <p>
+                              {t("sessionStatus")}: {status}
+                            </p>
+                          )}
+                          <div className="detail-actions">
+                            <button onClick={() => void copy(row.name, "nameCopied")}>
+                              {t("copyName")}
+                            </button>
+                            <button onClick={() => void copy(row.endpoint, "idCopied")}>
+                              {t("copyId")}
+                            </button>
+                            <button onClick={closeDetails}>{t("close")}</button>
+                          </div>
+                          <output>{copyStatus && t(copyStatus)}</output>
+                        </section>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
     </div>
   )
 }

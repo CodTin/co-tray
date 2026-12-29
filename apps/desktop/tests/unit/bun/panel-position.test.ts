@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test"
 
-import { panelPosition } from "../../../src/bun/panel-position"
+import { clampPanelHeight, panelPosition, panelSize } from "../../../src/bun/panel-position"
 
 const display = { x: 0, y: 0, width: 1000, height: 800 }
 test("clamps the panel to the display nearest the tray", () => {
@@ -29,6 +29,19 @@ test("places macOS tray panel below the menu bar", () => {
 test("keeps the full panel on screen near the bottom edge", () => {
   expect(panelPosition({ x: 500, y: 780, width: 20, height: 20 }, [display])).toEqual({
     x: 350,
-    y: 290,
+    y: 800 - panelSize.height,
+  })
+})
+
+test("sizes the popover to its contents and clamps each height on the current display", () => {
+  expect(clampPanelHeight(271.4)).toBe(272)
+  expect(clampPanelHeight(0)).toBe(120)
+  expect(clampPanelHeight(5000)).toBe(380)
+  expect(clampPanelHeight(Number.NaN)).toBe(panelSize.height)
+  expect(
+    panelPosition({ x: 500, y: 780, width: 20, height: 20 }, [display], undefined, 272),
+  ).toEqual({
+    x: 350,
+    y: 528,
   })
 })

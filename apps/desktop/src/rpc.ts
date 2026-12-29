@@ -247,6 +247,9 @@ export type DesktopRPC = {
       sidebarCollapsed: { params: undefined; response: boolean }
       setSidebarCollapsed: { params: { collapsed: boolean }; response: void }
       closeDashboard: { params: undefined; response: void }
+      minimizeDashboard: { params: undefined; response: void }
+      dashboardMaximized: { params: undefined; response: boolean }
+      toggleDashboardMaximize: { params: undefined; response: void }
       openDashboard: { params: undefined; response: void }
       smokeDashboard: { params: undefined; response: void }
       quitApp: { params: undefined; response: void }
@@ -269,7 +272,7 @@ export type DesktopRPC = {
         response: DeviceSettings | { errorCode: "settingsSaveFailed" }
       }
     }
-    messages: { ready: string }
+    messages: { ready: string; panelHeight: number }
   }
   webview: {
     requests: {}

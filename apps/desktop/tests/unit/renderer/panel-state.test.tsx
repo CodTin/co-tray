@@ -6,82 +6,61 @@ import type { DesktopRPC } from "../../../src/rpc"
 
 type Snapshot = DesktopRPC["bun"]["requests"]["refreshPanel"]["response"]
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 function setup(
   refreshPanel: () => Promise<Snapshot>,
   signedIn: () => Promise<boolean> = async () => true,
-  identity: () => Promise<{ id: string; email: string } | null> = async () => ({
-    id: "user",
-    email: "user@example.com",
-  }),
 ) {
   let update: ((value: Update) => void) | undefined
   const rpc = {
     request: {
       refreshPanel,
-      oauthClientId: async () => "client",
-      oauthConfigured: async () => true,
       oauthSignedIn: signedIn,
-      oauthIdentity: identity,
-      signIn: async () => ({}),
-      signOut: async () => {},
     },
   } as unknown as Parameters<typeof usePanelState>[0]
   const bind = (handler: typeof update) => {
     update = handler
   }
   const hook = renderHook(() => usePanelState(rpc, bind))
-  return { ...hook, push: (value: Update) => update?.(value) }
+  return { ...hook, push: (value: Update) => update?.(value), subscribed: () => !!update }
 }
 afterEach(cleanup)
 
-test("a successful refresh retries a temporarily unavailable identity", async () => {
-  const identity = vi
-    .fn()
-    .mockResolvedValueOnce(null)
-    .mockResolvedValue({ id: "user", email: "user@example.com" })
-  const view = setup(
-    () => new Promise(() => {}),
-    async () => true,
-    identity,
-  )
-  await waitFor(() => expect(identity).toHaveBeenCalledTimes(1))
-  act(() => view.push({ balance: { balance: 8 } }))
-  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
+test("mount requests one automatic snapshot and unsubscribes on unmount", async () => {
+  const request = vi.fn().mockResolvedValue({ balance: { balance: 0 }, sessions: { sessions: [] } })
+  const view = setup(request)
+  await waitFor(() => expect(view.result.current.balance?.balance).toBe(0))
+  act(() => view.push({ refreshing: true }))
+  expect(view.result.current.refreshing).toBe(true)
+  act(() => view.push({ refreshing: false }))
+  expect(view.result.current.refreshing).toBe(false)
+  expect(request.mock.calls).toEqual([[{ manual: false }]])
+  view.unmount()
+  expect(view.subscribed()).toBe(false)
 })
 
-test("a late identity cannot restore the signed-out account", async () => {
-  const pending = deferred<{ id: string; email: string } | null>()
+test("a signed-out startup never displays early account data", async () => {
+  const auth = Promise.withResolvers<boolean>()
   const view = setup(
     () => new Promise(() => {}),
-    async () => true,
-    () => pending.promise,
+    () => auth.promise,
   )
-  await waitFor(() => expect(view.result.current.signedIn).toBe(true))
-  act(() => view.result.current.signOut())
-  await act(async () => pending.resolve({ id: "old", email: "old@example.com" }))
-  expect(view.result.current.identity).toBeNull()
+  act(() => view.push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
+  expect(view.result.current.signedIn).toBeNull()
+  await act(async () => auth.resolve(false))
+  expect(view.result.current.signedIn).toBe(false)
+  expect(view.result.current.balance).toBeNull()
+  expect(view.result.current.sessionsLoaded).toBe(false)
 })
 
 test("a late Keychain error cannot override a successful refresh", async () => {
-  let reject!: (error: Error) => void
-  const auth = new Promise<boolean>((_resolve, fail) => {
-    reject = fail
-  })
+  const auth = Promise.withResolvers<boolean>()
   const view = setup(
     () => new Promise(() => {}),
-    () => auth,
+    () => auth.promise,
   )
   act(() => view.push({ balance: { balance: 8 } }))
-  await act(async () => reject(new Error("Keychain unavailable")))
+  await act(async () => auth.reject(new Error("Keychain unavailable")))
   expect(view.result.current.signedIn).toBe(true)
-  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
 })
 
 test("a successful refresh recovers after a Keychain error", async () => {
@@ -91,15 +70,14 @@ test("a successful refresh recovers after a Keychain error", async () => {
       throw new Error("Keychain unavailable")
     },
   )
-  await waitFor(() => expect(view.result.current.authError).toBe("Unable to access Keychain."))
+  await waitFor(() => expect(view.result.current.authErrorCode).toBe("keychainAccess"))
   act(() => view.push({ balance: { balance: 8 } }))
-  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
   expect(view.result.current.signedIn).toBe(true)
-  expect(view.result.current.authError).toBe("")
+  expect(view.result.current.authErrorCode).toBeUndefined()
 })
 
 test("partial push updates each value before the full response arrives", async () => {
-  const pending = deferred<Snapshot>()
+  const pending = Promise.withResolvers<Snapshot>()
   const view = setup(() => pending.promise)
   act(() => view.push({ balance: { balance: 8 } }))
   expect(view.result.current.balance?.balance).toBe(8)
@@ -119,27 +97,48 @@ test("partial push updates each value before the full response arrives", async (
   expect(view.result.current.refreshing).toBe(false)
 })
 
-test("a superseded refresh cannot overwrite a later manual refresh", async () => {
-  const first = deferred<Snapshot>()
-  const second = deferred<Snapshot>()
-  const request = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-  const view = setup(request)
-  act(() => view.result.current.refresh())
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
-  await act(async () => second.resolve({ balance: { balance: 22 }, sessions: { sessions: [] } }))
-  await act(async () => first.resolve({ balance: { balance: 3 }, sessions: { sessions: [] } }))
+test("a late startup response only fills streams missing from newer pushes", async () => {
+  const pending = Promise.withResolvers<Snapshot>()
+  const view = setup(() => pending.promise)
+  act(() => view.push({ balance: { balance: 22 } }))
+  await act(async () => pending.resolve({ balance: { balance: 3 }, sessions: { sessions: [] } }))
   expect(view.result.current.balance?.balance).toBe(22)
-  expect(request).toHaveBeenLastCalledWith({ manual: true })
+  expect(view.result.current.sessions.list?.sessions).toEqual([])
+})
+
+test("a failed update preserves both cached values and their observation times", async () => {
+  const balance = { balance: 0, updatedAt: "2026-01-01T12:00:00Z" }
+  const sessions = { sessions: [{ name: "A", endpoint: "e", hardware: "CPU" }], updatedAt: 123 }
+  const view = setup(async () => ({ balance, sessions }))
+  await waitFor(() => expect(view.result.current.sessionsLoaded).toBe(true))
+  act(() => view.push({ balance: { error: "Offline" }, sessions: { error: "Offline" } }))
+  expect(view.result.current.balance).toEqual({ ...balance, error: "Offline" })
+  expect(view.result.current.sessions).toEqual({ list: sessions, updatedAt: 123, error: "Offline" })
+  act(() => view.push({ sessions: { sessions: [], updatedAt: 456 } }))
+  expect(view.result.current.sessions.list?.sessions).toEqual([])
+  expect(view.result.current.sessions.error).toBeNull()
+  expect(view.result.current.balance?.error).toBe("Offline")
+})
+
+test("a failed startup request reports errors without replacing a newer stream", async () => {
+  const pending = Promise.withResolvers<Snapshot>()
+  const view = setup(() => pending.promise)
+  act(() => view.push({ sessions: { sessions: [], updatedAt: 123 } }))
+  await act(async () => pending.reject(new Error("Transport failed")))
+  expect(view.result.current.balance?.errorCode).toBe("refreshFailed")
+  expect(view.result.current.sessions.updatedAt).toBe(123)
+  expect(view.result.current.sessions.error).toBeNull()
+  expect(view.result.current.refreshing).toBe(false)
 })
 
 test("sign-out ignores late initial auth, refresh, and prior push", async () => {
-  const pending = deferred<Snapshot>()
-  const auth = deferred<boolean>()
+  const pending = Promise.withResolvers<Snapshot>()
+  const auth = Promise.withResolvers<boolean>()
   const view = setup(
     () => pending.promise,
     () => auth.promise,
   )
-  act(() => view.result.current.signOut())
+  act(() => view.push({ sessions: { error: "Signed out.", errorCode: "signedOut" } }))
   await waitFor(() => expect(view.result.current.signedIn).toBe(false))
   act(() => view.push({ balance: { balance: 50 } }))
   await act(async () => {
@@ -151,7 +150,7 @@ test("sign-out ignores late initial auth, refresh, and prior push", async () => 
 })
 
 test("history cleanup keeps the panel signed in and ignores the cancelled refresh", async () => {
-  const pending = deferred<Snapshot>()
+  const pending = Promise.withResolvers<Snapshot>()
   const view = setup(() => pending.promise)
   await waitFor(() => expect(view.result.current.signedIn).toBe(true))
   act(() => view.push({ balance: { balance: 8 }, sessions: { sessions: [] } }))
@@ -178,20 +177,21 @@ test("sign-out notification clears visible account data", async () => {
   expect(view.result.current.signedIn).toBe(false)
   expect(view.result.current.balance).toBeNull()
   expect(view.result.current.sessions.list).toBeNull()
-  expect(view.result.current.identity).toBeNull()
 })
 
-test("an authentication failure clears the visible account identity", async () => {
+test("an authentication failure clears the visible account data", async () => {
   const view = setup(async () => ({
     balance: { balance: 8 },
     sessions: { sessions: [] },
   }))
-  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
 
+  await waitFor(() => expect(view.result.current.balance?.balance).toBe(8))
   act(() => view.push({ balance: { error: "Sign in required." } }))
 
   expect(view.result.current.signedIn).toBe(false)
-  expect(view.result.current.identity).toBeNull()
+  expect(view.result.current.authErrorCode).toBe("signInRequired")
+  expect(view.result.current.balance).toBeNull()
+  expect(view.result.current.sessionsLoaded).toBe(false)
 })
 
 test("the panel restores current alerts only after both streams recover in one refresh", async () => {
@@ -223,12 +223,11 @@ test("the panel restores current alerts only after both streams recover in one r
   expect(view.result.current.authErrorCode).toBeUndefined()
   expect(view.result.current.balance).toEqual(recovered.balance)
   expect(view.result.current.sessions.list).toEqual(recovered.sessions)
-  await waitFor(() => expect(view.result.current.identity?.email).toBe("user@example.com"))
 })
 
 test("a late startup response cannot undo a newer authorization change", async () => {
-  const pending = deferred<Snapshot>()
-  const credentials = deferred<boolean>()
+  const pending = Promise.withResolvers<Snapshot>()
+  const credentials = Promise.withResolvers<boolean>()
   const view = setup(
     () => pending.promise,
     () => credentials.promise,

@@ -24,7 +24,7 @@ import { createLaunchAtLogin, LaunchAtLoginError, packagedLauncherPath } from ".
 import { macOSNotificationCenter } from "./macos-notifications"
 import { notificationRequests, type NotificationCenter } from "./notifications"
 import { createOAuthService } from "./oauth-service"
-import { panelPosition, panelSize } from "./panel-position"
+import { clampPanelHeight, panelPosition, panelSize } from "./panel-position"
 import { loadDeviceSettings, saveDeviceSettings, setDeviceSettingsRequest } from "./settings"
 
 declare global {
@@ -59,6 +59,7 @@ try {
 } catch {}
 let credentialsReady = false
 let panel: BrowserWindow | undefined
+let currentPanelHeight = panelSize.height
 let dashboard: BrowserWindow | undefined
 let tray: Tray | undefined
 let latestBalance: BalanceStatus | undefined
@@ -234,13 +235,24 @@ setTimeout(function compactTrayAfterLayout() {
 const url =
   dev && process.env.CO_TRAY_HMR === "1" ? "http://127.0.0.1:5174" : "views://main/index.html"
 
+function positionPanel(window: BrowserWindow) {
+  const displays = Screen.getAllDisplays()
+  const primary = displays.find((display) => display.isPrimary)
+  const { x, y } = panelPosition(
+    tray!.getBounds(),
+    displays.map((display) => display.bounds),
+    process.platform === "darwin" ? primary?.bounds.height : undefined,
+    currentPanelHeight,
+  )
+  window.setFrame(x, y, panelSize.width, currentPanelHeight)
+}
+
 function togglePanel() {
   if (panel?.isVisible()) {
     panel.hide()
     return
   }
   void refresh.refresh()
-  const bounds = tray!.getBounds()
   if (!panel) {
     panel = new BrowserWindow({
       title: "CoTray",
@@ -253,14 +265,7 @@ function togglePanel() {
     })
     panel.on("blur", () => panel?.hide())
   }
-  const displays = Screen.getAllDisplays()
-  const primary = displays.find((display) => display.isPrimary)
-  const position = panelPosition(
-    bounds,
-    displays.map((display) => display.bounds),
-    process.platform === "darwin" ? primary?.bounds.height : undefined,
-  )
-  panel.setPosition(position.x, position.y)
+  positionPanel(panel)
   panel.show()
 }
 
@@ -291,9 +296,12 @@ function openDashboard() {
     )
       frame = saved
   } catch {}
+  const customTitleBar = process.platform === "darwin"
   dashboard = new BrowserWindow({
     title: "CoTray",
-    url: `${url}?dashboard`,
+    url: `${url}?dashboard${customTitleBar ? "&titlebar=custom" : ""}`,
+    titleBarStyle: customTitleBar ? "hidden" : "default",
+    transparent: customTitleBar,
     rpc: dashboardRpc,
     frame,
     hidden: true,
@@ -303,6 +311,7 @@ function openDashboard() {
   window.setFrame(frame.x ?? initialFrame.x, frame.y ?? initialFrame.y, frame.width, frame.height)
   window.show()
   const saveFrame = () => {
+    if (window.isMaximized() || window.isFullScreen() || window.isMinimized()) return
     const current = window.getFrame()
     if (current.width < 860 || current.height < 600) {
       window.setSize(Math.max(current.width, 860), Math.max(current.height, 600))
@@ -391,6 +400,15 @@ const makeRPC = () =>
         closeDashboard: () => {
           dashboard?.close()
         },
+        minimizeDashboard: () => {
+          dashboard?.minimize()
+        },
+        dashboardMaximized: () => dashboard?.isMaximized() ?? false,
+        toggleDashboardMaximize: () => {
+          if (!dashboard) return
+          if (dashboard.isMaximized()) dashboard.unmaximize()
+          else dashboard.maximize()
+        },
         openDashboard: () => {
           openDashboard()
         },
@@ -472,6 +490,12 @@ const makeRPC = () =>
         },
       },
       messages: {
+        panelHeight(height) {
+          const next = clampPanelHeight(height)
+          if (currentPanelHeight === next) return
+          currentPanelHeight = next
+          if (panel?.isVisible()) positionPanel(panel)
+        },
         ready(platform) {
           if (panel) rpc.send.deviceSettings(deviceSettings)
           if (!smoke) return

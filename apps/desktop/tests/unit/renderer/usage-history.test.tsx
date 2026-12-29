@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { Dashboard } from "../../../src/renderer/dashboard"
+import { UsageCharts } from "../../../src/renderer/usage-history"
 import type { HistorySample } from "../../../src/rpc"
 
 afterEach(cleanup)
@@ -127,6 +128,47 @@ test("Usage uses one shared timestamp for both crosshair vertical lines", async 
     )
   expect(vertical(balance)?.getAttribute("x1")).toBe("320")
   expect(vertical(rate)?.getAttribute("x1")).toBe("320")
+})
+
+function renderBalanceChart(points: HistorySample[]) {
+  render(<UsageCharts zh={false} result={{ balances: [], samples: points, sessions: [] }} />)
+  return screen.getByRole("button", { name: "Balance history. Drag to zoom" })
+}
+
+test("keyboard inspection reports real values, skips gaps and restores the latest sample", () => {
+  const chart = renderBalanceChart([{ ...samples[0]!, balance: 4.2579 }, samples[1]!, samples[2]!])
+  const balance = document.getElementById("usage-balance-history-reading")!
+  const rate = document.getElementById("usage-rate-history-reading")!
+  expect(balance.querySelector("time")?.dateTime).toBe(samples[2]!.collected_at)
+  fireEvent.keyDown(chart, { key: "ArrowLeft" })
+  expect(balance.textContent).toContain("4.2579 CU")
+  expect(balance.querySelector("time")?.dateTime).toBe(samples[0]!.collected_at)
+  expect(rate.querySelector("time")?.dateTime).toBe(samples[0]!.collected_at)
+  fireEvent.keyDown(chart, { key: "ArrowRight" })
+  expect(balance.querySelector("time")?.dateTime).toBe(samples[2]!.collected_at)
+  fireEvent.keyDown(chart, { key: "Home" })
+  expect(balance.querySelector("time")?.dateTime).toBe(samples[0]!.collected_at)
+  fireEvent.keyDown(chart, { key: "Escape" })
+  expect(balance.querySelector("time")?.dateTime).toBe(samples[2]!.collected_at)
+  expect(chart.querySelectorAll("line")).toHaveLength(0)
+})
+
+test("dense charts keep individual samples available without rendering every marker", () => {
+  const dense = Array.from({ length: 120 }, (_, index) => ({
+    ...samples[0]!,
+    collected_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+    balance: 120 - index,
+  }))
+  const chart = renderBalanceChart(dense)
+  expect(chart.querySelectorAll("circle")).toHaveLength(0)
+  fireEvent.mouseMove(chart, { clientX: 320 })
+  expect(
+    document.querySelector("#usage-balance-history-reading time")?.getAttribute("datetime"),
+  ).toBe(dense[59]!.collected_at)
+  fireEvent.keyDown(chart, { key: "ArrowRight" })
+  expect(
+    document.querySelector("#usage-balance-history-reading time")?.getAttribute("datetime"),
+  ).toBe(dense[60]!.collected_at)
 })
 
 test("Usage shares zoom domain across both charts and restores it", async () => {

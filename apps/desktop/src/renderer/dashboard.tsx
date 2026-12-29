@@ -36,6 +36,8 @@ import {
   type SessionHistory,
   type SessionResult,
 } from "../rpc"
+import { trayDisplayText } from "../tray-display"
+import { ConfirmationDialog } from "./confirmation-dialog"
 import { AlertsPage } from "./dashboard-alerts"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
 import { NotificationPreferences } from "./dashboard-notifications"
@@ -49,6 +51,7 @@ import {
 import { ResourcesPage } from "./dashboard-resources"
 import { useDashboardShortcuts } from "./dashboard-shortcuts"
 import { UsagePage } from "./dashboard-usage"
+import { DesktopIcon } from "./desktop-icon"
 import {
   hasHistoryRecords,
   normalizeHistoryResponse,
@@ -67,6 +70,10 @@ import {
   type SubscriptionTier,
 } from "./subscription-tier"
 import { useTheme } from "./theme"
+import { OverviewChart } from "./usage-history"
+import { WindowControls } from "./window-controls"
+
+import "./dashboard.css"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type DashboardPageContent = ReactNode | ((intent: DashboardNavigationIntent | null) => ReactNode)
@@ -78,13 +85,18 @@ const pageKey: Record<Page, TranslationKey> = {
   Alerts: "alerts",
   Settings: "settings",
 }
-const icons: Record<Page, string> = {
-  Overview: "◫",
-  Usage: "⌁",
-  Sessions: "▤",
-  Resources: "▦",
-  Alerts: "♧",
-  Settings: "⚙",
+function formatUpdate(value: number | string, zh: boolean) {
+  const date = new Date(value)
+  const now = new Date()
+  const sameDay = date.toDateString() === now.toDateString()
+  return date.toLocaleString(zh ? "zh-CN" : "en", {
+    year: date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+    month: sameDay ? undefined : "short",
+    day: sameDay ? undefined : "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  })
 }
 
 type Update = DesktopRPC["webview"]["messages"]["refreshed"]
@@ -172,89 +184,26 @@ function BalanceTrend({
   onRetry: () => void
 }) {
   const text = (key: TranslationKey) => translateDashboard(key, zh)
-  if (state === "loading") return <output>{text("loadingBalanceTrend")}</output>
-  if (state === "error")
-    return (
-      <p>
-        {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
-      </p>
-    )
-  if (!result || !hasHistoryRecords(result)) return <p>{text("noBalanceHistory")}</p>
-
-  const samples = normalizeHistorySamples(result)
-  const valid = samples.filter(balanceSampleIsValid)
-  if (!valid.length) return <p>{text("noValidBalanceSamples")}</p>
-
-  const values = valid.map((sample) => sample.balance as number)
-  const minimum = Math.min(...values)
-  const maximum = Math.max(...values)
-  const width = 640
-  const height = 180
-  type TrendPoint = { x: number; y: number; sample: HistorySample; gapBefore: boolean }
-  const points = samples.map((sample, index) => {
-    const timestamp = Date.parse(sample.collected_at)
-    const previousTimestamp = index > 0 ? Date.parse(samples[index - 1]!.collected_at) : undefined
-    const gapBefore =
-      previousTimestamp !== undefined && timestamp - previousTimestamp >= 2 * 60 * 1000
-    if (!balanceSampleIsValid(sample)) return null
-    const x = samples.length === 1 ? width / 2 : (index / (samples.length - 1)) * width
-    const y = height - 20 - ((sample.balance! - minimum) / (maximum - minimum || 1)) * (height - 40)
-    return { x, y, sample, gapBefore }
-  })
-  const segments: TrendPoint[][] = []
-  let segment: TrendPoint[] = []
-  points.forEach((point) => {
-    if (point && !point.gapBefore) segment.push(point)
-    else if (point) {
-      if (segment.length) segments.push(segment)
-      segment = [point]
-    } else if (segment.length) {
-      segments.push(segment)
-      segment = []
-    }
-  })
-  if (segment.length) segments.push(segment)
-  const hasGap =
-    samples.some((sample) => !balanceSampleIsValid(sample)) ||
-    points.some((point) => point?.gapBefore)
-  const formatValue = (value: number) => `${value.toFixed(2)} CU`
+  const samples = result ? normalizeHistorySamples(result) : []
+  if (state !== "error" && samples.some(balanceSampleIsValid)) {
+    return <OverviewChart samples={samples} zh={zh} />
+  }
   return (
-    <figure className="mt-6 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
-      <figcaption className="font-semibold">{text("balanceTrend")}</figcaption>
-      <svg
-        role="img"
-        aria-label={text("balanceTrend")}
-        viewBox={`0 0 ${width} ${height}`}
-        className="mt-3 h-44 w-full"
-        preserveAspectRatio="none"
-      >
-        {segments.map((items, index) => (
-          <path
-            key={index}
-            aria-label={`${text("balanceTrend")} ${index + 1}`}
-            d={items
-              .map((point, pointIndex) => `${pointIndex ? "L" : "M"}${point.x} ${point.y}`)
-              .join(" ")}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
-        {points.map(
-          (point, index) =>
-            point && (
-              <circle key={index} cx={point.x} cy={point.y} r="4" fill="currentColor">
-                <title>
-                  {formatValue(point.sample.balance as number)} ·{" "}
-                  {new Date(point.sample.collected_at).toLocaleString(zh ? "zh-CN" : "en")}
-                </title>
-              </circle>
-            ),
+    <section className="surface trend-placeholder">
+      {state !== "loading" && <h2>{text("balanceTrend")}</h2>}
+      <div className="dashboard-placeholder">
+        <DesktopIcon name="trend" size={24} />
+        {state === "loading" ? (
+          <output>{text("loadingBalanceTrend")}</output>
+        ) : state === "error" ? (
+          <p>
+            {text("unableToLoadHistory")} <button onClick={onRetry}>{text("retry")}</button>
+          </p>
+        ) : (
+          <p>{text(samples.length ? "noValidBalanceSamples" : "noBalanceHistory")}</p>
         )}
-      </svg>
-      {hasGap && <p className="mt-2 text-sm">{text("collectionGap")}</p>}
-    </figure>
+      </div>
+    </section>
   )
 }
 
@@ -262,8 +211,10 @@ export function Dashboard({
   rpc,
   subscribe,
   pageContent,
+  customTitleBar = false,
 }: {
   rpc: RPC
+  customTitleBar?: boolean
   pageContent?: Partial<Record<Page, DashboardPageContent>>
   subscribe: (
     update: (value: Update) => void,
@@ -300,6 +251,7 @@ export function Dashboard({
   const [navigationIntent, setNavigationIntent] = useState<DashboardNavigationIntent | null>(null)
   const [sessionView, setSessionView] = useState<"Active" | "History">("Active")
   const activeTab = useRef<HTMLButtonElement>(null)
+  const historyTab = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     if (navigationIntent?.page !== "Sessions" || !activeTab.current) return
     const container = activeTab.current.closest("[data-dashboard-page]")
@@ -344,6 +296,8 @@ export function Dashboard({
   const [refreshing, setRefreshing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
   const [switchingAccount, setSwitchingAccount] = useState(false)
+  const loginPending = signingIn && !switchingAccount
+  const reauthorization = balance && authState(balance) === "required"
   const [signingOut, setSigningOut] = useState(false)
   const [signInError, setSignInError] = useState<ErrorInfo | null>(null)
   const [identity, setIdentity] = useState<AccountIdentity | null>(null)
@@ -373,6 +327,7 @@ export function Dashboard({
   const generation = useRef(0)
   const historyGeneration = useRef(0)
   const authOperation = useRef(0)
+  const authorizationRequired = useRef(false)
   const refreshInProgress = useRef(false)
   const refreshCompletions = useRef(0)
   useEffect(() => {
@@ -409,6 +364,7 @@ export function Dashboard({
   }
   function resetAccount(preservePage = false) {
     generation.current++
+    authorizationRequired.current = false
     historyGeneration.current++
     setBalance(null)
     setSessionState({ rows: null, updatedAt: null })
@@ -459,6 +415,31 @@ export function Dashboard({
       }
     })
   }
+  function applyUpdate({ balance: next, sessions }: Update) {
+    const account = authState(next)
+    const session = authState(sessions)
+    if (account === "signedOut" || session === "signedOut") {
+      resetAccount()
+      return
+    }
+    if (account === "required" || session === "required") {
+      if (!authorizationRequired.current) resetAccount(true)
+      authorizationRequired.current = true
+      const reason = session === "required" ? sessions : next
+      const code = reason?.errorCode ?? (reason?.error && legacyErrorCode(reason.error))
+      setBalance({
+        authState: "required",
+        errorCode: code === "permissionDenied" ? code : "signInRequired",
+      })
+      return
+    }
+    if (authorizationRequired.current) return
+    if (next) {
+      setBalance((previous) => preserveCached(previous, next))
+      if (!next.error && !next.errorCode) setSignedIn(true)
+    }
+    if (sessions) applySessions(sessions)
+  }
   useEffect(() => {
     let active = true
     const current = generation.current
@@ -475,15 +456,7 @@ export function Dashboard({
             setHistoryRetry((value) => value + 1)
           }
         }
-        if (value.balance) {
-          if (authState(value.balance) === "signedOut") {
-            resetAccount()
-            return
-          }
-          setBalance((previous) => preserveCached(previous, value.balance!))
-          setSignedIn(true)
-        }
-        if (value.sessions) applySessions(value.sessions)
+        applyUpdate(value)
       },
       (value) => {
         resetAccount(value?.preservePage === true)
@@ -499,8 +472,14 @@ export function Dashboard({
         .catch(() => {})
     void rpc.request
       .oauthSignedIn()
+      .catch(() => null)
       .then(async (signed) => {
         if (!active || current !== generation.current) return
+        if (signed === null) {
+          setSignedIn((previous) => previous ?? false)
+          setBalance((previous) => previous ?? { errorCode: "keychainAccess" })
+          return
+        }
         setSignedIn(signed)
         if (!signed) return
         const completions = refreshCompletions.current
@@ -511,12 +490,9 @@ export function Dashboard({
           current === generation.current &&
           historyCurrent === historyGeneration.current
         ) {
-          if (authState(result.balance) === "signedOut") resetAccount()
-          else {
-            setBalance((previous) => preserveCached(previous, result.balance))
-            applySessions(result.sessions)
-            if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
-          }
+          applyUpdate(result)
+          if (current === generation.current && completions === refreshCompletions.current)
+            setHistoryRetry((value) => value + 1)
         }
       })
       .catch(() => {
@@ -680,7 +656,9 @@ export function Dashboard({
           if (!active) return
           const normalized = normalizeHistoryResponse(result)
           setTrend(normalized)
-          setTrendState(hasHistoryRecords(normalized) ? "ready" : "empty")
+          setTrendState(
+            normalized.errorCode ? "error" : hasHistoryRecords(normalized) ? "ready" : "empty",
+          )
         })
         .catch(() => {
           if (active) setTrendState("error")
@@ -701,16 +679,11 @@ export function Dashboard({
       const result = await rpc.request.refreshPanel({ manual })
       if (refreshCancelled(result)) return
       if (current !== generation.current || historyCurrent !== historyGeneration.current) return
-      if (authState(result.balance) === "signedOut") {
-        resetAccount()
-        return
-      }
-      if (current === generation.current) {
-        setBalance((previous) => preserveCached(previous, result.balance))
-        applySessions(result.sessions)
-        if (completions === refreshCompletions.current) setHistoryRetry((value) => value + 1)
-      }
+      applyUpdate(result)
+      if (current === generation.current && completions === refreshCompletions.current)
+        setHistoryRetry((value) => value + 1)
     } catch {
+      if (authorizationRequired.current) return
       if (current === generation.current && historyCurrent === historyGeneration.current)
         setBalance((previous) =>
           preserveCached(previous, {
@@ -913,6 +886,8 @@ export function Dashboard({
       if (current !== authOperation.current) return
       if (result?.error || result?.errorCode) setSignInError(result)
       else {
+        authorizationRequired.current = false
+        setSigningIn(false)
         setSignedIn(true)
         await refresh()
       }
@@ -986,91 +961,118 @@ export function Dashboard({
     }
   }
 
-  useDashboardShortcuts({
+  const commandHeld = useDashboardShortcuts({
     setPage: selectPage,
     refresh: () => refresh(true),
     refreshing,
     closeDashboard: () => rpc.request.closeDashboard(),
+    minimizeDashboard: customTitleBar ? () => rpc.request.minimizeDashboard() : undefined,
     quitApp: () => rpc.request.quitApp(),
   })
 
   const metric = (
-    label: string,
+    name: "balance" | "rate" | "active",
     value: string,
     updatedAt?: string,
     error?: string,
     code?: ErrorCode,
     status?: number,
-    intent?: DashboardNavigationIntent,
-  ) => (
-    <div className="min-w-0 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]">
-      <button
-        type="button"
-        data-dashboard-navigation={intent ? navigationIntentKey(intent) : undefined}
-        onClick={intent ? () => navigate(intent) : undefined}
-        className={
-          intent
-            ? "block w-full cursor-pointer rounded-[7px] bg-transparent p-0 text-left text-inherit transition-[background-color,transform] duration-140 ease-out hover:bg-[#282b4010] focus-visible:bg-[#282b4010] active:scale-[0.98] motion-reduce:transition-none dark:hover:bg-[#ffffff12] dark:focus-visible:bg-[#ffffff12]"
-            : "block w-full bg-transparent p-0 text-left text-inherit"
-        }
-      >
-        <span className="text-sm text-[#62646d] dark:text-[#b3b5bf]">{label}</span>
-        <strong className="mt-1 block text-2xl font-semibold">{value}</strong>
-        {updatedAt && (
-          <small className="mt-1 block" title={new Date(updatedAt).toLocaleString()}>
-            {t("lastUpdated")} {new Date(updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
-          </small>
+  ) => {
+    const label = t(name === "rate" ? "cuRate" : name)
+    const intent = overviewNavigation[name]
+    return (
+      <div className="metric surface">
+        <button
+          type="button"
+          data-dashboard-navigation={navigationIntentKey(intent)}
+          onClick={() => navigate(intent)}
+          className="metric-button"
+        >
+          <span className="metric-title">
+            <DesktopIcon name={name} />
+            {label}
+            <DesktopIcon name="chevron" size={14} />
+          </span>
+          <strong>{value}</strong>
+          {updatedAt && (
+            <small title={new Date(updatedAt).toLocaleString()}>
+              {t("lastUpdated")} {formatUpdate(updatedAt, zh)}
+            </small>
+          )}
+          {value === "—" && !error && !code && <small>{t("unavailable")}</small>}
+        </button>
+        {(error || code) && (
+          <div className="metric-warning">
+            <span>
+              {t(value === "—" ? "unavailable" : "stale")}: {displayError(error, code, status)}
+            </span>{" "}
+            <button
+              disabled={refreshing}
+              aria-label={`${t("retry")} ${label}`}
+              onClick={() => void refresh(true)}
+            >
+              {t("retry")}
+            </button>
+          </div>
         )}
-        {value === "—" && !error && !code && (
-          <small className="mt-1 block">{t("unavailable")}</small>
-        )}
-      </button>
-      {(error || code) && (
-        <div className="mt-1 text-sm">
-          <span>
-            {t(value === "—" ? "unavailable" : "stale")}: {displayError(error, code, status)}
-          </span>{" "}
-          <button
-            disabled={refreshing}
-            aria-label={`${t("retry")} ${label}`}
-            onClick={() => void refresh(true)}
-          >
-            {t("retry")}
-          </button>
-        </div>
-      )}
-    </div>
-  )
+      </div>
+    )
+  }
   const subscriptionText = !subscriptionLoaded
     ? "…"
     : subscription === null
       ? t("unknown")
       : subscriptionTierLabels[subscription]
-  const accountSummary = (compact: boolean) => (
-    <div className="flex min-w-0 items-center gap-2" data-account-summary>
+  const sidebarAccount = (
+    <div
+      className="dashboard-account"
+      data-account-summary
+      title={
+        collapsed && identity && signedIn
+          ? `${identity.email} · ${subscriptionText}`
+          : identity?.email
+      }
+    >
       {identity?.picture ? (
         <img
           src={identity.picture}
           alt={identity.email + " avatar"}
-          className="size-8 shrink-0 rounded-full object-cover"
+          className="avatar"
+          draggable={false}
         />
       ) : (
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#1518291a] dark:bg-[#ffffff1a]"
-        >
-          ◯
+        <span aria-hidden="true" className="avatar">
+          {identity?.email.slice(0, 1).toUpperCase() || <DesktopIcon name="user" />}
         </span>
       )}
-      {!compact && (
-        <div className="min-w-0">
-          <strong className="block truncate font-medium">{identity?.email ?? t("account")}</strong>
-          <span className="block text-xs text-[#62646d] dark:text-[#b3b5bf]">
-            {t("subscription")}: <strong className="font-medium">{subscriptionText}</strong>
-          </span>
+      {!collapsed && (
+        <div className="account-details">
+          <strong className="truncate">{identity?.email ?? t("account")}</strong>
+          {signedIn && (
+            <span className="tier">
+              <span className="sr-only">{t("subscription")}: </span>
+              <strong>{subscriptionText}</strong>
+            </span>
+          )}
         </div>
       )}
     </div>
+  )
+  const navItem = (item: Page, shortcut: string) => (
+    <button
+      key={item}
+      aria-label={t(pageKey[item])}
+      title={collapsed ? t(pageKey[item]) : undefined}
+      aria-keyshortcuts={`Meta+${shortcut}`}
+      aria-current={page === item ? "page" : undefined}
+      data-dashboard-page-link={item.toLowerCase()}
+      onClick={() => selectPage(item)}
+      className="nav-item"
+    >
+      <DesktopIcon name={item} size={17} />
+      {!collapsed && <span>{t(pageKey[item])}</span>}
+      {commandHeld && <kbd aria-hidden="true">⌘{shortcut}</kbd>}
+    </button>
   )
   const intentForPage = (item: Page) => (navigationIntent?.page === item ? navigationIntent : null)
   const refreshIntervalText = (value: RefreshInterval) =>
@@ -1101,53 +1103,45 @@ export function Dashboard({
     status: row.status,
   }))
   return (
-    <main className="dashboard flex h-screen bg-[#f5f6f8] font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[#212329] scheme-light-dark dark:bg-[#202127] dark:text-[#f6f6f7]">
+    <main className="dashboard" data-custom-titlebar={customTitleBar}>
       <aside
         aria-label={t("sidebar")}
         style={{ width: collapsed ? 60 : 200 }}
-        className="flex shrink-0 flex-col border-r border-[#1518291a] p-2 dark:border-[#ffffff1a]"
+        data-collapsed={collapsed}
+        className="dashboard-sidebar"
       >
-        <button
-          aria-label={t(collapsed ? "expandSidebar" : "collapseSidebar")}
-          title={t(collapsed ? "expandSidebar" : "collapseSidebar")}
-          onClick={toggleSidebar}
-          className="mb-4 rounded p-2 text-left"
+        <div
+          className={
+            customTitleBar ? "sidebar-brand electrobun-webkit-app-region-drag" : "sidebar-brand"
+          }
         >
-          ☰
-        </button>
-        <nav aria-label={t("dashboard")} className="flex flex-col gap-1">
-          {pages.map((item) => (
-            <button
-              key={item}
-              aria-label={t(pageKey[item])}
-              title={t(pageKey[item])}
-              aria-current={page === item ? "page" : undefined}
-              data-dashboard-page-link={item.toLowerCase()}
-              onClick={() => selectPage(item)}
-              className="rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
-            >
-              <span aria-hidden="true">{icons[item]}</span>
-              {!collapsed && <span className="ml-3">{t(pageKey[item])}</span>}
-            </button>
-          ))}
+          {customTitleBar ? (
+            <WindowControls request={rpc.request} zh={zh} />
+          ) : (
+            !collapsed && (
+              <>
+                <img src="./tray.png" width="25" height="25" alt="" />
+                CoTray
+              </>
+            )
+          )}
+          <button
+            className="electrobun-webkit-app-region-no-drag"
+            aria-label={t(collapsed ? "expandSidebar" : "collapseSidebar")}
+            title={t(collapsed ? "expandSidebar" : "collapseSidebar")}
+            aria-expanded={!collapsed}
+            onClick={toggleSidebar}
+          >
+            <DesktopIcon name="sidebar" size={18} />
+          </button>
+        </div>
+        <nav aria-label={t("dashboard")}>
+          {pages.map((item, index) => navItem(item, String(index + 1)))}
         </nav>
         <div className="mt-auto">
-          <button
-            aria-label={t("settings")}
-            title={t("settings")}
-            aria-current={page === "Settings" ? "page" : undefined}
-            data-dashboard-page-link="settings"
-            onClick={() => selectPage("Settings")}
-            className="w-full rounded p-2 text-left aria-[current=page]:bg-[#282b4010] dark:aria-[current=page]:bg-[#ffffff12]"
-          >
-            <span aria-hidden="true">{icons.Settings}</span>
-            {!collapsed && <span className="ml-3">{t("settings")}</span>}
-          </button>
-          <div
-            aria-label={t("account")}
-            className="mt-2 border-t border-[#1518291a] p-2 dark:border-[#ffffff1a]"
-          >
-            {accountSummary(collapsed)}
+          {navItem("Settings", ",")}
+          <div aria-label={t("account")} className="sidebar-account">
+            {sidebarAccount}
           </div>
         </div>
       </aside>
@@ -1159,387 +1153,644 @@ export function Dashboard({
             data-dashboard-page={item.toLowerCase()}
             data-dashboard-intent={intentForPage(item)?.intent}
             aria-label={zh ? `${t(pageKey[item])}页面` : `${item} page`}
-            className="h-full overflow-auto p-8"
+            className="dashboard-page"
           >
-            <header className="mb-6 flex flex-wrap items-center gap-4">
-              <h1 className="text-2xl font-semibold">{t(pageKey[item])}</h1>
-              <span className="ml-auto text-sm">
-                {balance?.updatedAt
-                  ? `${t("updated")} ${new Date(balance.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}`
-                  : t("notYetUpdated")}
-              </span>
-              {(signedIn === false || (balance && authState(balance) === "required")) && (
-                <button disabled={signingIn} onClick={() => void signIn()}>
-                  {t("signInAgain")}
+            <header
+              className={
+                customTitleBar
+                  ? "dashboard-toolbar electrobun-webkit-app-region-drag"
+                  : "dashboard-toolbar"
+              }
+            >
+              <h1>{t(pageKey[item])}</h1>
+              <div className="toolbar-actions electrobun-webkit-app-region-no-drag">
+                {loginPending ? (
+                  <output>{t("signingIn")}</output>
+                ) : refreshing ? (
+                  <output>{t("refreshing")}</output>
+                ) : (
+                  <span>
+                    {balance?.updatedAt
+                      ? `${t("updated")} ${formatUpdate(balance.updatedAt, zh)}`
+                      : t("notYetUpdated")}
+                  </span>
+                )}
+                {loginPending ? (
+                  <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                ) : (
+                  (signedIn === false || balance?.errorCode === "keychainAccess") && (
+                    <button className="primary" disabled={signingIn} onClick={() => void signIn()}>
+                      {t(reauthorization ? "signInAgain" : "signIn")}
+                    </button>
+                  )
+                )}
+                <button
+                  className="refresh-button"
+                  title={`${t("refresh")}  ⌘R`}
+                  aria-keyshortcuts="Meta+r"
+                  aria-busy={refreshing}
+                  disabled={refreshing}
+                  onClick={() => void refresh(true)}
+                >
+                  <DesktopIcon name="refresh" size={15} />
+                  {t("refresh")}
                 </button>
-              )}
+              </div>
               {signInError && (
-                <span role="alert">
+                <span className="basis-full" role="alert">
                   {displayError(signInError.error, signInError.errorCode, signInError.httpStatus)}
                 </span>
               )}
-              {refreshing && <output>{t("refreshing")}</output>}
-              <button disabled={refreshing} onClick={() => void refresh(true)}>
-                {t("refresh")}
-              </button>
             </header>
-            {item === "Settings" && (
-              <div className="grid gap-4" data-dashboard-settings>
-                <section
-                  aria-labelledby="settings-general"
-                  data-dashboard-settings-section="general"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-general" className="mb-3 text-lg font-semibold">
-                    {t("general")}
-                  </h2>
-                  <div className="grid max-w-md gap-3">
-                    <label>
-                      {t("refreshFrequency")}{" "}
+            <div className="page-body">
+              {item === "Settings" && (
+                <div data-dashboard-settings>
+                  <section
+                    aria-labelledby="settings-general"
+                    data-dashboard-settings-section="general"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-general">
+                      <DesktopIcon name="Settings" size={17} />
+                      {t("general")}
+                    </h2>
+                    <div className="settings-controls">
+                      <label>
+                        {t("refreshFrequency")}{" "}
+                        <select
+                          aria-label={t("refreshFrequency")}
+                          value={refreshInterval}
+                          onChange={(event) => void changeRefreshInterval(event.target.value)}
+                        >
+                          {refreshIntervals.map((value) => (
+                            <option key={value} value={value}>
+                              {refreshIntervalText(value)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {(refreshIntervalError || deviceSettingsError) && (
+                        <p role="alert">{t("unableToSaveSettings")}</p>
+                      )}
+                      <label className="switch-setting">
+                        <input
+                          type="checkbox"
+                          aria-label={t("launchAtLogin")}
+                          checked={launchAtLogin.enabled}
+                          disabled={!launchAtLogin.supported || launchAtLoginBusy}
+                          onChange={(event) => void changeLaunchAtLogin(event.target.checked)}
+                        />
+                        <span>
+                          {t("launchAtLogin")}
+                          <small>{t("launchAtLoginSettings")}</small>
+                        </span>
+                      </label>
+                      {(launchAtLogin.errorCode ||
+                        launchAtLogin.error ||
+                        !launchAtLogin.supported) && (
+                        <p role="alert">
+                          {displayError(
+                            launchAtLogin.error,
+                            launchAtLogin.errorCode ??
+                              (!launchAtLogin.supported ? "launchAtLoginUnsupported" : undefined),
+                          ) || t("unableToSaveSettings")}
+                        </p>
+                      )}
+                      <label>
+                        {t("language")}{" "}
+                        <select
+                          aria-label={t("language")}
+                          value={language}
+                          onChange={(event) =>
+                            void changeDeviceSetting({
+                              language: event.target.value as DeviceLanguage,
+                            })
+                          }
+                        >
+                          <option value="system">{t("system")}</option>
+                          <option value="zh-CN">简体中文</option>
+                          <option value="en">English</option>
+                        </select>
+                      </label>
+                    </div>
+                  </section>
+                  <section
+                    aria-labelledby="settings-account"
+                    data-dashboard-settings-section="account"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-account">
+                      <DesktopIcon name="user" size={17} />
+                      {t("account")}
+                    </h2>
+                    {page === "Settings" && (
+                      <>
+                        {signedIn === false ? (
+                          <p>{t("signInToManageAccount")}</p>
+                        ) : (
+                          <>
+                            <dl className="preference-values">
+                              <dt>{t("email")}</dt>
+                              <dd>{identity?.email ?? t("unknown")}</dd>
+                              <dt>{t("subscription")}</dt>
+                              <dd>{subscriptionText}</dd>
+                            </dl>
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              <button
+                                disabled={signingIn || signingOut}
+                                onClick={() => void switchAccount()}
+                              >
+                                {t("switchAccount")}
+                              </button>
+                              <button
+                                disabled={signingIn || signingOut}
+                                className="danger"
+                                onClick={() => void signOut()}
+                              >
+                                {signingOut ? t("signingOut") : t("signOut")}
+                              </button>
+                              {signingIn && switchingAccount && (
+                                <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
+                              )}
+                            </div>
+                            {signingIn && switchingAccount && (
+                              <output>{t("switchingAccount")}</output>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </section>
+                  <section
+                    aria-labelledby="settings-appearance"
+                    data-dashboard-settings-section="appearance"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-appearance">
+                      <DesktopIcon name="appearance" size={17} />
+                      {t("appearance")}
+                    </h2>
+                    <div className="settings-controls">
+                      <label>
+                        {t("theme")}{" "}
+                        <select
+                          aria-label={t("theme")}
+                          value={theme}
+                          onChange={(event) =>
+                            void changeDeviceSetting({ theme: event.target.value as DeviceTheme })
+                          }
+                        >
+                          <option value="system">{t("themeSystem")}</option>
+                          <option value="light">{t("themeLight")}</option>
+                          <option value="dark">{t("themeDark")}</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>
+                          {t("trayDisplay")}
+                          {trayDisplayMode !== "icon-only" && <small>{t("trayStaleHint")}</small>}
+                        </span>
+                        <span aria-hidden="true" className="tray-preview">
+                          {trayDisplayMode !== "balance-only" && (
+                            <img alt="" src="./tray.png" width="18" height="18" />
+                          )}
+                          {trayDisplayText(trayDisplayMode, balance ?? undefined)}
+                        </span>
+                        <select
+                          aria-label={t("trayDisplay")}
+                          value={trayDisplayMode}
+                          onChange={(event) =>
+                            void changeDeviceSetting({
+                              trayDisplayMode: event.target.value as TrayDisplayMode,
+                            })
+                          }
+                        >
+                          <option value="icon-only">{t("trayIconOnly")}</option>
+                          <option value="icon+balance">{t("trayIconBalance")}</option>
+                          <option value="icon+rate">{t("trayIconRate")}</option>
+                          <option value="icon+assignments">{t("trayIconAssignments")}</option>
+                          <option value="balance-only">{t("trayBalanceOnly")}</option>
+                        </select>
+                      </label>
+                    </div>
+                  </section>
+                  <section
+                    aria-labelledby="settings-notifications"
+                    data-dashboard-settings-section="notifications"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-notifications">
+                      <DesktopIcon name="Alerts" size={17} />
+                      {t("notifications")}
+                    </h2>
+                    {page === "Settings" && <NotificationPreferences rpc={rpc} zh={zh} />}
+                  </section>
+                  <section
+                    aria-labelledby="settings-data"
+                    data-dashboard-settings-section="data"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-data">
+                      <DesktopIcon name="data" size={17} />
+                      {t("data")}
+                    </h2>
+                    <p>{t("dataSettings")}</p>
+                    <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
+                    {retentionError && (
+                      <p role="alert">{displayError(undefined, retentionError)}</p>
+                    )}
+                    <label className="setting-retention">
+                      {t("historyRetention")}{" "}
                       <select
-                        aria-label={t("refreshFrequency")}
-                        value={refreshInterval}
-                        onChange={(event) => void changeRefreshInterval(event.target.value)}
+                        aria-label={t("historyRetention")}
+                        disabled={!dataAccountId || historyRetentionDays === null || retentionBusy}
+                        value={historyRetentionDays ?? ""}
+                        onChange={(event) => void changeHistoryRetention(event.target.value)}
                       >
-                        {refreshIntervals.map((value) => (
-                          <option key={value} value={value}>
-                            {refreshIntervalText(value)}
+                        {historyRetentionDays === null && (
+                          <option value="">
+                            {!dataAccountId || retentionError
+                              ? t("unavailable")
+                              : t("loadingRetention")}
+                          </option>
+                        )}
+                        {historyRetentionPeriods.map((days) => (
+                          <option key={days} value={days}>
+                            {days === 0
+                              ? t("historyRetentionForever")
+                              : t("historyRetentionDays").replace("{days}", String(days))}
                           </option>
                         ))}
                       </select>
                     </label>
-                    {(refreshIntervalError || deviceSettingsError) && (
-                      <p role="alert">{t("unableToSaveSettings")}</p>
-                    )}
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        aria-label={t("launchAtLogin")}
-                        checked={launchAtLogin.enabled}
-                        disabled={!launchAtLogin.supported || launchAtLoginBusy}
-                        onChange={(event) => void changeLaunchAtLogin(event.target.checked)}
-                      />
-                      <span>{t("launchAtLogin")}</span>
-                    </label>
-                    <p className="text-sm">{t("launchAtLoginSettings")}</p>
-                    {(launchAtLogin.errorCode ||
-                      launchAtLogin.error ||
-                      !launchAtLogin.supported) && (
-                      <p role="alert">
-                        {displayError(
-                          launchAtLogin.error,
-                          launchAtLogin.errorCode ??
-                            (!launchAtLogin.supported ? "launchAtLoginUnsupported" : undefined),
-                        ) || t("unableToSaveSettings")}
-                      </p>
-                    )}
-                    <label>
-                      {t("language")}{" "}
-                      <select
-                        aria-label={t("language")}
-                        value={language}
-                        onChange={(event) =>
-                          void changeDeviceSetting({
-                            language: event.target.value as DeviceLanguage,
-                          })
-                        }
+                    <dl className="preference-values">
+                      <dt>{t("databaseSize")}</dt>
+                      <dd>
+                        {historyUsageBytes !== null
+                          ? formatDatabaseSize(historyUsageBytes)
+                          : historyUsageError
+                            ? t("unableToReadDatabaseSize")
+                            : t("loadingDatabaseSize")}
+                      </dd>
+                    </dl>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        disabled={signedIn !== true || !identity || cleanupBusy}
+                        onClick={() => openCleanup("balanceRate")}
                       >
-                        <option value="system">{t("system")}</option>
-                        <option value="zh-CN">简体中文</option>
-                        <option value="en">English</option>
-                      </select>
-                    </label>
-                  </div>
-                </section>
-                <section
-                  aria-labelledby="settings-account"
-                  data-dashboard-settings-section="account"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-account" className="mb-3 text-lg font-semibold">
-                    {t("account")}
-                  </h2>
-                  {page === "Settings" && (
-                    <>
-                      {signedIn === false ? (
-                        <div className="space-y-2">
-                          <p>{t("signInToManageAccount")}</p>
-                          <button disabled={signingIn} onClick={() => void signIn()}>
-                            {t("signIn")}
+                        {t("clearBalanceRateHistory")}
+                      </button>
+                      <button
+                        disabled={signedIn !== true || !identity || cleanupBusy}
+                        onClick={() => openCleanup("sessions")}
+                      >
+                        {t("clearSessionHistory")}
+                      </button>
+                      <button
+                        disabled={signedIn !== true || !identity || cleanupBusy}
+                        onClick={() => openCleanup("alerts")}
+                      >
+                        {t("clearAlertHistory")}
+                      </button>
+                      <button
+                        disabled={signedIn !== true || !identity || cleanupBusy}
+                        className="danger"
+                        onClick={() => openCleanup("all")}
+                      >
+                        {t("clearAllHistory")}
+                      </button>
+                    </div>
+                    {cleanupScope !== null && page === "Settings" && (
+                      <ConfirmationDialog
+                        aria-labelledby="clear-history-confirmation"
+                        onCancel={(event) => {
+                          event.preventDefault()
+                          closeCleanup()
+                        }}
+                      >
+                        <h3 id="clear-history-confirmation" className="mb-3 text-lg font-semibold">
+                          {t("confirmClearHistory")}
+                        </h3>
+                        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+                          <dt>{t("confirmClearHistoryAccount")}</dt>
+                          <dd>{cleanupAccount?.email ?? t("unknown")}</dd>
+                          <dt>{t("confirmClearHistoryScope")}</dt>
+                          <dd>
+                            {cleanupScope === "sessions"
+                              ? t("sessionHistory")
+                              : cleanupScope === "alerts"
+                                ? t("alertHistory")
+                                : cleanupScope === "all"
+                                  ? t("allHistory")
+                                  : t("balanceRateHistory")}
+                          </dd>
+                        </dl>
+                        {cleanupError && (
+                          <p role="alert" className="mt-2">
+                            {displayError(undefined, cleanupError)}
+                          </p>
+                        )}
+                        <div className="mt-4 flex justify-end gap-2">
+                          <button disabled={cleanupBusy} onClick={closeCleanup}>
+                            {t("cancel")}
+                          </button>
+                          <button
+                            className="destructive"
+                            disabled={cleanupBusy}
+                            onClick={() => void confirmCleanup()}
+                          >
+                            {t("confirm")}
                           </button>
                         </div>
-                      ) : (
-                        <>
-                          <dl className="grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-                            <dt>{t("email")}</dt>
-                            <dd>{identity?.email ?? t("unknown")}</dd>
-                            <dt>{t("subscription")}</dt>
-                            <dd>{subscriptionText}</dd>
-                          </dl>
-                          <div className="mt-4 flex flex-wrap gap-2">
-                            <button
-                              disabled={signingIn || signingOut}
-                              onClick={() => void switchAccount()}
-                            >
-                              {t("switchAccount")}
-                            </button>
-                            <button
-                              disabled={signingIn || signingOut}
-                              onClick={() => void signOut()}
-                            >
-                              {signingOut ? t("signingOut") : t("signOut")}
-                            </button>
-                            {signingIn && switchingAccount && (
-                              <button onClick={() => void cancelSignIn()}>{t("cancel")}</button>
-                            )}
-                          </div>
-                          {signingIn && switchingAccount && (
-                            <output>{t("switchingAccount")}</output>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                </section>
-                <section
-                  aria-labelledby="settings-appearance"
-                  data-dashboard-settings-section="appearance"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-appearance" className="mb-1 text-lg font-semibold">
-                    {t("appearance")}
-                  </h2>
-                  <div className="grid max-w-md gap-3">
-                    <label>
-                      {t("theme")}{" "}
-                      <select
-                        aria-label={t("theme")}
-                        value={theme}
-                        onChange={(event) =>
-                          void changeDeviceSetting({ theme: event.target.value as DeviceTheme })
-                        }
-                      >
-                        <option value="system">{t("themeSystem")}</option>
-                        <option value="light">{t("themeLight")}</option>
-                        <option value="dark">{t("themeDark")}</option>
-                      </select>
-                    </label>
-                    <label>
-                      {t("trayDisplay")}{" "}
-                      <select
-                        aria-label={t("trayDisplay")}
-                        value={trayDisplayMode}
-                        onChange={(event) =>
-                          void changeDeviceSetting({
-                            trayDisplayMode: event.target.value as TrayDisplayMode,
-                          })
-                        }
-                      >
-                        <option value="icon-only">{t("trayIconOnly")}</option>
-                        <option value="icon+balance">{t("trayIconBalance")}</option>
-                        <option value="icon+rate">{t("trayIconRate")}</option>
-                        <option value="icon+assignments">{t("trayIconAssignments")}</option>
-                        <option value="balance-only">{t("trayBalanceOnly")}</option>
-                      </select>
-                    </label>
-                  </div>
-                </section>
-                <section
-                  aria-labelledby="settings-notifications"
-                  data-dashboard-settings-section="notifications"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-notifications" className="mb-3 text-lg font-semibold">
-                    {t("notifications")}
-                  </h2>
-                  {page === "Settings" && <NotificationPreferences rpc={rpc} zh={zh} />}
-                </section>
-                <section
-                  aria-labelledby="settings-data"
-                  data-dashboard-settings-section="data"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-data" className="mb-1 text-lg font-semibold">
-                    {t("data")}
-                  </h2>
-                  <p>{t("dataSettings")}</p>
-                  <p className="mt-2 text-sm">{t("historyRetentionSettings")}</p>
-                  {retentionError && <p role="alert">{displayError(undefined, retentionError)}</p>}
-                  <label className="mt-3 block max-w-md">
-                    {t("historyRetention")}{" "}
-                    <select
-                      aria-label={t("historyRetention")}
-                      disabled={!dataAccountId || historyRetentionDays === null || retentionBusy}
-                      value={historyRetentionDays ?? ""}
-                      onChange={(event) => void changeHistoryRetention(event.target.value)}
-                    >
-                      {historyRetentionDays === null && (
-                        <option value="">
-                          {!dataAccountId || retentionError
-                            ? t("unavailable")
-                            : t("loadingRetention")}
-                        </option>
-                      )}
-                      {historyRetentionPeriods.map((days) => (
-                        <option key={days} value={days}>
-                          {days === 0
-                            ? t("historyRetentionForever")
-                            : t("historyRetentionDays").replace("{days}", String(days))}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <dl className="mt-3 grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-                    <dt>{t("databaseSize")}</dt>
-                    <dd>
-                      {historyUsageBytes !== null
-                        ? formatDatabaseSize(historyUsageBytes)
-                        : historyUsageError
-                          ? t("unableToReadDatabaseSize")
-                          : t("loadingDatabaseSize")}
-                    </dd>
-                  </dl>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <button
-                      disabled={signedIn !== true || !identity || cleanupBusy}
-                      onClick={() => openCleanup("balanceRate")}
-                    >
-                      {t("clearBalanceRateHistory")}
-                    </button>
-                    <button
-                      disabled={signedIn !== true || !identity || cleanupBusy}
-                      onClick={() => openCleanup("sessions")}
-                    >
-                      {t("clearSessionHistory")}
-                    </button>
-                    <button
-                      disabled={signedIn !== true || !identity || cleanupBusy}
-                      onClick={() => openCleanup("alerts")}
-                    >
-                      {t("clearAlertHistory")}
-                    </button>
-                    <button
-                      disabled={signedIn !== true || !identity || cleanupBusy}
-                      onClick={() => openCleanup("all")}
-                    >
-                      {t("clearAllHistory")}
-                    </button>
-                  </div>
-                  {cleanupScope !== null && (
-                    <dialog
-                      open
-                      aria-labelledby="clear-history-confirmation"
-                      onCancel={(event) => {
-                        event.preventDefault()
-                        closeCleanup()
-                      }}
-                      className="rounded-lg p-5 shadow-xl backdrop:bg-[#0008] dark:bg-[#1f2130]"
-                    >
-                      <h3 id="clear-history-confirmation" className="mb-3 text-lg font-semibold">
-                        {t("confirmClearHistory")}
-                      </h3>
-                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
-                        <dt>{t("confirmClearHistoryAccount")}</dt>
-                        <dd>{cleanupAccount?.email ?? t("unknown")}</dd>
-                        <dt>{t("confirmClearHistoryScope")}</dt>
-                        <dd>
-                          {cleanupScope === "sessions"
-                            ? t("sessionHistory")
-                            : cleanupScope === "alerts"
-                              ? t("alertHistory")
-                              : cleanupScope === "all"
-                                ? t("allHistory")
-                                : t("balanceRateHistory")}
-                        </dd>
-                      </dl>
-                      {cleanupError && (
-                        <p role="alert" className="mt-2">
-                          {displayError(undefined, cleanupError)}
+                      </ConfirmationDialog>
+                    )}
+                  </section>
+                  <section
+                    aria-labelledby="settings-about"
+                    data-dashboard-settings-section="about"
+                    className="surface settings-group"
+                  >
+                    <h2 id="settings-about">
+                      <DesktopIcon name="about" size={17} />
+                      {t("about")}
+                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p>
+                          {t("appVersion")}: <span data-app-version>{appInfo.version}</span>
                         </p>
+                        <p>
+                          {t("project")}:{" "}
+                          <a href={appInfo.projectUrl} target="_blank" rel="noreferrer">
+                            {appInfo.projectUrl}
+                          </a>
+                        </p>
+                      </div>
+                      <button aria-keyshortcuts="Meta+q" onClick={() => void rpc.request.quitApp()}>
+                        {t("quit")} CoTray
+                        <kbd aria-hidden="true" className="ml-2 text-xs text-(--muted)">
+                          ⌘Q
+                        </kbd>
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
+              {item !== "Overview"
+                ? (providedContentForPage(item) ??
+                  (item === "Usage" ? (
+                    <UsagePage
+                      rpc={rpc}
+                      active={page === "Usage"}
+                      signedIn={signedIn === true}
+                      accountGeneration={accountGeneration}
+                      refreshKey={historyRetry}
+                      zh={zh}
+                      navigationIntent={intentForPage("Usage")}
+                      displayError={displayError}
+                    />
+                  ) : item === "Sessions" && signedIn ? (
+                    page === "Sessions" ? (
+                      <>
+                        <div className="session-tabs" role="tablist" aria-label={t("sessionViews")}>
+                          {(["Active", "History"] as const).map((view) => (
+                            <button
+                              key={view}
+                              ref={view === "Active" ? activeTab : historyTab}
+                              role="tab"
+                              tabIndex={sessionView === view ? 0 : -1}
+                              onKeyDown={(event) => {
+                                const { key } = event
+                                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key))
+                                  return
+                                event.preventDefault()
+                                const active =
+                                  key === "Home" || (key !== "End" && view === "History")
+                                const target = active ? activeTab : historyTab
+                                target.current?.focus()
+                                setSessionView(active ? "Active" : "History")
+                              }}
+                              aria-selected={sessionView === view}
+                              onClick={() => setSessionView(view)}
+                            >
+                              {t(view === "Active" ? "sessionActive" : "history")}
+                            </button>
+                          ))}
+                        </div>
+                        {sessionView === "Active" ? (
+                          <section aria-label={t("activeSessions")}>
+                            <header className="mb-2 flex items-center gap-3">
+                              <h2>{t("activeSessions")}</h2>
+                              {sessionState.updatedAt !== null && (
+                                <time
+                                  className="session-timestamp"
+                                  title={new Date(sessionState.updatedAt).toLocaleString()}
+                                >
+                                  {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
+                                  {formatUpdate(sessionState.updatedAt, zh)}
+                                </time>
+                              )}
+                            </header>
+                            {sessionState.error && (
+                              <p className="session-warning">
+                                {t("stale")}:{" "}
+                                {displayError(sessionState.error, sessionState.errorCode)}
+                              </p>
+                            )}
+                            {sessionState.rows === null ? (
+                              sessionState.error ? null : (
+                                <output>{t("loadingSessions")}</output>
+                              )
+                            ) : sessionState.rows.length === 0 ? (
+                              <p className="dashboard-placeholder">
+                                <DesktopIcon name="Sessions" size={24} />
+                                {t("noActiveSessions")}
+                              </p>
+                            ) : (
+                              <SessionBrowser
+                                zh={zh}
+                                key="active-sessions"
+                                rows={sessionState.rows}
+                                updatedAt={sessionState.updatedAt}
+                                frozenAt={sessionState.error ? sessionState.updatedAt : null}
+                              />
+                            )}
+                          </section>
+                        ) : sessionHistoryState.rows === null ? (
+                          sessionHistoryState.error || sessionHistoryState.errorCode ? (
+                            <p>
+                              {displayError(
+                                sessionHistoryState.error,
+                                sessionHistoryState.errorCode,
+                              )}{" "}
+                              <button onClick={() => setHistoryRetry((value) => value + 1)}>
+                                {t("retry")}
+                              </button>
+                            </p>
+                          ) : (
+                            <output>{t("loadingSessionHistory")}</output>
+                          )
+                        ) : (
+                          <section aria-label={t("sessionHistory")}>
+                            {sessionHistoryState.error && (
+                              <p className="session-warning">
+                                {t("stale")}:{" "}
+                                {displayError(
+                                  sessionHistoryState.error,
+                                  sessionHistoryState.errorCode,
+                                )}
+                              </p>
+                            )}
+                            {sessionHistoryRows.length === 0 ? (
+                              <p className="dashboard-placeholder">
+                                <DesktopIcon name="Sessions" size={24} />
+                                {t("noSessionHistory")}
+                              </p>
+                            ) : (
+                              <SessionBrowser
+                                zh={zh}
+                                key="history-sessions"
+                                rows={sessionHistoryRows}
+                                view="history"
+                                updatedAt={null}
+                                frozenAt={null}
+                                filters={sessionFilters}
+                                onFiltersChange={setSessionFilters}
+                                {...(sessionHistoryState.hardwareDistribution
+                                  ? {
+                                      hardwareDistribution:
+                                        sessionHistoryState.hardwareDistribution,
+                                    }
+                                  : {})}
+                              />
+                            )}
+                          </section>
+                        )}
+                      </>
+                    ) : null
+                  ) : item === "Resources" && signedIn ? (
+                    <ResourcesPage
+                      rpc={rpc}
+                      active={page === "Resources"}
+                      signedIn={signedIn}
+                      accountGeneration={accountGeneration}
+                      refreshKey={historyRetry}
+                      zh={zh}
+                      displayError={displayError}
+                    />
+                  ) : item === "Alerts" ? (
+                    page !== "Alerts" ? null : signedIn === false ? (
+                      <p className="dashboard-placeholder">
+                        <DesktopIcon name="Alerts" size={24} />
+                        {t("signInToViewAlerts")}
+                      </p>
+                    ) : signedIn === null ? (
+                      <output
+                        aria-label={t("loadingDashboard")}
+                        className="metric-skeleton block motion-safe:animate-pulse"
+                      />
+                    ) : (
+                      <AlertsPage
+                        rpc={rpc}
+                        zh={zh}
+                        refreshKey={historyRetry}
+                        clearHistory={clearHistory}
+                      />
+                    )
+                  ) : item === "Settings" ? null : (
+                    <p className="dashboard-placeholder">
+                      <DesktopIcon name={item} size={24} />
+                      {t(
+                        signedIn === null
+                          ? "loadingDashboard"
+                          : item === "Sessions"
+                            ? "signInToViewSessions"
+                            : "signInToViewResources",
                       )}
-                      <div className="mt-4 flex justify-end gap-2">
-                        <button disabled={cleanupBusy} onClick={closeCleanup}>
-                          {t("cancel")}
-                        </button>
-                        <button disabled={cleanupBusy} onClick={() => void confirmCleanup()}>
-                          {t("confirm")}
-                        </button>
-                      </div>
-                    </dialog>
-                  )}
-                </section>
-                <section
-                  aria-labelledby="settings-about"
-                  data-dashboard-settings-section="about"
-                  className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                >
-                  <h2 id="settings-about" className="mb-2 text-lg font-semibold">
-                    {t("about")}
-                  </h2>
-                  <p>
-                    {t("appVersion")}: <span data-app-version>{appInfo.version}</span>
-                  </p>
-                  <p>
-                    {t("project")}:{" "}
-                    <a href={appInfo.projectUrl} target="_blank" rel="noreferrer">
-                      {appInfo.projectUrl}
-                    </a>
-                  </p>
-                </section>
-              </div>
-            )}
-            {item !== "Overview"
-              ? (providedContentForPage(item) ??
-                (item === "Usage" ? (
-                  <UsagePage
-                    rpc={rpc}
-                    active={page === "Usage"}
-                    signedIn={signedIn === true}
-                    accountGeneration={accountGeneration}
-                    refreshKey={historyRetry}
-                    zh={zh}
-                    navigationIntent={intentForPage("Usage")}
-                    displayError={displayError}
-                  />
-                ) : item === "Sessions" && signedIn ? (
-                  page === "Sessions" ? (
+                    </p>
+                  )))
+                : (providedContentForPage(item) ??
+                  (signedIn === false ? (
+                    page === "Overview" && (
+                      <p className="dashboard-placeholder">
+                        <DesktopIcon name="user" size={26} />
+                        {balance?.errorCode
+                          ? errorText(balance.errorCode, zh)
+                          : t("signInToViewAccountMetrics")}
+                      </p>
+                    )
+                  ) : balance === null ? (
+                    <output aria-label={t("loadingDashboard")} className="overview-metrics">
+                      {[0, 1, 2].map((item) => (
+                        <div key={item} className="metric-skeleton motion-safe:animate-pulse" />
+                      ))}
+                    </output>
+                  ) : (
                     <>
-                      <div
-                        className="mb-4 flex gap-2"
-                        role="tablist"
-                        aria-label={t("sessionViews")}
-                      >
-                        {(["Active", "History"] as const).map((view) => (
-                          <button
-                            key={view}
-                            ref={view === "Active" ? activeTab : undefined}
-                            role="tab"
-                            aria-selected={sessionView === view}
-                            onClick={() => setSessionView(view)}
-                            className="rounded p-2 aria-[selected=true]:bg-[#282b4010] dark:aria-[selected=true]:bg-[#ffffff12]"
-                          >
-                            {t(view === "Active" ? "active" : "history")}
-                          </button>
-                        ))}
+                      <div className="overview-metrics">
+                        {metric(
+                          "balance",
+                          balance?.balance === undefined ? "—" : `${balance.balance.toFixed(2)} CU`,
+                          balance?.updatedAt,
+                          balance?.balanceError,
+                          balance?.balanceErrorCode,
+                          balance?.httpStatus,
+                        )}
+                        {metric(
+                          "rate",
+                          balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`,
+                          balance?.rateUpdatedAt,
+                          balance?.rateError,
+                          balance?.rateErrorCode,
+                          balance?.httpStatus,
+                        )}
+                        {metric(
+                          "active",
+                          balance?.assignmentsCount === undefined
+                            ? "—"
+                            : String(balance.assignmentsCount),
+                          balance?.assignmentsUpdatedAt,
+                          balance?.assignmentsError,
+                          balance?.assignmentsErrorCode,
+                          balance?.httpStatus,
+                        )}
                       </div>
-                      {sessionView === "Active" ? (
-                        <section aria-label={t("activeSessions")}>
-                          <header className="mb-2 flex items-center gap-3">
-                            <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
+                      {typeof rpc.request.history === "function" && (
+                        <BalanceTrend
+                          result={trend}
+                          state={trendState}
+                          zh={zh}
+                          onRetry={() => setHistoryRetry((value) => value + 1)}
+                        />
+                      )}
+                      {page === "Overview" && (
+                        <section
+                          className="surface overview-sessions"
+                          aria-label={t("activeSessions")}
+                        >
+                          <header className="overview-sessions-header">
+                            <h2>{t("activeSessions")}</h2>
+                            <button
+                              type="button"
+                              data-dashboard-navigation={navigationIntentKey(
+                                overviewNavigation.viewAll,
+                              )}
+                              onClick={() => navigate(overviewNavigation.viewAll)}
+                            >
+                              {t("viewAll")} <DesktopIcon name="chevron" size={13} />
+                            </button>
                             {sessionState.updatedAt !== null && (
                               <time
-                                className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
+                                className="session-timestamp"
                                 title={new Date(sessionState.updatedAt).toLocaleString()}
                               >
                                 {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
-                                {new Date(sessionState.updatedAt).toLocaleString(
-                                  zh ? "zh-CN" : "en",
-                                )}
+                                {formatUpdate(sessionState.updatedAt, zh)}
                               </time>
                             )}
                           </header>
                           {sessionState.error && (
-                            <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
+                            <p className="session-warning">
                               {t("stale")}:{" "}
                               {displayError(sessionState.error, sessionState.errorCode)}
                             </p>
@@ -1549,200 +1800,29 @@ export function Dashboard({
                               <output>{t("loadingSessions")}</output>
                             )
                           ) : sessionState.rows.length === 0 ? (
-                            <p>{t("noActiveSessions")}</p>
+                            <p className="dashboard-placeholder">
+                              <DesktopIcon name="Sessions" size={24} />
+                              {t("noActiveSessions")}
+                            </p>
                           ) : (
-                            <SessionBrowser
-                              key="active-sessions"
+                            <Sessions
+                              zh={zh}
+                              key="overview-active-sessions"
                               rows={sessionState.rows}
                               updatedAt={sessionState.updatedAt}
                               frozenAt={sessionState.error ? sessionState.updatedAt : null}
                             />
                           )}
                         </section>
-                      ) : sessionHistoryState.rows === null ? (
-                        sessionHistoryState.error || sessionHistoryState.errorCode ? (
-                          <p>
-                            {displayError(sessionHistoryState.error, sessionHistoryState.errorCode)}{" "}
-                            <button onClick={() => setHistoryRetry((value) => value + 1)}>
-                              {t("retry")}
-                            </button>
-                          </p>
-                        ) : (
-                          <output>{t("loadingSessionHistory")}</output>
-                        )
-                      ) : (
-                        <section aria-label={t("sessionHistory")}>
-                          {sessionHistoryState.error && (
-                            <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
-                              {t("stale")}:{" "}
-                              {displayError(
-                                sessionHistoryState.error,
-                                sessionHistoryState.errorCode,
-                              )}
-                            </p>
-                          )}
-                          {sessionHistoryRows.length === 0 ? (
-                            <p>{t("noSessionHistory")}</p>
-                          ) : (
-                            <SessionBrowser
-                              key="history-sessions"
-                              rows={sessionHistoryRows}
-                              view="history"
-                              updatedAt={null}
-                              frozenAt={null}
-                              filters={sessionFilters}
-                              onFiltersChange={setSessionFilters}
-                              {...(sessionHistoryState.hardwareDistribution
-                                ? { hardwareDistribution: sessionHistoryState.hardwareDistribution }
-                                : {})}
-                            />
-                          )}
-                        </section>
+                      )}
+                      {(balance?.error || balance?.errorCode) && (
+                        <p className="session-warning">
+                          {displayError(balance.error, balance.errorCode, balance.httpStatus)}
+                        </p>
                       )}
                     </>
-                  ) : null
-                ) : item === "Resources" && signedIn ? (
-                  <ResourcesPage
-                    rpc={rpc}
-                    active={page === "Resources"}
-                    signedIn={signedIn}
-                    accountGeneration={accountGeneration}
-                    refreshKey={historyRetry}
-                    zh={zh}
-                    displayError={displayError}
-                  />
-                ) : item === "Alerts" ? (
-                  page !== "Alerts" ? null : signedIn === false ? (
-                    <p>{t("signInToViewAlerts")}</p>
-                  ) : signedIn === null ? (
-                    <output
-                      aria-label={t("loadingDashboard")}
-                      className="block h-24 rounded-lg bg-[#282b4010] motion-safe:animate-pulse dark:bg-[#ffffff12]"
-                    />
-                  ) : (
-                    <AlertsPage
-                      rpc={rpc}
-                      zh={zh}
-                      refreshKey={historyRetry}
-                      clearHistory={clearHistory}
-                    />
-                  )
-                ) : item === "Settings" ? null : (
-                  <p>{t("comingSoon")}</p>
-                )))
-              : (providedContentForPage(item) ??
-                (signedIn === false ? (
-                  <p>{t("signInToViewAccountMetrics")}</p>
-                ) : balance === null ? (
-                  <output aria-label={t("loadingDashboard")} className="grid grid-cols-3 gap-3">
-                    {[0, 1, 2].map((item) => (
-                      <div
-                        key={item}
-                        className="h-24 animate-pulse rounded-lg bg-[#1518291a] dark:bg-[#ffffff1a]"
-                      />
-                    ))}
-                  </output>
-                ) : (
-                  <>
-                    <div
-                      aria-label={t("accountSummary")}
-                      className="mb-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                    >
-                      {accountSummary(false)}
-                    </div>
-                    <div className="grid grid-cols-3 gap-3 max-sm:grid-cols-1">
-                      {metric(
-                        t("balance"),
-                        balance?.balance === undefined ? "—" : `${balance.balance.toFixed(2)} CU`,
-                        balance?.updatedAt,
-                        balance?.balanceError,
-                        balance?.balanceErrorCode,
-                        balance?.httpStatus,
-                        overviewNavigation.balance,
-                      )}
-                      {metric(
-                        t("cuRate"),
-                        balance?.rate === undefined ? "—" : `${balance.rate.toFixed(2)} CU/h`,
-                        balance?.rateUpdatedAt,
-                        balance?.rateError,
-                        balance?.rateErrorCode,
-                        balance?.httpStatus,
-                        overviewNavigation.rate,
-                      )}
-                      {metric(
-                        t("active"),
-                        balance?.assignmentsCount === undefined
-                          ? "—"
-                          : String(balance.assignmentsCount),
-                        balance?.assignmentsUpdatedAt,
-                        balance?.assignmentsError,
-                        balance?.assignmentsErrorCode,
-                        balance?.httpStatus,
-                        overviewNavigation.active,
-                      )}
-                    </div>
-                    {typeof rpc.request.history === "function" && (
-                      <BalanceTrend
-                        result={trend}
-                        state={trendState}
-                        zh={zh}
-                        onRetry={() => setHistoryRetry((value) => value + 1)}
-                      />
-                    )}
-                    {page === "Overview" && (
-                      <section
-                        className="mt-4 rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-                        aria-label={t("activeSessions")}
-                      >
-                        <header className="mb-2 flex items-center gap-3">
-                          <h2 className="text-lg font-semibold">{t("activeSessions")}</h2>
-                          <button
-                            type="button"
-                            data-dashboard-navigation={navigationIntentKey(
-                              overviewNavigation.viewAll,
-                            )}
-                            onClick={() => navigate(overviewNavigation.viewAll)}
-                          >
-                            {t("viewAll")}
-                          </button>
-                          {sessionState.updatedAt !== null && (
-                            <time
-                              className="ml-auto text-sm text-[#62646d] dark:text-[#b3b5bf]"
-                              title={new Date(sessionState.updatedAt).toLocaleString()}
-                            >
-                              {t(sessionState.error ? "stale" : "lastUpdated")}{" "}
-                              {new Date(sessionState.updatedAt).toLocaleString(zh ? "zh-CN" : "en")}
-                            </time>
-                          )}
-                        </header>
-                        {sessionState.error && (
-                          <p className="mb-2 text-sm text-[#925000] dark:text-[#ffc064]">
-                            {t("stale")}: {displayError(sessionState.error, sessionState.errorCode)}
-                          </p>
-                        )}
-                        {sessionState.rows === null ? (
-                          sessionState.error ? null : (
-                            <output>{t("loadingSessions")}</output>
-                          )
-                        ) : sessionState.rows.length === 0 ? (
-                          <p>{t("noActiveSessions")}</p>
-                        ) : (
-                          <Sessions
-                            key="overview-active-sessions"
-                            rows={sessionState.rows}
-                            updatedAt={sessionState.updatedAt}
-                            frozenAt={sessionState.error ? sessionState.updatedAt : null}
-                          />
-                        )}
-                      </section>
-                    )}
-                    {(balance?.error || balance?.errorCode) && (
-                      <p className="mt-3 text-sm text-[#925000] dark:text-[#ffc064]">
-                        {displayError(balance.error, balance.errorCode, balance.httpStatus)}
-                      </p>
-                    )}
-                  </>
-                )))}
+                  )))}
+            </div>
           </section>
         ))}
       </div>

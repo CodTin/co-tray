@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vite-plus/test"
 
 import { ResourcesPage } from "../../../src/renderer/dashboard-resources"
@@ -125,4 +125,40 @@ test("Usage ignores a response from an older account generation", async () => {
     releaseNew({ balances: [], samples: [], sessions: [] })
   })
   expect(await screen.findByText("No history for this date range yet.")).toBeTruthy()
+})
+
+test("resource columns sort by displayed values and expose the current direction", async () => {
+  const runtimeSpecs = async () => ({
+    listed: true,
+    specs: ["V10", "V2"].map((accelerator) => ({
+      variant: "VARIANT_TPU",
+      accelerator,
+      shape: "SHAPE_STANDARD",
+    })),
+  })
+  const rpc = { request: { runtimeSpecs } } as unknown as Parameters<typeof ResourcesPage>[0]["rpc"]
+  render(
+    <ResourcesPage
+      active
+      signedIn
+      rpc={rpc}
+      accountGeneration={1}
+      refreshKey={0}
+      zh
+      displayError={displayError}
+    />,
+  )
+  const model = await screen.findByRole("button", { name: "型号" })
+  const order = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.firstChild?.textContent)
+  expect(order()).toEqual(["V10", "V2"])
+  fireEvent.click(model)
+  expect(order()).toEqual(["V2", "V10"])
+  expect(model.closest("th")?.getAttribute("aria-sort")).toBe("ascending")
+  fireEvent.click(model)
+  expect(order()).toEqual(["V10", "V2"])
+  expect(model.closest("th")?.getAttribute("aria-sort")).toBe("descending")
 })

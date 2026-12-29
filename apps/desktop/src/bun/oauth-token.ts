@@ -1,8 +1,9 @@
 import { CodedError } from "../errors"
+import { fetchGoogle } from "./google-fetch"
 
 export async function requestOAuthToken(
   params: URLSearchParams,
-  send: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+  send: (url: string, init: RequestInit) => Promise<Response> = fetchGoogle,
   signal?: AbortSignal,
 ) {
   let response: Response

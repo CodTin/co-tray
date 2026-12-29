@@ -70,7 +70,7 @@ export function NotificationPreferences({ rpc, zh }: { rpc: RPC; zh: boolean }) 
     state && state.permission !== "unavailable" && state.permission !== "unsupported"
   return (
     <div className="grid gap-2">
-      <label className="flex items-center gap-2">
+      <label className="switch-setting">
         <input
           type="checkbox"
           ref={(input) => {

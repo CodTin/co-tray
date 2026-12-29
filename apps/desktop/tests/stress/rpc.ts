@@ -36,10 +36,9 @@ const worst: Session[] = [
   { name: "Unknown", endpoint: "gpu-alt", hardware: "L4" },
 ]
 const permission = "Sign in again and select the Colab access permission on Google."
-let signed = scenario !== "setup"
-let recovered = false
+const signed = scenario !== "setup"
 function snapshot(): Snapshot {
-  const mode = recovered ? "demo" : scenario
+  const mode = scenario
   const at = mode === "stale" || mode === "expired" ? start - 86400000 : Date.now()
   const rows =
     mode === "huge"
@@ -65,7 +64,17 @@ function snapshot(): Snapshot {
           : mode === "one"
             ? 0.1 + 0.2
             : 128.6
-  const balance = { balance: amount, updatedAt: new Date(at).toISOString() }
+  const updatedAt = new Date(at).toISOString()
+  const balance = {
+    balance: amount,
+    updatedAt,
+    ...(mode !== "worst" && {
+      rate: mode === "empty" ? 0 : 1.27,
+      rateUpdatedAt: updatedAt,
+      assignmentsCount: mode === "empty" ? 0 : mode === "one" ? 1 : 4,
+      assignmentsUpdatedAt: updatedAt,
+    }),
+  }
   const sessions = {
     sessions: rows.map((row) =>
       at < start && row.createdAt
@@ -78,15 +87,17 @@ function snapshot(): Snapshot {
   const failed = "Unable to contact Colab for sessions. Check your network."
   if (!signed)
     return {
-      balance: { error: "Sign in required. Please sign in again." },
+      balance: { authState: "signedOut" },
       sessions: { error: "Sign in required. Please sign in again." },
     }
   if (mode === "offline") return { balance: { error: offline }, sessions: { error: failed } }
   if (mode === "partial") return { balance, sessions: { error: failed } }
-  if (mode === "expired" || mode === "stale")
+  if (mode === "expired")
+    return { balance: { ...balance, error: permission, errorCode: "permissionDenied" }, sessions }
+  if (mode === "stale")
     return {
-      balance: { ...balance, error: mode === "expired" ? permission : offline },
-      sessions: { ...sessions, error: mode === "expired" ? permission : failed },
+      balance: { ...balance, error: offline },
+      sessions: { ...sessions, error: failed },
     }
   return { balance, sessions }
 }
@@ -97,34 +108,19 @@ function signal(message: string) {
 export class Electroview {
   static defineRPC() {
     return {
-      send: { ready: () => {} },
+      send: {
+        ready: () => {},
+        panelHeight: (height: number) => window.parent.postMessage({ height }, location.origin),
+      },
       request: {
-        oauthClientId: async () =>
-          "123456789012-example-development-client.apps.googleusercontent.com",
-        oauthConfigured: async () => scenario !== "setup",
         oauthSignedIn: async () => signed,
         platform: async () => "darwin",
         smoke: async () => false,
-        refreshPanel: async ({ manual }: { manual: boolean }) => {
-          if (manual) {
-            await pause(350)
-            if (["offline", "stale", "partial"].includes(scenario ?? "")) recovered = true
-          } else if (scenario === "loading") await pause(5000)
+        refreshPanel: async () => {
+          if (scenario === "loading") await pause(5000)
           return snapshot()
         },
-        signIn: async () => {
-          await pause(800)
-          if (scenario === "setup")
-            return { error: "Unable to contact the OAuth server. Check your connection and retry." }
-          signed = true
-          recovered = true
-          return {}
-        },
-        signOut: async () => {
-          signed = false
-        },
         openDashboard: () => signal("Open Dashboard"),
-        quitApp: () => signal("Quit"),
       },
     }
   }

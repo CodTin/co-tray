@@ -42,4 +42,4 @@ pnpm exec vp dev --config tests/stress/vite.config.mjs
 | 错误和过期提示                   | balance.error、sessions.error、authError | 字符串，后端固定文案，RPC 未限制长度                           | 是             |
 | OAuth ID 和 secret               | oauthClientId、用户输入                  | 字符串，ID 受字符集和域名后缀校验，输入框没有 maxLength        | 首次可空       |
 | 登录、配置、刷新、加载、排序状态 | oauthSignedIn、oauthConfigured、组件状态 | 布尔值、初始化空值、三列双向排序，标签为固定英文               | 登录初始化可空 |
-| 图标和底部操作                   | 本地 gpu.svg、内联路径和固定标签         | 静态资源，按钮名称固定                                         | 否             |
+| 图标和底部操作                   | 本地 tray.png、内联路径和固定标签        | 静态资源，按钮名称固定                                         | 否             |

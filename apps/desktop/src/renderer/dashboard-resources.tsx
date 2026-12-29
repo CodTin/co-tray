@@ -4,6 +4,9 @@ import { useEffect, useState } from "react"
 import type { ErrorCode } from "../errors"
 import { type DesktopRPC, type ResourceSpec, type RuntimeSpecsResult } from "../rpc"
 import { translateDashboard, type TranslationKey } from "./dashboard-i18n"
+import { DesktopIcon } from "./desktop-icon"
+
+import "./dashboard-resources.css"
 
 type RPC = ReturnType<typeof Electroview.defineRPC<DesktopRPC>>
 type ResourceCategory = "CPU" | "GPU" | "TPU" | "Other"
@@ -88,14 +91,15 @@ export function ResourcesPage({
 
   const resourceState = requestKey && loaded?.key === requestKey ? loaded.result : null
   const inventoryNote = (
-    <p data-resource-inventory-note className="text-sm text-[#62646d] dark:text-[#b3b5bf]">
+    <p data-resource-inventory-note>
+      <DesktopIcon name="about" size={15} />
       {t("runtimeInventoryNote")}
     </p>
   )
   const withInventoryNote = (content: React.ReactNode) => (
-    <div className="grid gap-4">
-      {content}
+    <div className="resources">
       {inventoryNote}
+      {content}
     </div>
   )
 
@@ -104,7 +108,7 @@ export function ResourcesPage({
   if (resourceState === null) return withInventoryNote(<output>{t("loadingRuntimeSpecs")}</output>)
   if (resourceState.error || resourceState.errorCode)
     return withInventoryNote(
-      <p>
+      <p role="alert">
         {displayError(resourceState.error, resourceState.errorCode, resourceState.httpStatus) ||
           t("runtimeSpecsFailed")}{" "}
         <button onClick={() => setRetry((value) => value + 1)}>{t("retry")}</button>
@@ -147,59 +151,122 @@ export function ResourcesPage({
         const specs = groups[category]
         if (!specs.length) return null
         return (
-          <section
+          <ResourceGroup
             key={category}
-            aria-label={categoryAriaLabel(category)}
-            className="rounded-lg bg-[#ffffff80] p-4 dark:bg-[#ffffff0d]"
-          >
-            <h2 className="mb-2 text-lg font-semibold">{categoryLabel(category)}</h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr>
-                    <th className="p-2">{t("model")}</th>
-                    <th className="p-2">{t("shape")}</th>
-                    <th className="p-2">{t("eligibility")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {specs.map((spec, index) => {
-                    const eligibility = resourceEligibility(spec)
-                    const model =
-                      category === "CPU" && spec.accelerator === "NONE"
-                        ? t("cpu")
-                        : spec.accelerator
-                    return (
-                      <tr
-                        key={`${spec.variant}:${spec.accelerator}:${spec.shape}:${index}`}
-                        data-resource-row
-                        data-eligibility={eligibility}
-                      >
-                        <td className="p-2">{model}</td>
-                        <td className="p-2">{resourceShape(spec, t)}</td>
-                        <td className="p-2">
-                          {t(
-                            eligibility === "eligible"
-                              ? "eligible"
-                              : eligibility === "ineligible"
-                                ? "ineligible"
-                                : "unknown",
-                          )}
-                          {spec.eligibilityConflict && (
-                            <small className="ml-2" data-eligibility-conflict>
-                              {t("eligibilityConflict")}
-                            </small>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+            title={categoryLabel(category)}
+            label={categoryAriaLabel(category)}
+            specs={specs}
+            zh={zh}
+          />
         )
       })}
     </>,
+  )
+}
+
+const resourceColumns = ["model", "shape", "eligibility"] as const
+type ResourceColumn = (typeof resourceColumns)[number]
+
+function ResourceGroup({
+  title,
+  label,
+  specs,
+  zh,
+}: {
+  title: string
+  label: string
+  specs: ResourceSpec[]
+  zh: boolean
+}) {
+  const t = (key: TranslationKey) => translateDashboard(key, zh)
+  const [sort, setSort] = useState<{ key: ResourceColumn; ascending: boolean } | null>(null)
+  const rows = specs.map((spec) => {
+    const eligibility = resourceEligibility(spec)
+    return {
+      spec,
+      model:
+        spec.variant === "VARIANT_CPU" && spec.accelerator === "NONE" ? t("cpu") : spec.accelerator,
+      shape: resourceShape(spec, t),
+      eligibility: t(eligibility),
+      state: eligibility,
+    }
+  })
+  if (sort)
+    rows.sort(
+      (a, b) =>
+        (sort.ascending ? 1 : -1) *
+        a[sort.key].localeCompare(b[sort.key], zh ? "zh-CN" : "en", { numeric: true }),
+    )
+  return (
+    <section className="surface resource-group" aria-label={label}>
+      <h2>
+        {title}
+        <span>{specs.length}</span>
+      </h2>
+      <table aria-label={label}>
+        <thead>
+          <tr>
+            {resourceColumns.map((key) => (
+              <th
+                key={key}
+                scope="col"
+                aria-sort={
+                  sort?.key === key ? (sort.ascending ? "ascending" : "descending") : undefined
+                }
+              >
+                <button
+                  onClick={() => setSort({ key, ascending: sort?.key !== key || !sort.ascending })}
+                >
+                  {t(key)}
+                  <DesktopIcon name="chevron" size={13} />
+                </button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ spec, model, shape, eligibility, state }, index) => (
+            <tr
+              key={`${spec.variant}:${spec.accelerator}:${spec.shape}:${index}`}
+              data-resource-row
+              data-eligibility={state}
+            >
+              <td>{model}</td>
+              <td>{shape}</td>
+              <td>
+                <span className="eligibility">
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="8" cy="8" r="6.5" />
+                    <path
+                      d={
+                        state === "eligible"
+                          ? "m5 8 2 2 4-4"
+                          : state === "ineligible"
+                            ? "M5.5 8h5"
+                            : "M6.2 6.1a1.8 1.8 0 1 1 2.4 1.7Q8 8 8 9m0 2v.1"
+                      }
+                    />
+                  </svg>
+                  {eligibility}
+                </span>
+                {spec.eligibilityConflict && (
+                  <small data-eligibility-conflict>{t("eligibilityConflict")}</small>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   )
 }

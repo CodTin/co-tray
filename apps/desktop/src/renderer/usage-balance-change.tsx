@@ -90,39 +90,34 @@ function PeriodRows({
 }) {
   const text = (key: TranslationKey) => translateDashboard(key, zh)
   return (
-    <div className="mt-3 grid gap-2">
+    <div className="period-rows">
       {groups.map((group) => {
         const first = group.samples[0]!
         const last = group.samples[group.samples.length - 1]!
-        const distinctTimes = new Set(group.samples.map((sample) => sample.timestamp)).size
-        const change = distinctTimes >= 2 ? last.balance - first.balance : undefined
+        const change = last.timestamp > first.timestamp ? last.balance - first.balance : undefined
         return (
-          <article
-            key={group.key}
-            className="rounded-lg bg-[#ffffff80] p-3 dark:bg-[#ffffff0d]"
-            data-balance-change-period={period}
-            data-period-key={group.key}
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <strong>{formatPeriod(group.key, period, zh)}</strong>
+          <article key={group.key} data-balance-change-period={period} data-period-key={group.key}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <time dateTime={group.key}>{formatPeriod(group.key, period, zh)}</time>
               {change === undefined ? (
                 <span>{text("notEnoughDistinctSamples")}</span>
               ) : (
-                <strong>
+                <strong className={change > 0 ? "increase" : undefined}>
                   {change >= 0 ? "+" : ""}
                   {change.toFixed(2)} CU
                 </strong>
               )}
             </div>
-            <small className="mt-1 block">
-              {text("actualCoverage")}: {formatSampleTime(first.timestamp, zh)} –{" "}
-              {formatSampleTime(last.timestamp, zh)}
+            <small>
+              {text("actualCoverage")}:{" "}
+              <time dateTime={first.collected_at}>{formatSampleTime(first.timestamp, zh)}</time>
+              {change !== undefined && (
+                <>
+                  {" "}
+                  – <time dateTime={last.collected_at}>{formatSampleTime(last.timestamp, zh)}</time>
+                </>
+              )}
             </small>
-            {change !== undefined && (
-              <small className="mt-1 block text-[#62646d] dark:text-[#b3b5bf]">
-                {text("balanceNetChangeFormula")}
-              </small>
-            )}
           </article>
         )
       })}
@@ -135,20 +130,18 @@ export function UsageBalanceChange({ result, zh }: { result: BalanceChangeHistor
   const samples = validSamples(result)
   if (!samples.length) return <p>{text("noValidBalanceSamples")}</p>
   return (
-    <section aria-label={text("balanceNetChange")} className="mt-6">
-      <h2 className="text-xl font-semibold">{text("balanceNetChange")}</h2>
-      <p className="mt-1 text-sm text-[#62646d] dark:text-[#b3b5bf]">
-        {text("balanceNetChangeFormula")}
-      </p>
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+    <section aria-label={text("balanceNetChange")} className="usage-changes surface">
+      <header>
+        <h2>{text("balanceNetChange")}</h2>
+        <p>{text("balanceNetChangeFormula")}</p>
+      </header>
+      <div className="period-groups">
         {periods.map(({ key, label }) => (
-          <section
-            key={key}
-            aria-label={text(label)}
-            className="rounded-lg bg-[#ffffff40] p-4 dark:bg-[#ffffff08]"
-            data-balance-change-group={key}
-          >
-            <h3 className="text-lg font-semibold">{text(label)}</h3>
+          <section key={key} aria-label={text(label)} data-balance-change-group={key}>
+            <h3>
+              {text(label)}
+              <span aria-hidden="true">UTC</span>
+            </h3>
             <PeriodRows groups={groupSamples(samples, key)} period={key} zh={zh} />
           </section>
         ))}

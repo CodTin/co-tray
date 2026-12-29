@@ -4,6 +4,7 @@ import { CodedError } from "../errors"
 import type { SubscriptionTier } from "../rpc"
 import { AccountOperationCancelled } from "./account-errors"
 import { createColabData } from "./colab-data"
+import { fetchGoogle } from "./google-fetch"
 import { createOAuth } from "./oauth"
 import { oauthLogin } from "./oauth-login"
 import { requestOAuthToken } from "./oauth-token"
@@ -13,7 +14,7 @@ type Identity = { id: string; email: string; picture?: string }
 async function getIdentity(token: string, signal: AbortSignal): Promise<Identity> {
   let response: Response
   try {
-    response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+    response = await fetchGoogle("https://openidconnect.googleapis.com/v1/userinfo", {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     })
@@ -59,7 +60,7 @@ async function getSubscription(
 ): Promise<SubscriptionTier | null> {
   let response: Response
   try {
-    response = await fetch("https://colaboratory.googleapis.com/v1beta/subscription", {
+    response = await fetchGoogle("https://colaboratory.googleapis.com/v1beta/subscription", {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     })

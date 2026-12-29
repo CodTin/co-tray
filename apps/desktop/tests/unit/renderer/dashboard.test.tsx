@@ -98,7 +98,7 @@ test.each(["Usage", "Sessions"])("automatic refresh reloads %s history once", as
   await waitFor(() => expect(history).toHaveBeenCalledTimes(3))
 })
 
-test("dashboard shows account avatar, email, and subscription in sidebar and overview", async () => {
+test("overview keeps the account summary in the sidebar only, even when collapsed", async () => {
   const rpc = dashboardRpc({
     oauthIdentity: async () => ({
       id: "user",
@@ -109,9 +109,16 @@ test("dashboard shows account avatar, email, and subscription in sidebar and ove
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
-  expect(screen.getAllByText("Pro+")).toHaveLength(2)
-  expect(screen.getAllByRole("img", { name: "user@example.com avatar" })).toHaveLength(2)
+  const sidebar = screen.getByRole("complementary")
+  const avatar = () => screen.getByRole("img", { name: "user@example.com avatar" })
+  expect(sidebar.contains(await screen.findByText("user@example.com"))).toBe(true)
+  expect(sidebar.contains(await screen.findByText("Pro+"))).toBe(true)
+  expect(within(sidebar).getByTitle("user@example.com").contains(avatar())).toBe(true)
+
+  fireEvent.click(within(sidebar).getByRole("button", { name: "Collapse sidebar" }))
+  expect(screen.queryByText("user@example.com")).toBeNull()
+  expect(screen.queryByText("Pro+")).toBeNull()
+  expect(within(sidebar).getByTitle("user@example.com · Pro+").contains(avatar())).toBe(true)
 })
 
 test("Account settings shows subscription failure without blocking sign out", async () => {
@@ -829,8 +836,8 @@ test("dashboard keeps legacy subscription aliases compatible at the display boun
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
-  expect(screen.getAllByText("Pro+")).toHaveLength(2)
+  expect(await screen.findByText("user@example.com")).toBeTruthy()
+  expect(await screen.findByText("Pro+")).toBeTruthy()
 })
 
 test("dashboard leaves an unknown subscription tier unresolved", async () => {
@@ -840,8 +847,8 @@ test("dashboard leaves an unknown subscription tier unresolved", async () => {
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
-  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(await screen.findByText("user@example.com")).toBeTruthy()
+  expect(await screen.findByText("Unknown")).toBeTruthy()
   expect(screen.queryByText("Free")).toBeNull()
   expect(screen.queryByText("Pro")).toBeNull()
   expect(screen.queryByText("Pro+")).toBeNull()
@@ -854,8 +861,8 @@ test("subscription failure keeps account identity and does not default the tier"
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
 
-  expect(await screen.findAllByText("user@example.com")).toHaveLength(2)
-  expect(screen.getAllByText("Unknown")).toHaveLength(2)
+  expect(await screen.findByText("user@example.com")).toBeTruthy()
+  expect(await screen.findByText("Unknown")).toBeTruthy()
   expect(screen.queryByText("Free")).toBeNull()
 })
 
@@ -1288,6 +1295,89 @@ test("first load shows a skeleton until the first response", async () => {
   )
   expect(screen.queryByRole("status", { name: "Loading dashboard" })).toBeNull()
   expect(screen.getByText("4.00 CU")).toBeTruthy()
+})
+
+test("first sign-in can be cancelled and a late browser result cannot restore the account", async () => {
+  const first = Promise.withResolvers<SwitchResponse>()
+  const signIn = vi
+    .fn<Requests["signIn"]>()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValue({})
+  const cancelSignIn = vi.fn<Requests["cancelSignIn"]>().mockResolvedValue(undefined)
+  const refreshPanel = vi.fn<Requests["refreshPanel"]>().mockResolvedValue({
+    balance: { balance: 8 },
+    sessions: { sessions: [] },
+  })
+  const rpc = dashboardRpc({ oauthSignedIn: async () => false, signIn, cancelSignIn, refreshPanel })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+  expect(screen.getByRole("status").textContent).toMatch(/Complete authorization/)
+  openPage("Settings")
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  await screen.findByRole("button", { name: "Sign in" })
+  expect(cancelSignIn).toHaveBeenCalledOnce()
+  await act(async () => first.resolve({}))
+  expect(refreshPanel).not.toHaveBeenCalled()
+  openPage("Overview")
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+  expect(await screen.findByText("8.00 CU")).toBeTruthy()
+})
+
+test("Keychain denial keeps sign-in and an explicit retry available without starting Google sign-in", async () => {
+  const signIn = vi.fn<Requests["signIn"]>()
+  const refreshPanel = vi.fn<Requests["refreshPanel"]>().mockResolvedValue({
+    balance: { balance: 5 },
+    sessions: { sessions: [] },
+  })
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => {
+      throw new Error("Keychain denied")
+    },
+    signIn,
+    refreshPanel,
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText(/Unable to access Keychain/)
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy()
+  expect(refreshPanel).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+  await screen.findByText("5.00 CU")
+  expect(refreshPanel).toHaveBeenCalledWith({ manual: true })
+  expect(signIn).not.toHaveBeenCalled()
+  expect(screen.queryByText(/Unable to access Keychain/)).toBeNull()
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+})
+
+test("expired session authorization clears old data and blocks delayed updates while login is cancelled", async () => {
+  let push!: (value: DesktopRPC["webview"]["messages"]["refreshed"]) => void
+  const rpc = dashboardRpc({
+    signIn: () => new Promise(() => {}),
+    cancelSignIn: async () => {},
+    refreshPanel: async () => ({
+      balance: { balance: 17 },
+      sessions: { sessions: [{ name: "Old notebook", endpoint: "one", hardware: "GPU" }] },
+    }),
+  })
+  render(
+    <Dashboard
+      rpc={rpc}
+      subscribe={(update) => {
+        push = update
+        return () => {}
+      }}
+    />,
+  )
+  await screen.findByText("Old notebook")
+  act(() => push({ sessions: { error: "changed", errorCode: "permissionDenied" } }))
+  expect(screen.queryByText("Old notebook")).toBeNull()
+  expect(screen.queryByText("17.00 CU")).toBeNull()
+  expect(screen.getByText(/Colab and email permissions/)).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Sign in again" }))
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+  await screen.findByRole("button", { name: "Sign in again" })
+  act(() => push({ balance: { balance: 17 } }))
+  expect(screen.queryByText("17.00 CU")).toBeNull()
+  expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy()
 })
 
 test("expired authorization offers sign in and recovers after login", async () => {
@@ -2006,7 +2096,9 @@ test("language preference switches navigation and status between Chinese, Englis
 test("Settings exposes device sections, updates refresh interval, and shows About metadata", async () => {
   const refreshInterval = vi.fn<Requests["refreshInterval"]>().mockResolvedValue(60_000)
   const setRefreshInterval = vi.fn<Requests["setRefreshInterval"]>().mockResolvedValue(300_000)
+  const quitApp = vi.fn<Requests["quitApp"]>().mockResolvedValue(undefined)
   const rpc = dashboardRpc({
+    quitApp,
     refreshInterval,
     setRefreshInterval,
     appInfo: async () => ({
@@ -2033,6 +2125,9 @@ test("Settings exposes device sections, updates refresh interval, and shows Abou
   expect(
     (screen.getByRole("combobox", { name: "Refresh frequency" }) as HTMLSelectElement).value,
   ).toBe("300000")
+  const about = screen.getByRole("region", { name: "About" })
+  fireEvent.click(within(about).getByRole("button", { name: "Quit CoTray" }))
+  expect(quitApp).toHaveBeenCalledOnce()
 })
 
 test("device settings render and synchronize language and theme immediately", async () => {
@@ -2324,7 +2419,7 @@ test("sign-in failure uses semantic code in both languages", async () => {
     signIn: async () => ({ error: "changed wording", errorCode: "browserTimeout" }),
   })
   render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Sign in again" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
   expect((await screen.findByRole("alert")).textContent).toBe(
     "Browser authorization timed out. Sign in and complete it again.",
   )
@@ -2792,4 +2887,162 @@ test("notification failures stay local, preserve confirmed settings and allow re
   expect((await section.findByRole("alert")).textContent).toContain("Unable to save settings")
   expect(toggle.checked).toBe(false)
   expect(document.body.textContent).not.toContain("private native error")
+})
+
+test("session tabs keep keyboard focus and selection together", async () => {
+  const rpc = dashboardRpc({ history: async () => ({ samples: [], balances: [], sessions: [] }) })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("1.00 CU")
+  openPage("Sessions")
+  const active = screen.getByRole("tab", { name: "Active" })
+  const history = screen.getByRole("tab", { name: "History" })
+  active.focus()
+  fireEvent.keyDown(active, { key: "ArrowRight" })
+  expect(document.activeElement).toBe(history)
+  expect(history.getAttribute("aria-selected")).toBe("true")
+  expect(active.tabIndex).toBe(-1)
+  fireEvent.keyDown(history, { key: "Home" })
+  expect(document.activeElement).toBe(active)
+  expect(active.tabIndex).toBe(0)
+})
+
+test("the menu bar preview reflects the selected metric and any stale value", async () => {
+  const rpc = dashboardRpc({
+    refreshPanel: async () => ({
+      balance: { balance: 0, rate: 2, rateError: "offline" },
+      sessions: { sessions: [], complete: true },
+    }),
+  })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findByText("0.00 CU")
+  openPage("Settings")
+  const appearance = within(screen.getByRole("region", { name: "Appearance" }))
+  const control = appearance.getByLabelText("Menu bar display")
+  fireEvent.change(control, { target: { value: "icon+rate" } })
+  expect(appearance.getByText("2.00 CU/h !")).toBeTruthy()
+  fireEvent.change(control, { target: { value: "balance-only" } })
+  expect(appearance.getByText("0.00 CU").querySelector("img")).toBeNull()
+})
+
+test("page shortcuts leave a cleanup confirmation in place until dismissed", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  const rpc = dashboardRpc({ oauthIdentity: async () => ({ id: "a", email: "a@example.com" }) })
+  render(<Dashboard rpc={rpc} subscribe={() => () => {}} />)
+  await screen.findAllByText("a@example.com")
+  openPage("Settings")
+  fireEvent.click(screen.getByRole("button", { name: "Clear all history" }))
+  fireEvent.keyDown(window, { key: "1", metaKey: true })
+  expect(screen.getByRole("dialog", { name: "Confirm clear history" })).toBeTruthy()
+  fireEvent.keyDown(window, { key: "Escape" })
+  expect(screen.queryByRole("dialog")).toBeNull()
+  fireEvent.keyDown(window, { key: "1", metaKey: true })
+  expect(screen.getByRole("region", { name: "Overview page" })).toBeTruthy()
+  focus.mockRestore()
+})
+
+test("the sidebar discloses shortcuts only while Command is held in both sidebar sizes", async ({
+  onTestFinished,
+}) => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  onTestFinished(() => {
+    focus.mockRestore()
+  })
+  render(
+    <Dashboard
+      rpc={dashboardRpc({ oauthSignedIn: async () => false })}
+      subscribe={() => () => {}}
+    />,
+  )
+  const sidebar = screen.getByRole("complementary")
+  const hints = () => Array.from(sidebar.querySelectorAll("kbd"), (kbd) => kbd.textContent)
+  const overview = within(sidebar).getByRole("button", { name: "Overview" })
+  expect(overview.getAttribute("aria-keyshortcuts")).toBe("Meta+1")
+  expect(hints()).toEqual([])
+  expect(sidebar.querySelector('[title*="⌘"]')).toBeNull()
+  expect(screen.queryByRole("group", { name: "Window controls" })).toBeNull()
+  const shortcuts = ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘,"]
+  fireEvent.keyDown(window, { key: "Meta", metaKey: true })
+  expect(hints()).toEqual(shortcuts)
+  fireEvent.keyDown(window, { key: "2", metaKey: true })
+  expect(within(sidebar).getByRole("button", { name: "Usage" }).getAttribute("aria-current")).toBe(
+    "page",
+  )
+  fireEvent.keyUp(window, { key: "Meta" })
+  expect(hints()).toEqual([])
+  fireEvent.click(within(sidebar).getByRole("button", { name: "Collapse sidebar" }))
+  expect(overview.title).toBe("Overview")
+  fireEvent.keyDown(window, { key: "Meta", metaKey: true })
+  expect(hints()).toEqual(shortcuts)
+  fireEvent.blur(window)
+  expect(hints()).toEqual([])
+  await screen.findByRole("button", { name: "Expand sidebar" })
+})
+
+test("the custom title bar keeps controls separate from the draggable header and follows native zoom", async () => {
+  let maximized = false
+  const toggleDashboardMaximize = vi.fn(async () => {
+    maximized = !maximized
+  })
+  const closeDashboard = vi.fn(async () => {})
+  const minimizeDashboard = vi.fn(async () => {})
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => false,
+    dashboardMaximized: async () => maximized,
+    toggleDashboardMaximize,
+    minimizeDashboard,
+    closeDashboard,
+  })
+  render(<Dashboard rpc={rpc} customTitleBar subscribe={() => () => {}} />)
+  const group = screen.getByRole("group", { name: "Window controls" })
+  expect(group.classList.contains("electrobun-webkit-app-region-no-drag")).toBe(true)
+  expect(group.closest(".electrobun-webkit-app-region-drag")).toBeTruthy()
+  const refresh = screen.getByRole("button", { name: "Refresh" })
+  expect(refresh.closest(".electrobun-webkit-app-region-no-drag")).toBeTruthy()
+  expect(refresh.closest(".electrobun-webkit-app-region-drag")).toBeTruthy()
+  const controls = within(group)
+  fireEvent.click(controls.getByRole("button", { name: "Maximize window" }))
+  expect(toggleDashboardMaximize).toHaveBeenCalledOnce()
+  fireEvent.resize(window)
+  fireEvent.click(await controls.findByRole("button", { name: "Restore window" }))
+  expect(toggleDashboardMaximize).toHaveBeenCalledTimes(2)
+  fireEvent.resize(window)
+  await controls.findByRole("button", { name: "Maximize window" })
+  fireEvent.click(controls.getByRole("button", { name: "Minimize window" }))
+  expect(minimizeDashboard).toHaveBeenCalledOnce()
+  fireEvent.blur(window)
+  expect(group.dataset.active).toBe("false")
+  fireEvent.focus(window)
+  expect(group.dataset.active).toBe("true")
+  fireEvent.click(controls.getByRole("button", { name: "Close window" }))
+  expect(closeDashboard).toHaveBeenCalledOnce()
+})
+
+test("custom window controls follow the device language and expose Command-M", async ({
+  onTestFinished,
+}) => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  onTestFinished(() => {
+    focus.mockRestore()
+  })
+  const minimizeDashboard = vi.fn(async () => {})
+  const rpc = dashboardRpc({
+    oauthSignedIn: async () => false,
+    deviceSettings: async () => ({ ...DEFAULT_DEVICE_SETTINGS, language: "zh-CN" }),
+    dashboardMaximized: async () => false,
+    minimizeDashboard,
+  })
+  render(<Dashboard rpc={rpc} customTitleBar subscribe={() => () => {}} />)
+  const controls = within(await screen.findByRole("group", { name: "窗口控制" }))
+  expect(controls.getByRole("button", { name: "关闭窗口" }).getAttribute("aria-keyshortcuts")).toBe(
+    "Meta+w",
+  )
+  expect(
+    controls.getByRole("button", { name: "最小化窗口" }).getAttribute("aria-keyshortcuts"),
+  ).toBe("Meta+m")
+  expect(controls.getByRole("button", { name: "放大窗口" })).toBeTruthy()
+  fireEvent.keyDown(window, { key: "m", metaKey: true })
+  expect(minimizeDashboard).toHaveBeenCalledOnce()
+  focus.mockReturnValue(false)
+  fireEvent.keyDown(window, { key: "m", metaKey: true })
+  expect(minimizeDashboard).toHaveBeenCalledOnce()
 })

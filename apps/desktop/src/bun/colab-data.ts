@@ -1,5 +1,6 @@
 import { CodedError, causeCode, credentialErrorCode, errorText, type ErrorCode } from "../errors"
 import type { ResourceSpec, RuntimeSpec, RuntimeSpecsResult, Session } from "../rpc"
+import { fetchGoogle } from "./google-fetch"
 import { assignmentCount, finiteMetric } from "./metrics"
 import { enrichSessions } from "./session-metadata"
 
@@ -207,7 +208,7 @@ export function createColabData(getToken: () => Promise<string>, timeout = 10000
       signal.throwIfAborted()
       let response: Response
       try {
-        response = await fetch(endpoint, {
+        response = await fetchGoogle(endpoint, {
           headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
           signal,
         })

@@ -147,8 +147,8 @@ if (location.search === "?dashboard") {
       signedIn === false && balance?.alerts?.find((alert) => alert.type === "authorizationInvalid")
     return (
       <main className="panel flex h-screen flex-col overflow-hidden rounded-[14px] bg-[#f5f6f8] px-4 font-[-apple-system,BlinkMacSystemFont,sans-serif] text-[13px] leading-[normal] text-[#212329] [font-variant-numeric:tabular-nums] scheme-light-dark shadow-[inset_0_0_0_1px_#1518291a] dark:bg-[#202127] dark:text-[#f6f6f7] dark:shadow-[inset_0_0_0_1px_#ffffff1a] [@media(max-height:350px)]:overflow-y-auto [@media(max-width:220px)]:overflow-y-auto">
-        <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto [&>img]:w-4.75 dark:[&>img]:invert">
-          <img src="./gpu.svg" alt="" />
+        <header className="flex h-12 shrink-0 items-center gap-1.75 text-sm [&>button]:-mr-1.5 [&>button:first-of-type]:ml-auto">
+          <img src="./tray.png" alt="" width={18} height={18} />
           <strong>CoTray</strong>
           {(signedIn || canRetryKeychain) && (
             <button

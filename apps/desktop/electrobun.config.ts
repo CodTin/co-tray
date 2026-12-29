@@ -2,6 +2,9 @@ import type { ElectrobunConfig } from "electrobun"
 
 import { APP_VERSION } from "./src/app-info"
 
+const iconset = "assets/CoTray.iconset"
+const desktopIcon = `${iconset}/icon_512x512.png`
+
 export default {
   scripts: {
     preBuild: "./scripts/build-view.mjs",
@@ -14,6 +17,9 @@ export default {
   build: {
     mainProcess: "bun",
     bun: { entrypoint: process.env.CO_TRAY_BUILD_ENTRY ?? "src/bun/index.ts" },
+    mac: { icons: iconset },
+    win: { icon: desktopIcon },
+    linux: { icon: desktopIcon },
     watch: ["src/renderer", "index.html", "../../packages/ui/src"],
     watchIgnore: ["dist/**"],
     copy: {

@@ -1,13 +1,26 @@
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { verifyNotificationWorker } from "./verify-notification-worker.ts"
 
 if (process.platform === "darwin") {
-  verifyNotificationWorker(join("build", `dev-macos-${process.arch}`, "CoTray-dev.app", "Contents"))
+  const contents = join("build", `dev-macos-${process.arch}`, "CoTray-dev.app", "Contents")
+  verifyNotificationWorker(contents)
+  const icon = execFileSync(
+    "/usr/bin/plutil",
+    ["-extract", "CFBundleIconFile", "raw", "-o", "-", join(contents, "Info.plist")],
+    { encoding: "utf8" },
+  ).trim()
+  const resources = join(contents, "Resources")
+  const appIcon = readFileSync(join(resources, icon.endsWith(".icns") ? icon : `${icon}.icns`))
+  assert.equal(appIcon.toString("ascii", 0, 4), "icns")
+  assert.deepEqual(
+    readFileSync(join(resources, "app/views/main/tray.png")),
+    readFileSync("public/tray.png"),
+  )
 }
 
 const dir = mkdtempSync(join(tmpdir(), "co-tray-smoke-"))

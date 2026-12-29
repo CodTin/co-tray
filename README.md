@@ -56,7 +56,11 @@ CO_TRAY_GOOGLE_CLIENT_SECRET=your-client-secret
 | `pnpm build`                                         | 使用 Vite+ 编排并缓存两端构建                                       |
 | `pnpm clean`                                         | 清除应用产物、测试报告和本地 Vite 临时文件                          |
 
-Web 产物位于 `apps/web/dist`，桌面开发包位于 `apps/desktop/build`。桌面端暂用标识符 `dev.cotray.app`，未配置应用图标、签名或发布。
+Web 产物位于 `apps/web/dist`，桌面开发包位于 `apps/desktop/build`。桌面端暂用标识符 `dev.cotray.app`，尚未配置 Developer ID 签名或自动发布。
+
+桌面图标以带柔和高光的白色底板衬托 [B1 冰川蓝](docs/images/cotray-logo/ribbon-palettes-v9.md) 丝带，指针指向樱桃红圆点。macOS 构建时将 `apps/desktop/assets/CoTray.iconset` 打包为 `.icns`，Windows 和 Linux 复用其中的 512 像素 PNG。
+
+macOS 菜单栏以 18 × 18 点显示黑白 CT 字标，随菜单栏背景自动切换深浅，选择「仅余额」时隐藏。弹窗标题和其他平台的托盘保留 `apps/desktop/public/tray.png` 的冰川蓝配色。
 
 ## 协作
 

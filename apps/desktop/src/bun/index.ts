@@ -14,7 +14,7 @@ import { normalizeDeviceSettings } from "../device-settings"
 import { CodedError, errorText } from "../errors"
 import { normalizeRefreshInterval } from "../refresh-interval"
 import type { BalanceStatus, DesktopRPC } from "../rpc"
-import { trayDisplayText } from "../tray-display"
+import { trayDisplayImage, trayDisplayText, updateTrayImage } from "../tray-display"
 import { accountRequests } from "./account-rpc"
 import { createBundledSignIn } from "./bundled-sign-in"
 import { createDesktopAuth, initialRefreshPaused, loadStableRefreshToken } from "./desktop-auth"
@@ -68,7 +68,7 @@ function updateTrayDisplay(balance?: BalanceStatus) {
   if (balance) latestBalance = balance
   if (tray) {
     tray.setTitle(trayDisplayText(deviceSettings.trayDisplayMode, latestBalance))
-    tray.setImage(deviceSettings.trayDisplayMode === "balance-only" ? "" : "views://main/gpu.png")
+    updateTrayImage(tray, deviceSettings.trayDisplayMode)
   }
 }
 function clearTrayMetrics() {
@@ -221,7 +221,13 @@ let signInGeneration = 0
 refresh.start()
 void refresh.refresh()
 setDockIconVisible(false)
-tray = new Tray({ image: "views://main/gpu.png", template: true })
+tray = new Tray({
+  image: trayDisplayImage(deviceSettings.trayDisplayMode),
+  title: trayDisplayText(deviceSettings.trayDisplayMode, latestBalance),
+  template: process.platform === "darwin",
+  width: 18,
+  height: 18,
+})
 setTimeout(function compactTrayAfterLayout() {
   updateTrayDisplay()
 }, 0)

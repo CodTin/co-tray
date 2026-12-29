@@ -58,9 +58,19 @@ CO_TRAY_GOOGLE_CLIENT_SECRET=your-client-secret
 
 Web 产物位于 `apps/web/dist`，桌面开发包位于 `apps/desktop/build`。桌面端暂用标识符 `dev.cotray.app`，尚未配置 Developer ID 签名或自动发布。
 
-桌面图标以带柔和高光的白色底板衬托 [B1 冰川蓝](docs/images/cotray-logo/ribbon-palettes-v9.md) 丝带，指针指向樱桃红圆点。macOS 构建时将 `apps/desktop/assets/CoTray.iconset` 打包为 `.icns`，Windows 和 Linux 复用其中的 512 像素 PNG。
+## 应用图标
 
-macOS 菜单栏以 18 × 18 点显示黑白 CT 字标，随菜单栏背景自动切换深浅，选择「仅余额」时隐藏。弹窗标题和其他平台的托盘保留 `apps/desktop/public/tray.png` 的冰川蓝配色。
+[桌面图标](docs/images/cotray-logo/s1-ribbon-porcelain-v11.png)采用瓷白底板、冰川蓝丝带和樱桃红圆点。macOS 构建时将 [CoTray.iconset](apps/desktop/assets/CoTray.iconset) 打包为 `.icns`，Windows 和 Linux 复用其中的 512 像素 PNG。
+
+macOS 菜单栏以 18 × 18 点显示黑白 [CT 字标](docs/images/cotray-logo/s3-ct-glacier-v9.png)，随背景切换深浅，选择「仅余额」时隐藏。弹窗标题和其他平台的托盘保留 [tray.png](apps/desktop/public/tray.png) 的冰川蓝配色。
+
+<details>
+<summary>从原图导出图标</summary>
+
+- 将桌面原图缩放至 1024 × 1024 像素，替换 [Icon Composer 工程](docs/images/cotray-logo/CoTray.icon)中的 `Assets/B1.png`。使用 macOS 的 Default 外观导出 824 × 824 像素的图标，居中放入 1024 × 1024 像素的透明画布，避免系统再加一层灰框。由此生成 16、32、128、256 和 512 像素的标准版与双倍分辨率 PNG。
+- 将 CT 原图导出为 36 × 36 像素、144 dpi 的透明 PNG。macOS 使用模板模式，只读取图像的透明度。
+
+</details>
 
 ## 协作
 

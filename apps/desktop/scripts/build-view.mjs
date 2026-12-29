@@ -7,6 +7,7 @@ if (process.platform === "darwin") {
   for (const [module, framework] of Object.entries({
     notifications: "UserNotifications",
     keychain: "Security",
+    proxy: "CFNetwork",
   })) {
     execFileSync(
       "xcrun",

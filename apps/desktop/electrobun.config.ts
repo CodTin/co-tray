@@ -28,6 +28,7 @@ export default {
         ? {
             ".cache/notifications.dylib": "native/notifications.dylib",
             ".cache/keychain.dylib": "native/keychain.dylib",
+            ".cache/proxy.dylib": "native/proxy.dylib",
           }
         : {}),
     },
